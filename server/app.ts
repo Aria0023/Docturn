@@ -45,12 +45,26 @@ import { toSafeUser } from "@shared/schema";
 const SLOPPY_PATH = /%(?:2[def]|5[cf]|7e|3\d|[46][1-9a-f]|[57][0-9a]|00)|\\|\/\/|\/\.{1,2}(?:\/|$)/i;
 export function canonicalPath(req: Request, res: Response, next: NextFunction) {
   const raw = (req.originalUrl || req.url || "").split("?")[0] ?? "";
-  let bad = SLOPPY_PATH.test(raw);
-  if (!bad) {
+  let bad: boolean;
+  if (/^\/(?:api|scim|ws)(?:\/|$)/i.test(raw)) {
+    // API paths carry encoded values (a push endpoint, a name), so only a
+    // path that climbs out of where it claims to be is refused here; the
+    // API's own handlers answer everything else in their own format.
+    let decoded = raw;
     try {
-      decodeURIComponent(raw);
+      decoded = decodeURIComponent(raw);
     } catch {
-      bad = true;
+      return next();
+    }
+    bad = /(?:^|[\/\\])\.{1,2}(?:[\/\\]|$)/.test(raw) || /\/%2e(?:%2e|\.)?(?:\/|$)|\/\.%2e(?:\/|$)/i.test(raw) || (decoded !== raw && /^\/(?:api\/public|api\/health)[\/\\]\.\.(?:[\/\\]|$)/i.test(decoded));
+  } else {
+    bad = SLOPPY_PATH.test(raw);
+    if (!bad) {
+      try {
+        decodeURIComponent(raw);
+      } catch {
+        bad = true;
+      }
     }
   }
   if (bad) {

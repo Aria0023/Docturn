@@ -70,11 +70,11 @@ describe("one spelling per path", () => {
       canonicalPath({ originalUrl: url, url } as never, res as never, () => { passed = true; });
       return passed ? 200 : status;
     };
-    for (const ok of ["/", "/home", "/site/site.js", "/api/patients/12?x=%2e%2e", "/.well-known/security.txt", "/api/users/a%20b", "/demo-access/abc.123.def-_"]) {
+    for (const ok of ["/", "/home", "/site/site.js", "/api/patients/12?x=%2e%2e", "/.well-known/security.txt", "/api/users/a%20b", "/demo-access/abc.123.def-_", "/api/devices/https%3A%2F%2Fpush.example%2Fabc", "/api/x/%zz"]) {
       expect(run(ok), ok).toBe(200);
     }
     for (const bad of ["/site/../api-bridge.js", "/site/%2e%2e/api-bridge.js", "/site/..%2fapi-bridge.js", "//PatientBoard.jsx", "/./PatientBoard.jsx",
-      "/PatientBoard%2Ejsx", "/api%2Dbridge.js", "/dist/..", "/a\\b", "/%zz", "/site/%00"]) {
+      "/PatientBoard%2Ejsx", "/api%2Dbridge.js", "/dist/..", "/a\\b", "/%zz", "/site/%00", "/api/public/../store.js", "/api/public/%2e%2e/store.js", "/api/health/..", "/API/public/.%2E/x"]) {
       expect(run(bad), bad).toBe(400);
     }
   });
