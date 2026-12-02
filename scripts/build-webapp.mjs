@@ -41,7 +41,7 @@
  *         (npm run build:webapp; part of npm run build)
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -218,6 +218,73 @@ function assertParses(code, filename) {
  * is written unless the whole build succeeded (see writeBuild for how the
  * files land next to the previous build's).
  */
+/* ── icons: ship the ones the app names, not the whole library ───────────────
+   The icon library holds ~1,700 drawings; the app names a couple of hundred.
+   Every quoted word in the client and server sources that is an icon's name
+   is kept (a superset: it cannot miss a name that is written down). A name
+   that is only ever assembled at run time is still drawn: the first miss
+   fetches the full library once and fills it in. */
+async function iconSubset(fullCode, servedPath) {
+  const ctx = {};
+  ctx.self = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(fullCode, ctx);
+  const all = ctx.lucide && ctx.lucide.icons;
+  if (!all || Object.keys(all).length < 100) throw new Error("build-webapp: could not read the icon library");
+  const pascal = (n) => n.replace(/(\w)(\w*)(_|-|\s*)/g, (_g, a, b) => a.toUpperCase() + b.toLowerCase());
+  const used = new Set();
+  const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const roots = ["webapp", "server", "shared"].map((d) => join(repo, d));
+  const walk = (dir) => {
+    for (const f of readdirSync(dir, { withFileTypes: true })) {
+      if (["node_modules", "dist", "vendor", ".git"].includes(f.name)) continue;
+      const full = join(dir, f.name);
+      if (f.isDirectory()) walk(full);
+      else if (/\.(jsx|js|ts|html)$/.test(f.name)) {
+        for (const m of readFileSync(full, "utf8").matchAll(/["'`]([a-z][a-z0-9]*(?:-[a-z0-9]+)*)["'`]/g)) {
+          const k = pascal(m[1]);
+          if (all[k]) used.add(k);
+        }
+      }
+    }
+  };
+  for (const r of roots) if (existsSync(r)) walk(r);
+  if (used.size < 20) throw new Error("build-webapp: icon scan found almost nothing; refusing to ship an empty icon set");
+  const subset = Object.fromEntries([...used].sort().map((k) => [k, all[k]]));
+  return `(function(){
+var I=${JSON.stringify(subset)};
+var NS="http://www.w3.org/2000/svg";
+function P(n){return String(n).replace(/(\\w)(\\w*)(_|-|\\s*)/g,function(g,a,b){return a.toUpperCase()+b.toLowerCase();});}
+function make(node){var e=document.createElementNS(NS,node[0]);var at=node[1]||{};for(var k in at)e.setAttribute(k,String(at[k]));(node[2]||[]).forEach(function(c){e.appendChild(make(c));});return e;}
+var waiting=[],asked=false;
+function fill(host,attrs){
+  var name=host.getAttribute("data-lucide");var node=I[P(name)];
+  if(!node)return false;
+  var svg=make(node);svg.setAttribute("data-lucide",name);
+  for(var k in attrs)svg.setAttribute(k,String(attrs[k]));
+  var cls=["lucide","lucide-"+name];var own=host.getAttribute("class");if(own)cls.push(own);
+  svg.setAttribute("class",cls.join(" "));
+  if(host.parentNode)host.parentNode.replaceChild(svg,host);
+  return true;
+}
+function more(){
+  if(asked)return;asked=true;
+  var mine=window.lucide;var s=document.createElement("script");s.src=${JSON.stringify(servedPath.startsWith("/") ? servedPath : "/" + servedPath)};
+  s.onload=function(){var full=window.lucide&&window.lucide.icons;if(full&&full!==I)for(var k in full)if(!I[k])I[k]=full[k];window.lucide=mine;var w=waiting;waiting=[];w.forEach(function(x){if(x[0].isConnected)fill(x[0],x[1]);});};
+  s.onerror=function(){window.lucide=mine;};
+  document.head.appendChild(s);
+}
+window.lucide={icons:I,createIcons:function(o){
+  o=o||{};var attrs=o.attrs||{};var root=o.root||document;
+  Array.prototype.forEach.call(root.querySelectorAll("[data-lucide]"),function(h){
+    if(h.namespaceURI===NS)return;
+    if(!fill(h,attrs)&&h.getAttribute("data-lucide")){waiting.push([h,attrs]);more();}
+  });
+}};
+})();`;
+}
+
 export async function buildWebapp({ srcDir, outDir, log = console.log } = {}) {
   const here = dirname(fileURLToPath(import.meta.url));
   srcDir = resolve(srcDir ?? join(here, "..", "webapp"));
@@ -254,7 +321,8 @@ export async function buildWebapp({ srcDir, outDir, log = console.log } = {}) {
         continue; // replaced by precompilation
       }
       const file = PRODUCTION_VENDOR[p] || p;
-      const code = (await readSource(file)).toString("utf8");
+      let code = (await readSource(file)).toString("utf8");
+      if (/\/lucide\.min\.js$/.test(p)) code = await iconSubset(code, p);
       runtimePieces.push({ name: file, code });
     } else {
       runtimePieces.push({ name: "index.html inline script", code: s.content });
