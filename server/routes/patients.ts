@@ -30,6 +30,14 @@ export function patientOut<T extends Partial<Patient>>(p: T, identityOn: boolean
   const safe = { ...p, ehrId: null };
   return identityOn ? safe : withoutIdentity(safe);
 }
+/**
+ * Whether another patient who is still here already has this MRN. Two live
+ * records with one number would make the EHR feed update the wrong one.
+ */
+async function mrnTaken(orgId: number, mrn: string, exceptId: number | null): Promise<boolean> {
+  const other = await storage().findPatientByMrn(orgId, mrn);
+  return !!other && other.id !== exceptId && other.status !== "discharged";
+}
 const hasIdentity = (o: Record<string, unknown>) => PATIENT_IDENTITY_KEYS.some((k) => o[k] !== undefined);
 /** Who may say a bed is ready: staff (the charge nurse) and the roles that run the board. */
 const BED_ROLES = ["staff", "director", "er_director", "er_doctor"] as const;
@@ -69,6 +77,9 @@ export function registerPatientRoutes(app: Express) {
       if (!parsed.success) return res.status(400).json({ error: "validation_error" });
       if (hasIdentity(parsed.data) && !(await isModuleEnabled(me.organizationId, "patients.identity"))) {
         return res.status(404).json({ error: "module_disabled", module: "patients.identity" });
+      }
+      if (parsed.data.mrn && (await mrnTaken(me.organizationId, parsed.data.mrn, null))) {
+        return res.status(409).json({ error: "mrn_in_use" });
       }
       const patient = await storage().createPatient({
         fullName: parsed.data.fullName ?? null,
@@ -110,6 +121,9 @@ export function registerPatientRoutes(app: Express) {
       if (!existing) return res.status(404).json({ error: "not_found" });
       if (hasIdentity(parsed.data) && !(await isModuleEnabled(me.organizationId, "patients.identity"))) {
         return res.status(404).json({ error: "module_disabled", module: "patients.identity" });
+      }
+      if (parsed.data.mrn && (await mrnTaken(me.organizationId, parsed.data.mrn, id))) {
+        return res.status(409).json({ error: "mrn_in_use" });
       }
       const patch = Object.fromEntries(Object.entries(parsed.data).filter(([, v]) => v !== undefined));
       const updated = await storage().updatePatient(me.organizationId, id, patch);
@@ -189,13 +203,16 @@ export function registerPatientRoutes(app: Express) {
     const id = parseId(req.params.id);
     const b = (req.body ?? {}) as { ready?: unknown; unit?: unknown };
     const unit = typeof b.unit === "string" ? b.unit.trim() : "";
-    if (id === null || typeof b.ready !== "boolean" || unit.length > 30 || /[\u0000-\u001f\u007f-\u009f]/.test(unit)) {
+    const unitOk = b.unit === undefined || b.unit === null || typeof b.unit === "string";
+    if (id === null || typeof b.ready !== "boolean" || !unitOk || unit.length > 30 || /[\u0000-\u001f\u007f-\u009f]/.test(unit)) {
       return res.status(id === null ? 404 : 400).json({ error: id === null ? "not_found" : "validation_error" });
     }
     const existing = await storage().getPatient(me.organizationId, id);
     if (!existing) return res.status(404).json({ error: "not_found" });
+    if (existing.status === "discharged") return res.status(409).json({ error: "patient_discharged" });
     const updated = await storage().updatePatient(me.organizationId, id, {
-      bedUnit: unit || (b.ready ? existing.bedUnit : null),
+      // A unit belongs to a bed that is ready; "not ready" clears it.
+      bedUnit: b.ready ? unit || existing.bedUnit : null,
       bedReadyAt: b.ready ? new Date() : null,
       bedReadyBy: b.ready ? me.id : null,
     });

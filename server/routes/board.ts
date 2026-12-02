@@ -65,6 +65,9 @@ export function registerBoardRoutes(app: Express) {
       const rows = [];
       for (const p of patients) {
         if (department && p.department !== department) continue;
+        // Someone who has left is not on the board (the EHR feed keeps their
+        // record until auto-clean so a re-admission can be matched).
+        if (p.status === "discharged") continue;
         const a = latest.get(p.id);
         let responsible = null;
         let status = a?.status ?? "waiting";

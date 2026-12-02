@@ -4127,6 +4127,7 @@
           msg: offline ? "No connection — the admission was NOT sent and nobody was notified. Send it again when you're back online."
           : /forbidden|role|unauthor/i.test(why)
             ? "This tab isn't signed in as an ER physician. Two tabs in one browser share a login — use a separate browser or device per user."
+            : /mrn_in_use/.test(why) ? "Another patient who is still here already has that MRN. Check the number, or find that patient on the board."
             : (/no.?provider/i.test(why) ? "No eligible hospitalist is on shift to receive this." : "The server rejected this admission — please retry.") };
         return s;
       });

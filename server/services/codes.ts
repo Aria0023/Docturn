@@ -56,10 +56,10 @@ export const protocolInputSchema = z.object({
   enabled: z.boolean().default(true),
 });
 export const activateSchema = z.object({
-  protocolId: z.number().int().positive(),
+  protocolId: z.number().int().positive().max(2147483647),
   location: text(80),
   note: z.string().trim().max(300).regex(/^[^\u0000-\u001f\u007f-\u009f]*$/).default(""),
-  patientId: z.number().int().positive().nullable().default(null),
+  patientId: z.number().int().positive().max(2147483647).nullable().default(null),
 });
 
 /**

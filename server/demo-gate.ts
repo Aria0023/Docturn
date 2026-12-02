@@ -129,6 +129,18 @@ export function _resetDemoGate() {
   attempts.clear();
 }
 
+/**
+ * The same test for a connection that is not an Express request (the live
+ * WebSocket): true when the gate is off, or the caller holds a good pass.
+ */
+export async function demoPassOk(cookieHeader: string | undefined, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (!demoGateOn(env)) return true;
+  const now = Date.now();
+  const pass = verify(cookieOf({ headers: { cookie: cookieHeader } } as Request), env, now);
+  if (!pass) return false;
+  return (await inviteStillGood(pass.ref, pass.expMs, now)).ok;
+}
+
 export function demoGate(env: NodeJS.ProcessEnv = process.env) {
   return async (req: Request, res: Response, next: NextFunction) => {
     try {

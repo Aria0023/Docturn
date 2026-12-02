@@ -1,3 +1,4 @@
+import { demoPassOk } from "../demo-gate.js";
 import { onlineElsewhere, presenceChanged } from "../services/presence.js";
 import { ServerResponse, type IncomingMessage, type Server as HttpServer } from "node:http";
 import type { RequestHandler } from "express";
@@ -189,6 +190,12 @@ export class WsHub implements WsFanout {
     // page on another origin is refused here, before the session is read.
     if (!originAllowed(req)) {
       ws.close(1008, "origin_not_allowed");
+      return;
+    }
+    // A demo by invitation: no pass (or one that ended or was withdrawn), no
+    // live frames either.
+    if (!(await demoPassOk(req.headers.cookie))) {
+      ws.close(1008, "demo_invite_required");
       return;
     }
     const session = await this.resolveSession(req);

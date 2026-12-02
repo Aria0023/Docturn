@@ -365,7 +365,7 @@ function Reports() {
             </button>
           );
         })}
-        {catalog.canShare && [[12, "Shift review"], [720, "Trends"]].map(([h, label]) => {
+        {catalog.canReview && [[12, "Shift review"], [720, "Trends"]].map(([h, label]) => {
           const on = current && current.review === h;
           return (
             <button key={h} type="button" data-report-tab={"review:" + h} aria-pressed={on} onClick={() => { seq.current++; setCurrent({ review: h }); setView({ state: "idle" }); }}

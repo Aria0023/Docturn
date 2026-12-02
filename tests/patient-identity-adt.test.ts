@@ -174,3 +174,62 @@ describe("what leaves the server about a patient", () => {
     expect(patientOut(row, false)).toMatchObject({ ehrId: null, fullName: null, dateOfBirth: null, mrn: null, initials: "JQ" });
   });
 });
+
+describe("a discharge from the EHR ends the admission everywhere", () => {
+  it("comes off the provider's census and the board, cannot be accepted afterwards, and a re-admission starts clean", async () => {
+    await setModule(orgId(), "ehr.adtFeed", true);
+    const { agent: director } = await login(ctx.app, { username: "director" });
+    const { agent: er } = await login(ctx.app, { username: "er.doc" });
+    const { agent: chen } = await login(ctx.app, { username: "chen" });
+    const token = (await director.post("/api/ehr/adt/token")).body.token as string;
+    const post = (body: string) => supertest(ctx.app).post("/api/ehr/adt").set("Authorization", "Bearer " + token).set("Content-Type", "x-application/hl7-v2+er7").send(body);
+    const chenUser = (await chen.get("/api/user")).body as { id: number };
+    const hosp = (await ctx.storage.listHospitalists(orgId())).find((h) => h.userId === chenUser.id)!;
+    const census = async () => (await ctx.storage.listHospitalists(orgId())).find((h) => h.id === hosp.id)!.currentPatientCount;
+    const onBoard = async (id: number) => ((await director.get("/api/patient-board")).body.rows ?? (await director.get("/api/patient-board")).body).some((r: { patient?: { id: number }; id?: number }) => (r.patient?.id ?? r.id) === id);
+
+    // Accepted, then discharged: census returns to where it was.
+    await post(adt("A01", { mrn: "D1" }));
+    const p1 = (await ctx.storage.findPatientByMrn(orgId(), "D1"))!;
+    const before = await census();
+    const a1 = (await er.post("/api/assignments").send({ patientId: p1.id, mode: "manual", hospitalistId: hosp.id })).body as { id: number };
+    expect((await chen.patch(`/api/assignments/${a1.id}/accept`)).status).toBe(200);
+    expect(await census()).toBe(before + 1);
+    expect(await onBoard(p1.id)).toBe(true);
+    await post(adt("A08", { mrn: "D1" }));
+    await director.post(`/api/patients/${p1.id}/bed`).send({ ready: true, unit: "5W" });
+    expect((await post(adt("A03", { mrn: "D1" }))).text).toContain("|discharged");
+    expect(await census()).toBe(before);
+    expect(await onBoard(p1.id)).toBe(false);
+    expect(await ctx.storage.activeAssignmentForPatient(orgId(), p1.id)).toBeFalsy();
+    expect((await director.post(`/api/patients/${p1.id}/bed`).send({ ready: true })).status).toBe(409);
+
+    // Re-admitted: waiting, no bed or alert left over, and routable again.
+    await post(adt("A01", { mrn: "D1" }));
+    const again = (await ctx.storage.getPatient(orgId(), p1.id))!;
+    expect(again).toMatchObject({ status: "waiting", assignedHospitalistId: null, bedReadyAt: null, bedUnit: null, escalatedAt: null });
+    expect((await er.post("/api/assignments").send({ patientId: p1.id, mode: "manual", hospitalistId: hosp.id })).status).toBeLessThan(300);
+
+    // A request nobody had answered is withdrawn by the discharge and cannot be accepted after it.
+    await post(adt("A01", { mrn: "D2" }));
+    const p2 = (await ctx.storage.findPatientByMrn(orgId(), "D2"))!;
+    const a2 = (await er.post("/api/assignments").send({ patientId: p2.id, mode: "manual", hospitalistId: hosp.id })).body as { id: number };
+    await post(adt("A03", { mrn: "D2" }));
+    expect((await chen.patch(`/api/assignments/${a2.id}/accept`)).status).toBe(409);
+  });
+
+  it("refuses a second live patient with the same MRN, an impossible birth date, and ids too large to exist", async () => {
+    const { agent: er } = await login(ctx.app, { username: "er.doc" });
+    const one = await er.post("/api/patients").send({ initials: "AA", issueSummary: "x", mrn: "DUP1" });
+    expect(one.status).toBe(201);
+    expect(one.body.ehrId ?? null).toBeNull();
+    const two = await er.post("/api/patients").send({ initials: "BB", issueSummary: "y", mrn: "DUP1" });
+    expect(two.status).toBe(409);
+    expect(two.body.error).toBe("mrn_in_use");
+    expect(parseAdt(adt("A01", { dob: "20991399" })).dateOfBirth).toBeNull();
+    expect(parseAdt(adt("A01", { dob: "19700230" })).dateOfBirth).toBeNull();
+    expect(parseAdt(adt("A01", { dob: "19700228" })).dateOfBirth).toBe("1970-02-28");
+    const { agent: director } = await login(ctx.app, { username: "director" });
+    expect((await director.post("/api/codes/activate").send({ protocolId: 99999999999, location: "x" })).status).toBeLessThan(500);
+  });
+});

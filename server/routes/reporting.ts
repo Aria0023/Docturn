@@ -1,3 +1,4 @@
+import { isModuleEnabled } from "../modules.js";
 import type { Express, Request, Response } from "express";
 import { appendAudit, logPhiAccess } from "../audit.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
@@ -75,6 +76,8 @@ export function registerReportingRoutes(app: Express) {
     res.json({
       ehrConnected,
       canShare: canShare(me),
+      // Shift review and trends are served by the analytics module.
+      canReview: canShare(me) && (await isModuleEnabled(me.organizationId, "ops.analytics")),
       filterOps: FILTER_OPS,
       datasets: Object.entries(DATASETS).map(([id, d]) => ({
         id,

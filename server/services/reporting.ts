@@ -233,6 +233,7 @@ function matches(row: ReportRow, f: ReportConfig["filters"][number], type: Colum
   if (f.op === "empty") return blank;
   if (f.op === "notEmpty") return !blank;
   if (f.op === "gte" || f.op === "lte") {
+    if (String(f.value ?? "").trim() === "") return true; // nothing to compare against yet
     if (blank) return false;
     const left = type === "datetime" ? Date.parse(String(v)) : Number(v);
     const right = type === "datetime" ? Date.parse(f.value) : Number(f.value);

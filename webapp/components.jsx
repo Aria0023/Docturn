@@ -207,13 +207,22 @@ function Modal({ title, subtitle, icon, onClose, children, width = 460 }) {
     if (held && held !== document.body && d.contains(held) && typeof held.focus === "function") held.focus();
     return () => { try { if (d.open && typeof d.close === "function") d.close(); } catch (e) { /* already closed */ } };
   }, []);
-  const outside = (e) => {
-    if (e.target !== e.currentTarget) return;
+  // Closing on a click outside needs the press to have STARTED outside too:
+  // selecting text in a field and letting go past the edge must not throw
+  // away what was typed.
+  const pressedOutside = React.useRef(false);
+  const isOutside = (e) => {
+    if (e.target !== e.currentTarget) return false;
     const r = e.currentTarget.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) { if (onClose) onClose(); }
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  const outside = (e) => {
+    const began = pressedOutside.current;
+    pressedOutside.current = false;
+    if (began && isOutside(e) && onClose) onClose();
   };
   return (
-    <dialog ref={ref} className="dt-modal" aria-labelledby={titleId} onClick={outside}
+    <dialog ref={ref} className="dt-modal" aria-labelledby={titleId} onMouseDown={(e) => { pressedOutside.current = isOutside(e); }} onClick={outside}
       onCancel={(e) => { e.preventDefault(); if (onClose) onClose(); }}
       style={{ width: width, maxWidth: "calc(100% - 48px)", maxHeight: "90vh", overflowY: "auto", padding: 0, margin: "auto", color: "var(--foreground)", background: "var(--card)", borderRadius: "var(--radius-lg)", boxShadow: "var(--shadow-2xl, 0 24px 60px rgba(2,6,23,.28))", border: "1px solid var(--border)", animation: "dt-toast-in .18s ease" }}>
       <div>

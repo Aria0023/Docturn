@@ -2,7 +2,7 @@ import type { Assignment, Hospitalist } from "@shared/schema";
 import type { DatabaseStorage } from "../storage.js";
 import { appendAudit } from "../audit.js";
 import { isModuleEnabled } from "../modules.js";
-import { broadcastAssignmentChange, notificationDeps, notifyAssignment } from "./notifications.js";
+import { broadcastAssignmentChange, broadcastRotationChange, notificationDeps, notifyAssignment } from "./notifications.js";
 import { selectNext } from "./rotation.js";
 
 // Assignment routing always uses the full storage surface (unit fan-out etc.).
@@ -183,6 +183,8 @@ export async function acceptAssignment(
 ): Promise<Assignment> {
   const a = await storage.getAssignment(orgId, assignmentId);
   if (!a) throw new AssignmentError("not_found", "assignment not found");
+  const forPatient = await storage.getPatient(orgId, a.patientId);
+  if (forPatient && forPatient.status === "discharged") throw new AssignmentError("conflict", "patient is discharged");
   if (a.status !== "pending") {
     throw new AssignmentError("conflict", "assignment is not pending");
   }
@@ -297,6 +299,34 @@ export async function escalateIfStuck(storage: IStorage, orgId: number, patientI
     details: { failedRequests: failed, stillBeingAsked: !!reroute, directorsAlerted: directors.length }, riskLevel: "medium",
   });
   return true;
+}
+
+/**
+ * The patient has left (the EHR discharged them): whatever routing was live
+ * ends with them. A request nobody answered is withdrawn; an accepted
+ * admission comes off its provider's census. The patient's own status is the
+ * caller's to set.
+ */
+export async function endRoutingForDischarge(storage: IStorage, orgId: number, patientId: number): Promise<number> {
+  let ended = 0;
+  for (let i = 0; i < 5; i++) {
+    const a = await storage.activeAssignmentForPatient(orgId, patientId);
+    if (!a) break;
+    const updated = await storage.transitionAssignment(orgId, a.id, [a.status], { status: "cancelled", resolvedAt: new Date() });
+    if (!updated) continue;
+    ended++;
+    const wasAccepted = a.status === "accepted";
+    if (wasAccepted) await storage.adjustCensus(orgId, a.hospitalistId, -1);
+    await appendAudit({
+      organizationId: orgId, userId: null, action: "assignment.cancel", resourceType: "assignment", resourceId: a.id,
+      details: { wasAccepted, reason: "discharged" }, riskLevel: "low",
+    });
+  }
+  if (ended) {
+    broadcastAssignmentChange(orgId);
+    broadcastRotationChange(orgId);
+  }
+  return ended;
 }
 
 /** Director cancels → cancelled; decrement census if it had been accepted. */

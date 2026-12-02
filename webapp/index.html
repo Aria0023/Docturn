@@ -449,6 +449,16 @@ function bannerBottom() {
 }
 function Toast({ toast }) {
   const [below, setBelow] = React.useState(null);
+  // A pop-up window sits in the browser's top layer, above every z-index. The
+  // toast joins that layer each time it appears, so a message raised while a
+  // window is open is drawn over the dimmed backdrop, not under it.
+  const box = React.useRef(null);
+  React.useEffect(() => {
+    const el = box.current;
+    if (!el || typeof el.showPopover !== "function") return undefined;
+    try { el.setAttribute("popover", "manual"); el.showPopover(); } catch (e) { el.removeAttribute("popover"); }
+    return () => { try { if (el.matches(":popover-open")) el.hidePopover(); } catch (e) { /* gone */ } };
+  }, [toast]);
   React.useLayoutEffect(() => {
     if (!toast) return;
     const next = bannerBottom();
@@ -459,7 +469,7 @@ function Toast({ toast }) {
   const ic = { accepted: "check-circle-2", sent: "send", rejected: "alert-triangle" }[tone] || "check-circle-2";
   const fg = { accepted: "var(--status-accepted)", sent: "var(--status-active)", rejected: "var(--destructive)" }[tone];
   return (
-    <div role="status" data-toast style={{ position: "fixed", top: below != null ? below + 8 : "calc(18px + var(--sai-top))", right: "calc(18px + var(--sai-right))", zIndex: 50, pointerEvents: "none", animation: "dt-toast-in .25s ease", maxWidth: "calc(100vw - 36px - var(--sai-left) - var(--sai-right))" }}>
+    <div ref={box} role="status" data-toast style={{ position: "fixed", top: below != null ? below + 8 : "calc(18px + var(--sai-top))", right: "calc(18px + var(--sai-right))", left: "auto", bottom: "auto", margin: 0, padding: 0, border: "none", background: "transparent", color: "inherit", overflow: "visible", width: "auto", height: "auto", zIndex: 50, pointerEvents: "none", animation: "dt-toast-in .25s ease", maxWidth: "calc(100vw - 36px - var(--sai-left) - var(--sai-right))" }}>
       <div style={{ display: "flex", gap: 11, alignItems: "flex-start", background: "var(--card)", border: "1px solid var(--border)", borderRadius: "var(--radius-lg)", boxShadow: "var(--shadow-lg)", padding: "12px 16px", maxWidth: 340 }}>
         <Icon name={ic} size={18} color={fg} style={{ marginTop: 1 }} />
         <div>

@@ -1,3 +1,4 @@
+import { endRoutingForDischarge } from "./assignments.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { DatabaseStorage } from "../storage.js";
 
@@ -111,7 +112,10 @@ export function parseAdt(raw: string): AdtMessage {
   const family = clean(name[0], 40), given = clean(name[1], 40);
   const fullName = [given, family].filter(Boolean).join(" ") || null;
   const dobRaw = clean(pid[7], 8);
-  const dateOfBirth = /^(19|20)\d{6}$/.test(dobRaw) ? `${dobRaw.slice(0, 4)}-${dobRaw.slice(4, 6)}-${dobRaw.slice(6, 8)}` : null;
+  const dobIso = /^(19|20)\d{6}$/.test(dobRaw) ? `${dobRaw.slice(0, 4)}-${dobRaw.slice(4, 6)}-${dobRaw.slice(6, 8)}` : null;
+  // A date that does not exist, or has not happened yet, is not a birth date.
+  const dobAt = dobIso ? new Date(dobIso + "T00:00:00Z") : null;
+  const dateOfBirth = dobIso && dobAt && !Number.isNaN(dobAt.getTime()) && dobAt.toISOString().slice(0, 10) === dobIso && dobAt.getTime() <= Date.now() ? dobIso : null;
   const pv1 = seg("PV1");
   const loc = (pv1?.[3] ?? "").split(cs);
   const pv2 = seg("PV2");
@@ -156,6 +160,7 @@ export async function applyAdt(db: DatabaseStorage, orgId: number, msg: AdtMessa
   if (DISCHARGE.has(msg.event)) {
     if (!existing || existing.status === "discharged") return "ignored";
     await db.updatePatient(orgId, existing.id, { status: "discharged" });
+    await endRoutingForDischarge(db, orgId, existing.id);
     return "discharged";
   }
   if (!ADD.has(msg.event) && !UPDATE.has(msg.event)) return "ignored";
@@ -170,7 +175,11 @@ export async function applyAdt(db: DatabaseStorage, orgId: number, msg: AdtMessa
   if (existing) {
     const patch = Object.fromEntries(Object.entries({ ...fields, initials: msg.initials !== "??" ? msg.initials : undefined, issueSummary: msg.reason ?? undefined }).filter(([, v]) => v !== undefined));
     // A re-admission of someone discharged earlier comes back as waiting.
-    if (existing.status === "discharged" && ADD.has(msg.event)) Object.assign(patch, { status: "waiting", assignedHospitalistId: null, source: "adt" });
+    if (existing.status === "discharged" && ADD.has(msg.event)) {
+      // …and as a new stay: nothing of the last one (its bed, its alert) carries over.
+      await endRoutingForDischarge(db, orgId, existing.id);
+      Object.assign(patch, { status: "waiting", assignedHospitalistId: null, source: "adt", bedUnit: null, bedReadyAt: null, bedReadyBy: null, escalatedAt: null });
+    }
     if (Object.keys(patch).length) await db.updatePatient(orgId, existing.id, patch);
     return "updated";
   }

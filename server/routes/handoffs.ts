@@ -27,7 +27,7 @@ const noteSchema = z.object({
   severity: z.enum(HANDOFF_SEVERITY),
   summary: z.string().trim().max(600).regex(noCtl).default(""),
   todo: z.string().trim().max(600).regex(noCtl).default(""),
-  toUserId: z.number().int().positive().nullable().optional(),
+  toUserId: z.number().int().positive().max(2147483647).nullable().optional(),
 });
 
 function alertReceiver(userId: number, count: number) {
