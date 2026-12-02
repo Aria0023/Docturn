@@ -269,6 +269,7 @@ function BoardPatientCard({ p, i, providers, canEdit, onReassign, onUpdate, onRe
           )}
           {/* EHR deep link (module ehr.deepLinks + org template) — see OnCallBoard.jsx */}
           {p.patientId != null && window.OpenInEhrButton && <window.OpenInEhrButton patientId={p.patientId} />}
+          {canEdit && <DischargeButton p={p} compact style={{ width: 46, height: 42, flex: "none" }} />}
           {canEdit && (
             <button onClick={() => { if (window.confirm("Delete patient " + p.initials + " and everything linked to them (assignments, consults, care-team thread) for everyone? This can't be undone.")) onRemove(p.id); }} title="Remove admission" aria-label={"Remove patient " + p.initials}
               style={{ width: 46, height: 42, flex: "none", borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "transparent", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted-foreground)" }}><Icon name="trash-2" size={18} /></button>
@@ -481,6 +482,7 @@ function PatientBoard({ patients, role, providers = [], modules, canCustomize, o
               )}
               {/* EHR deep link (module ehr.deepLinks + org template) — see OnCallBoard.jsx */}
               {p.patientId != null && window.OpenInEhrButton && <window.OpenInEhrButton patientId={p.patientId} compact />}
+              {canEdit && <DischargeButton p={p} compact style={{ width: 32, height: 32, flex: "none", padding: 0 }} />}
               {/* Remove */}
               {canEdit && (
                 <button onClick={() => { if (window.confirm("Delete patient " + p.initials + " and everything linked to them (assignments, consults, care-team thread) for everyone? This can't be undone.")) onRemove(p.id); }} title="Remove admission" aria-label={"Remove patient " + p.initials}

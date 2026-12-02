@@ -6522,6 +6522,26 @@
   DT.actions.setBedReady = function (patientId, ready, unit) {
     return apiWithBody("POST", "/api/patients/" + Number(patientId) + "/bed", { ready: !!ready, unit: String(unit || "") }).then(function (r) { rehydrateSoon(); return r; });
   };
+  // Discharge (POST /api/patients/:id/discharge): off the boards and off the
+  // provider's census. The server decides who may; the toast says what happened.
+  DT.actions.dischargePatient = function (patientId, initials) {
+    var who = "Patient " + (initials || "");
+    return api("POST", "/api/patients/" + Number(patientId) + "/discharge").then(function () {
+      DT.set(function (s) { s.__toast = { tone: "accepted", title: who + " discharged", msg: "Off the board and off the census for everyone." }; return s; });
+      return rehydrate().then(function () { return true; });
+    }, function (e) {
+      var code = String((e && e.message) || "");
+      DT.set(function (s) {
+        s.__toast = { tone: "rejected", title: who + " NOT discharged",
+          msg: isNetworkError(e) ? "No connection — nothing changed."
+            : /not_your_patient/.test(code) ? "Only the provider who has this patient, or a director, can discharge them."
+            : /already_discharged/.test(code) ? "They were already discharged — the list has been refreshed."
+            : "The server refused it — the list shows what's actually saved." };
+        return s;
+      });
+      return rehydrate().then(function () { return false; });
+    });
+  };
   DT.actions.adtFeed = {
     status: function () { return apiWithBody("GET", "/api/ehr/adt/token"); },
     issue: function () { return apiWithBody("POST", "/api/ehr/adt/token"); },
@@ -6590,6 +6610,7 @@
                 : apiWithBody("POST", "/api/reporting/reports", input);
     },
     remove: function (id) { return apiWithBody("DELETE", "/api/reporting/reports/" + encodeURIComponent(id)); },
+    allowEhrList: function (listId, allowed) { return apiWithBody("PUT", "/api/reporting/ehr/allowed", { listId: String(listId), allowed: !!allowed }); },
     ehrLists: function () { return apiWithBody("GET", "/api/reporting/ehr/lists").then(function (r) { return (r && r.lists) || []; }); },
     exportCsv: function (target, name) {
       var headers = { "Content-Type": "application/json" };

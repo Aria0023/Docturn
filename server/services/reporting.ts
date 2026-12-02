@@ -169,7 +169,7 @@ export const DATASET_IDS = Object.keys(DATASETS) as DatasetId[];
 
 export const FILTER_OPS = ["eq", "neq", "contains", "gte", "lte", "empty", "notEmpty"] as const;
 /** A FHIR logical id (letters, digits, "-" and "."). It goes into a URL path. */
-const FHIR_ID = /^[A-Za-z0-9\-.]{1,200}$/;
+const FHIR_ID = /^(?!\.+$)[A-Za-z0-9\-.]{1,200}$/;
 
 export const reportConfigSchema = z.object({
   columns: z.array(z.string().max(40)).min(1).max(20),

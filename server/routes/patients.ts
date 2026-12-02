@@ -7,6 +7,7 @@ import { parseId } from "../params.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
 import { extractorForOrg, MockAIExtractor, OpenAIExtractor } from "../services/ai-intake.js";
 import { broadcastAssignmentChange, broadcastRotationChange } from "../services/notifications.js";
+import { endRoutingForDischarge } from "../services/assignments.js";
 import { storage } from "../storage.js";
 
 /**
@@ -223,6 +224,33 @@ export function registerPatientRoutes(app: Express) {
     });
     broadcastAssignmentChange(me.organizationId);
     res.json({ id, bedUnit: updated?.bedUnit ?? null, bedReadyAt: updated?.bedReadyAt ?? null });
+  });
+
+  // The patient has gone home (or elsewhere): off the boards and off their
+  // provider's census, with the record kept until auto-clean. The provider
+  // whose patient it is, or a director / ER director. Where the EHR feed is
+  // connected the EHR's own discharge does the same thing.
+  app.post("/api/patients/:id/discharge", requireAuth, requireRole("hospitalist", "director", "er_director"), async (req, res) => {
+    const me = currentUser(req);
+    const id = parseId(req.params.id);
+    if (id === null) return res.status(404).json({ error: "not_found" });
+    const existing = await storage().getPatient(me.organizationId, id);
+    if (!existing) return res.status(404).json({ error: "not_found" });
+    if (me.role === "hospitalist") {
+      const profile = await storage().getHospitalistByUser(me.organizationId, me.id);
+      if (!profile || existing.assignedHospitalistId !== profile.id) return res.status(403).json({ error: "not_your_patient" });
+    }
+    if (existing.status === "discharged") return res.status(409).json({ error: "already_discharged" });
+    await storage().updatePatient(me.organizationId, id, { status: "discharged" });
+    const ended = await endRoutingForDischarge(storage(), me.organizationId, id);
+    await logPhiAccess(req, "patients", { resourceId: id, patientId: id });
+    await appendAudit({
+      organizationId: me.organizationId, userId: me.id, action: "patient.discharge", resourceType: "patient",
+      resourceId: id, details: { routingEnded: ended }, riskLevel: "low",
+    });
+    broadcastAssignmentChange(me.organizationId);
+    broadcastRotationChange(me.organizationId);
+    res.json({ id, status: "discharged" });
   });
 
   // Clear out old patients (and their assignments/consults). Default removes

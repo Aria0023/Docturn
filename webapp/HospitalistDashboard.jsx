@@ -224,12 +224,14 @@ function HospitalistDashboard({ pending, onAccept, onDecline, myAdmissions = [],
               {!mobile && consultAdd}
               {!mobile && time}
               {!mobile && message}
+              {!mobile && <DischargeButton p={p} />}
             </div>
             {mobile && (
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 8, marginLeft: 48 }}>
                 {consultAdd}
                 {time}
                 {message}
+                <DischargeButton p={p} style={{ height: 44 }} />
               </div>
             )}
             {p.consultDetails && p.consultDetails.length ? <div style={{ marginTop: 8, marginLeft: 48, maxWidth: 420 }}><ConsultRoster details={p.consultDetails} onRespond={onConsultRespond} onRemove={window.DT && window.DT.actions.removeConsult} /></div> : null}

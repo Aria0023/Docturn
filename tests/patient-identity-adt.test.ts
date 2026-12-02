@@ -233,3 +233,37 @@ describe("a discharge from the EHR ends the admission everywhere", () => {
     expect((await director.post("/api/codes/activate").send({ protocolId: 99999999999, location: "x" })).status).toBeLessThan(500);
   });
 });
+
+describe("discharging a patient in the app", () => {
+  it("the patient's own provider or a director can; it comes off the census and the board; others cannot", async () => {
+    const { agent: er } = await login(ctx.app, { username: "er.doc" });
+    const { agent: chen } = await login(ctx.app, { username: "chen" });
+    const { agent: director } = await login(ctx.app, { username: "director" });
+    const chenUser = (await chen.get("/api/user")).body as { id: number };
+    const hosps = await ctx.storage.listHospitalists(orgId());
+    const mine = hosps.find((h) => h.userId === chenUser.id)!;
+    const other = hosps.find((h) => h.userId !== chenUser.id)!;
+    const census = async () => (await ctx.storage.listHospitalists(orgId())).find((h) => h.id === mine.id)!.currentPatientCount;
+
+    const p = (await er.post("/api/patients").send({ initials: "DC", issueSummary: "x" })).body as { id: number };
+    const a = (await er.post("/api/assignments").send({ patientId: p.id, mode: "manual", hospitalistId: mine.id })).body as { id: number };
+    const before = await census();
+    expect((await chen.post(`/api/patients/${p.id}/discharge`)).status).toBe(403); // not theirs until accepted
+    expect((await chen.patch(`/api/assignments/${a.id}/accept`)).status).toBe(200);
+    expect(await census()).toBe(before + 1);
+    expect((await er.post(`/api/patients/${p.id}/discharge`)).status).toBe(403);
+    expect((await chen.post(`/api/patients/${p.id}/discharge`)).status).toBe(200);
+    expect(await census()).toBe(before);
+    expect((await ctx.storage.getPatient(orgId(), p.id))!.status).toBe("discharged");
+    expect((await chen.post(`/api/patients/${p.id}/discharge`)).status).toBe(409);
+    const board = (await director.get("/api/patient-board")).body;
+    expect(JSON.stringify(board)).not.toContain(`"id":${p.id},"initials":"DC"`);
+
+    // A director can discharge anyone's patient; another provider's patient is not a hospitalist's to discharge.
+    const q = (await er.post("/api/patients").send({ initials: "DQ", issueSummary: "y" })).body as { id: number };
+    await er.post("/api/assignments").send({ patientId: q.id, mode: "manual", hospitalistId: other.id });
+    expect((await chen.post(`/api/patients/${q.id}/discharge`)).status).toBe(403);
+    expect((await director.post(`/api/patients/${q.id}/discharge`)).status).toBe(200);
+    expect(await ctx.storage.activeAssignmentForPatient(orgId(), q.id)).toBeFalsy();
+  });
+});

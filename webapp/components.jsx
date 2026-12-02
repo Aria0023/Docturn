@@ -253,6 +253,20 @@ function PatientIdentity({ p, style }) {
   );
 }
 /* "Bed ready · 5 West" once the charge nurse has said so. */
+/* Discharge a patient: asks once, then the server does it for everyone. */
+function DischargeButton({ p, compact, style }) {
+  const [busy, setBusy] = React.useState(false);
+  const pid = p && p.patientId;
+  if (pid == null || !(window.DT && window.DT.actions && window.DT.actions.dischargePatient)) return null;
+  const go = () => {
+    if (busy) return;
+    if (!window.confirm("Discharge patient " + p.initials + "? They come off the board and off the census for everyone.")) return;
+    setBusy(true);
+    Promise.resolve(window.DT.actions.dischargePatient(pid, p.initials)).finally(() => setBusy(false));
+  };
+  return <Button variant="ghost" size="sm" icon="door-open" disabled={busy} title="Discharge" aria-label={"Discharge patient " + p.initials} style={style} onClick={go}>{compact ? null : (busy ? "Discharging…" : "Discharge")}</Button>;
+}
+
 function BedReadyChip({ p }) {
   if (!p || !p.bedReadyAt) return null;
   return <span data-bed-ready style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 9px", borderRadius: 999, fontSize: 12, fontWeight: 700, background: "var(--status-accepted-bg)", color: "var(--status-accepted-fg)", whiteSpace: "nowrap" }}><Icon name="bed" size={12} />Bed ready{p.bedUnit ? " · " + p.bedUnit : ""}</span>;

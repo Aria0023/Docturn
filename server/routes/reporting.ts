@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { isModuleEnabled } from "../modules.js";
 import type { Express, Request, Response } from "express";
 import { appendAudit, logPhiAccess } from "../audit.js";
@@ -39,6 +40,22 @@ export function _setReportingDepsForTests(d: ReportingDeps) {
   deps = d;
 }
 
+/**
+ * Which Epic patient lists people other than directors may report on. Epic
+ * lets the hospital's connection see many lists (every unit, every service);
+ * a director says which of them belong in DocTurn reports.
+ */
+const EHR_LISTS_KEY = "reportEhrLists";
+async function allowedEhrLists(orgId: number): Promise<string[]> {
+  const raw = await storage().getOrgSetting(orgId, EHR_LISTS_KEY);
+  return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string").slice(0, 50) : [];
+}
+/** Null when this person may read this report's Epic list; else the refusal. */
+async function ehrListProblem(me: User, dataset: DatasetId, config: ReportConfig): Promise<string | null> {
+  if (DATASETS[dataset].source !== "ehr" || canShare(me)) return null;
+  return config.ehrListId && (await allowedEhrLists(me.organizationId)).includes(config.ehrListId) ? null : "ehr_list_not_allowed";
+}
+
 function fail(res: Response, err: unknown) {
   if (err instanceof ReportError) {
     const [error, detail] = err.code.split(":");
@@ -77,6 +94,7 @@ export function registerReportingRoutes(app: Express) {
       ehrConnected,
       canShare: canShare(me),
       // Shift review and trends are served by the analytics module.
+      ehrAllowedLists: await allowedEhrLists(me.organizationId),
       canReview: canShare(me) && (await isModuleEnabled(me.organizationId, "ops.analytics")),
       filterOps: FILTER_OPS,
       datasets: Object.entries(DATASETS).map(([id, d]) => ({
@@ -110,6 +128,8 @@ export function registerReportingRoutes(app: Express) {
     if (!parsed.success) return res.status(400).json({ error: "validation_error" });
     const problem = configProblem(parsed.data.dataset, parsed.data.config);
     if (problem) return res.status(400).json({ error: problem });
+    const listNo = await ehrListProblem(me, parsed.data.dataset, parsed.data.config);
+    if (listNo) return res.status(403).json({ error: listNo });
     if (parsed.data.shared && !canShare(me)) return res.status(403).json({ error: "cannot_share" });
     const mineCount = (await storage().listReportDefinitions(me.organizationId)).filter((r) => r.ownerUserId === me.id).length;
     if (mineCount >= 50) return res.status(409).json({ error: "too_many_reports" });
@@ -144,6 +164,8 @@ export function registerReportingRoutes(app: Express) {
     if (!parsed.success) return res.status(400).json({ error: "validation_error" });
     const problem = configProblem(parsed.data.dataset, parsed.data.config);
     if (problem) return res.status(400).json({ error: problem });
+    const listNo = await ehrListProblem(me, parsed.data.dataset, parsed.data.config);
+    if (listNo) return res.status(403).json({ error: listNo });
     if (parsed.data.shared !== row.shared && !canShare(me)) return res.status(403).json({ error: "cannot_share" });
     const saved = await storage().updateReportDefinition(me.organizationId, id, {
       name: parsed.data.name,
@@ -189,6 +211,8 @@ export function registerReportingRoutes(app: Express) {
     const target = await resolve(req);
     if (target === "invalid") return res.status(400).json({ error: "validation_error" });
     if (!target) return res.status(404).json({ error: "not_found" });
+    const listNo = await ehrListProblem(me, target.dataset, target.config);
+    if (listNo) return res.status(403).json({ error: listNo });
     try {
       const result = await runReport(storage(), me.organizationId, target.dataset, target.config, deps);
       if (DATASETS[target.dataset].patientData) await logPhiAccess(req, "reports");
@@ -201,7 +225,7 @@ export function registerReportingRoutes(app: Express) {
         action: "report.export",
         resourceType: "report",
         resourceId: /^\d+$/.test(target.ref) ? Number(target.ref) : null,
-        details: { name: target.name, dataset: target.dataset, source: result.source, rows: result.total },
+        details: { name: target.name, dataset: target.dataset, source: result.source, rows: result.total, ...(target.config.ehrListId ? { ehrListId: target.config.ehrListId } : {}) },
         riskLevel: DATASETS[target.dataset].patientData ? "medium" : "low",
       });
       res.setHeader("Content-Type", "text/csv; charset=utf-8");
@@ -218,9 +242,32 @@ export function registerReportingRoutes(app: Express) {
   app.get("/api/reporting/ehr/lists", requireAuth, requireRole(...ROLES), async (req, res) => {
     const me = currentUser(req);
     try {
-      res.json({ lists: await listEhrPatientLists(storage(), me.organizationId, deps) });
+      const all = await listEhrPatientLists(storage(), me.organizationId, deps);
+      if (canShare(me)) return res.json({ lists: all });
+      const allowed = new Set(await allowedEhrLists(me.organizationId));
+      res.json({ lists: all.filter((l) => allowed.has(l.id)) });
     } catch (err) {
       return fail(res, err);
     }
+  });
+
+  // A director allows (or stops allowing) one Epic list for everyone else's reports.
+  app.put("/api/reporting/ehr/allowed", requireAuth, requireRole("director", "er_director", "developer"), async (req, res) => {
+    const me = currentUser(req);
+    const parsed = z.object({ listId: z.string().regex(/^(?!\.+$)[A-Za-z0-9\-.]{1,200}$/), allowed: z.boolean() }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "validation_error" });
+    const { listId, allowed } = parsed.data;
+    const next = await storage().mutateOrgSettings(me.organizationId, [EHR_LISTS_KEY], me.id, (cur) => {
+      const now = Array.isArray(cur[EHR_LISTS_KEY]) ? (cur[EHR_LISTS_KEY] as unknown[]).filter((x): x is string => typeof x === "string") : [];
+      const out = allowed ? [...new Set([...now, listId])] : now.filter((x) => x !== listId);
+      if (out.length > 50) return { result: null };
+      return { write: { [EHR_LISTS_KEY]: out }, result: out };
+    });
+    if (!next) return res.status(409).json({ error: "too_many_lists" });
+    await appendAudit({
+      organizationId: me.organizationId, userId: me.id, action: allowed ? "report.ehr_list_allow" : "report.ehr_list_disallow",
+      resourceType: "organization", resourceId: me.organizationId, details: { ehrListId: listId }, riskLevel: "medium",
+    });
+    res.json({ ehrAllowedLists: next });
   });
 }

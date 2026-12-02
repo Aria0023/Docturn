@@ -284,3 +284,24 @@ describe("report engine", () => {
     expect(ehrRow(undefined, undefined, new Date())).toMatchObject({ patient: "—", location: null, losHours: null });
   });
 });
+
+describe("which Epic lists staff may report on", () => {
+  it("a director may use any list; everyone else only the lists a director allowed", async () => {
+    const { agent: director } = await login(ctx.app, { username: "director" });
+    const { agent: chen } = await login(ctx.app, { username: "chen" });
+    const target = { dataset: "ehr_patient_list", config: { ...defaultConfig("ehr_patient_list"), ehrListId: "team-a" } };
+    _setReportingDepsForTests({ env: {} as NodeJS.ProcessEnv });
+    // Not allowed yet: refused before Epic is even asked. The director gets past the rule (to "not connected").
+    expect((await run(chen, target)).body).toEqual({ error: "ehr_list_not_allowed" });
+    expect((await run(director, target)).body).toEqual({ error: "ehr_not_connected" });
+    expect((await chen.put("/api/reporting/ehr/allowed").send({ listId: "team-a", allowed: true })).status).toBe(403);
+    expect((await director.put("/api/reporting/ehr/allowed").send({ listId: "..", allowed: true })).status).toBe(400);
+    const on = await director.put("/api/reporting/ehr/allowed").send({ listId: "team-a", allowed: true });
+    expect(on.body).toEqual({ ehrAllowedLists: ["team-a"] });
+    expect((await chen.get("/api/reporting/catalog")).body.ehrAllowedLists).toEqual(["team-a"]);
+    expect((await run(chen, target)).body).toEqual({ error: "ehr_not_connected" });
+    expect((await run(chen, { ...target, config: { ...target.config, ehrListId: "icu" } })).status).toBe(403);
+    await director.put("/api/reporting/ehr/allowed").send({ listId: "team-a", allowed: false });
+    expect((await run(chen, target)).status).toBe(403);
+  });
+});

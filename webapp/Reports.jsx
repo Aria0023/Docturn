@@ -38,6 +38,7 @@ function rpProblem(e) {
     return { title: "Couldn't read from Epic", text: why + (detail ? " (" + detail + ")" : "") };
   }
   if (code === "module_disabled" || (e && e.status === 404 && code === "not_found")) return { title: "Report not available", text: "This report no longer exists, or Reports is switched off for this organization." };
+  if (code === "ehr_list_not_allowed") return { title: "That Epic list isn't open for reports", text: "A director chooses which Epic patient lists staff can report on. Ask a director to allow this list, or pick one from Find lists." };
   if (code === "ehr_list_required") return { title: "Choose an Epic patient list", text: "An Epic report needs the patient list to read." };
   return { title: "Couldn't run the report", text: "The server did not return this report. Nothing is shown rather than something out of date." };
 }
@@ -55,6 +56,8 @@ function ReportBuilder({ catalog, initial, onClose, onSaved, onPreview }) {
   const [sort, setSort] = React.useState(cfg0.sort ? Object.assign({}, cfg0.sort) : { column: "", dir: "asc" });
   const [ehrListId, setEhrListId] = React.useState(cfg0.ehrListId || "");
   const [shared, setShared] = React.useState(!!start.shared);
+  const [allowedLists, setAllowedLists] = React.useState(catalog.ehrAllowedLists || []);
+  const [allowBusy, setAllowBusy] = React.useState(false);
   const [lists, setLists] = React.useState(null); // null = not asked; { items } | { error }
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -138,6 +141,18 @@ function ReportBuilder({ catalog, initial, onClose, onSaved, onPreview }) {
                     {lists.items.map((l) => <option key={l.id} value={l.id}>{l.title}</option>)}
                   </select>
                 ) : <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", marginTop: 8 }}>Epic returned no patient lists for this app. Ask the Epic team for the list's ID and enter it above.</div>)}
+                {catalog.canShare && /^(?!\.+$)[A-Za-z0-9\-.]{1,200}$/.test(ehrListId.trim()) && (
+                  <label data-report-list-allow style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, marginTop: 10, cursor: "pointer" }}>
+                    <input type="checkbox" checked={allowedLists.includes(ehrListId.trim())} disabled={allowBusy}
+                      onChange={(e) => {
+                        const on = e.target.checked;
+                        setAllowBusy(true);
+                        act.allowEhrList(ehrListId.trim(), on).then((r) => setAllowedLists((r && r.ehrAllowedLists) || [])).catch(() => {}).finally(() => setAllowBusy(false));
+                      }} />
+                    Staff who are not directors may run reports on this list
+                  </label>
+                )}
+                {!catalog.canShare && <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 8, lineHeight: 1.45 }}>You can report on the Epic lists a director has allowed.</div>}
                 <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 8, lineHeight: 1.45 }}>Read live from Epic on every run, up to 150 patients. Patients appear as initials; nothing read from Epic is stored in DocTurn.</div>
               </React.Fragment>
             )}
