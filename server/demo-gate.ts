@@ -49,6 +49,12 @@ const keyOf = (env: NodeJS.ProcessEnv = process.env) => (env.DEMO_ACCESS_KEY ?? 
 export function demoGateOn(env: NodeJS.ProcessEnv = process.env): boolean {
   return isSyntheticDataMode() && keyOf(env).length >= 24;
 }
+/** A key that is set but too short leaves the demo open; say so at startup. */
+export function demoGateProblem(env: NodeJS.ProcessEnv = process.env): string | null {
+  const k = keyOf(env);
+  if (k && k.length < 24) return "DEMO_ACCESS_KEY is set but shorter than 24 characters, so the invitation gate is OFF and the demo is open to anyone.";
+  return null;
+}
 const signingKey = (env: NodeJS.ProcessEnv) => createHash("sha256").update("docturn.demo-gate:" + keyOf(env)).digest();
 export const hashDemoToken = (t: string) => createHash("sha256").update("docturn.demo-invite:" + t).digest("hex");
 const hashToken = hashDemoToken;
@@ -179,9 +185,13 @@ export function registerDemoGateRoutes(app: Express, env: NodeJS.ProcessEnv = pr
     if (!demoGateOn(env)) return res.redirect(302, "/");
     const now = Date.now();
     const ip = String(req.ip ?? "");
+    // Only wrong links count, so a hospital behind one address is not locked
+    // out by its own people opening good ones.
+    if (attempts.size > 5000) for (const [k, v] of attempts) if (now - v.start > 60_000) attempts.delete(k);
     let a = attempts.get(ip);
     if (!a || now - a.start > 60_000) attempts.set(ip, (a = { start: now, n: 0 }));
-    if (++a.n > 10) return res.status(429).type("text/plain").send("Too many attempts. Try again in a minute.");
+    if (a.n >= 10) return res.status(429).type("text/plain").send("Too many attempts. Try again in a minute.");
+    const missed = () => { a!.n += 1; };
     const token = String(req.params.token ?? "");
     if (same(token, keyOf(env))) {
       setPass(req, res, "owner", now + OWNER_DAYS * 86_400_000, env);
@@ -189,10 +199,10 @@ export function registerDemoGateRoutes(app: Express, env: NodeJS.ProcessEnv = pr
     }
     // The link proves its own end date; the database says whether it was revoked.
     const signed = readToken(token, env);
-    if (!signed || signed.expMs <= now) return res.redirect(302, "/home?demo=expired");
+    if (!signed || signed.expMs <= now) { missed(); return res.redirect(302, "/home?demo=expired"); }
     const hash = hashToken(token);
     const row = await rowFor(hash, signed.expMs);
-    if (!row || row.revokedAt) return res.redirect(302, "/home?demo=expired");
+    if (!row || row.revokedAt) { missed(); return res.redirect(302, "/home?demo=expired"); }
     await storage().recordDemoVisit(row.id, new Date(now));
     live.delete(hash);
     setPass(req, res, hash, signed.expMs, env);

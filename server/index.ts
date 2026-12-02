@@ -1,3 +1,4 @@
+import { demoGateProblem } from "./demo-gate.js";
 import { enforceRealPhiPreflight } from "./phi-preflight.js";
 import { stopAllLiveDemos } from "./services/demo-live.js";
 import { createServer } from "node:http";
@@ -215,6 +216,8 @@ async function main() {
       `DocTurn API + WebSocket listening on ${HOST}:${PORT} — db: ${describeDb(handle)}`,
     );
     for (const line of dbBootNotes(handle)) console.log("  ↳ " + line);
+    const gateProblem = demoGateProblem();
+    if (gateProblem) console.warn("[demo-gate] WARNING: " + gateProblem);
     console.log(
       `  ↳ sessions: ${getSessionStoreState().kind === "postgres" ? "Postgres `session` table (survive restarts, shared across instances)" : "in-memory (a restart signs everyone out; single instance only)"}`,
     );

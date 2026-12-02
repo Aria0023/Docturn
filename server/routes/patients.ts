@@ -21,6 +21,15 @@ const BOARD_EDIT_ROLES = ["director", "er_director"] as const;
 export function withoutIdentity<T extends Partial<Patient>>(p: T): T {
   return { ...p, fullName: null, dateOfBirth: null, mrn: null };
 }
+/**
+ * A patient as it leaves the server. The EHR id never does (it is resolved
+ * only by the audited /api/patients/:id/ehr-link route); name, date of birth
+ * and MRN do only while patients.identity is on.
+ */
+export function patientOut<T extends Partial<Patient>>(p: T, identityOn: boolean): T {
+  const safe = { ...p, ehrId: null };
+  return identityOn ? safe : withoutIdentity(safe);
+}
 const hasIdentity = (o: Record<string, unknown>) => PATIENT_IDENTITY_KEYS.some((k) => o[k] !== undefined);
 /** Who may say a bed is ready: staff (the charge nurse) and the roles that run the board. */
 const BED_ROLES = ["staff", "director", "er_director", "er_doctor"] as const;
@@ -79,7 +88,7 @@ export function registerPatientRoutes(app: Express) {
         // /api/patients/:id/ehr-link route — never echoed into notifications.
         ehrId: parsed.data.ehrId ?? null,
       });
-      res.status(201).json(patient);
+      res.status(201).json(patientOut(patient, await isModuleEnabled(me.organizationId, "patients.identity")));
     },
   );
 
@@ -115,7 +124,7 @@ export function registerPatientRoutes(app: Express) {
         riskLevel: "low",
       });
       broadcastAssignmentChange(me.organizationId);
-      res.json(updated);
+      res.json(updated ? patientOut(updated, await isModuleEnabled(me.organizationId, "patients.identity")) : updated);
     },
   );
 
@@ -169,7 +178,8 @@ export function registerPatientRoutes(app: Express) {
     const me = currentUser(req);
     await logPhiAccess(req, "patients");
     const rows = await storage().listPatients(me.organizationId);
-    res.json((await isModuleEnabled(me.organizationId, "patients.identity")) ? rows : rows.map(withoutIdentity));
+    const identityOn = await isModuleEnabled(me.organizationId, "patients.identity");
+    res.json(rows.map((r) => patientOut(r, identityOn)));
   });
 
   // A bed is ready (or no longer is) for a patient, and on which unit. The

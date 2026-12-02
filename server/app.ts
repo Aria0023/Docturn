@@ -41,6 +41,25 @@ import { mountWebapp, type WebappOptions } from "./webapp-static.js";
 import { demoGate } from "./demo-gate.js";
 import { toSafeUser } from "@shared/schema";
 
+/** Refuses request paths that have more than one way to be read. */
+const SLOPPY_PATH = /%(?:2[def]|5[cf]|7e|3\d|[46][1-9a-f]|[57][0-9a]|00)|\\|\/\/|\/\.{1,2}(?:\/|$)/i;
+export function canonicalPath(req: Request, res: Response, next: NextFunction) {
+  const raw = (req.originalUrl || req.url || "").split("?")[0] ?? "";
+  let bad = SLOPPY_PATH.test(raw);
+  if (!bad) {
+    try {
+      decodeURIComponent(raw);
+    } catch {
+      bad = true;
+    }
+  }
+  if (bad) {
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(400).type("text/plain").send("Bad request");
+  }
+  next();
+}
+
 export interface CreateAppOptions {
   sessionSecret?: string;
   /** When false (tests), disable rate limiting for determinism. */
@@ -99,6 +118,12 @@ export function createApp(opts: CreateAppOptions = {}): Express {
   // The demo is by invitation (server/demo-gate.ts): before anything of the
   // app — its API or its files — is served. A no-op unless DEMO_ACCESS_KEY is
   // set on a demo instance.
+  // One spelling per path. Every check that follows reads the path as text
+  // (the invitation gate's open list, the source-file block), while the file
+  // handlers behind them decode and tidy it. A path written with dot
+  // segments, doubled or encoded slashes, or needlessly encoded letters would
+  // read as one thing here and be served as another there, so it is refused.
+  app.use(canonicalPath);
   app.use(demoGate());
   // Global JSON body parser (1 MB). The attachment-upload route needs a larger
   // limit for base64 file bodies, so it is excluded here and mounts its OWN

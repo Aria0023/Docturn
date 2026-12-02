@@ -70,7 +70,14 @@ export function registerAdtRoutes(app: Express) {
       const msg = parseAdt(raw);
       const outcome = await applyAdt(storage(), orgId, msg, await isModuleEnabled(orgId, "patients.identity"));
       await recordAdt(storage(), orgId, true, msg.event);
-      if (outcome !== "ignored") broadcastAssignmentChange(orgId);
+      if (outcome !== "ignored") {
+        broadcastAssignmentChange(orgId);
+        // A record of every change the feed makes: what kind, never who.
+        await appendAudit({
+          organizationId: orgId, userId: null, action: "ehr.adt_" + outcome, resourceType: "patient",
+          resourceId: null, details: { event: msg.event }, riskLevel: "low",
+        });
+      }
       return hl7("AA", 200, outcome);
     } catch (err) {
       await recordAdt(storage(), orgId, false, null).catch(() => {});

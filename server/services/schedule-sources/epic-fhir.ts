@@ -411,7 +411,16 @@ export async function fetchAllPages(url: string, token: string, fetchImpl: typeo
     if (!res.ok) throw new Error(`epic_fhir_http_${res.status}`);
     const b = (await res.json()) as FhirBundle & { link?: Array<{ relation?: string; url?: string }> };
     out.entry!.push(...(b.entry ?? []));
-    next = b.link?.find((l) => l.relation === "next")?.url ?? null;
+    // The access token goes only to the hospital's own server: a "next page"
+    // address on any other host is not followed.
+    const following = b.link?.find((l) => l.relation === "next")?.url ?? null;
+    let sameHost = false;
+    try {
+      sameHost = !!following && new URL(following).origin === new URL(url).origin;
+    } catch {
+      sameHost = false;
+    }
+    next = sameHost ? following : null;
   }
   return out;
 }

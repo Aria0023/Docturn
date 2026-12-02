@@ -347,7 +347,7 @@ function resolveInside(root: string, urlPath: string): { file: string; size: num
   } catch {
     return null;
   }
-  if (p.includes("\0") || p.split("/").some((seg) => seg.startsWith("."))) return null;
+  if (p.includes("\0") || p.endsWith("/") || p.split("/").some((seg) => seg.startsWith("."))) return null;
   const file = resolve(root, "." + p);
   if (file !== root && !file.startsWith(root + sep)) return null;
   const st = statSync(file, { throwIfNoEntry: false });
@@ -542,7 +542,7 @@ export function mountWebapp(app: Express, dir: string, opts: WebappOptions = {})
   if (manifest) {
     const SOURCE_ONLY = /^\/(?:[^/]+\.jsx|store\.js|api-bridge\.js)$/i;
     app.use((req: Request, res: Response, next: NextFunction) => {
-      if ((req.method === "GET" || req.method === "HEAD") && SOURCE_ONLY.test(req.path)) {
+      if ((req.method === "GET" || req.method === "HEAD") && SOURCE_ONLY.test(req.path.replace(/\/+$/, ""))) {
         res.setHeader("Cache-Control", "no-store");
         return res.status(404).type("text/plain").send("Not found");
       }
@@ -594,7 +594,9 @@ export function mountWebapp(app: Express, dir: string, opts: WebappOptions = {})
   );
   // Not /api, not /ws and not /scim (the SCIM 2.0 API, E2.2 — its 404s must
   // be SCIM errors, never this HTML shell).
-  app.get(/^(?!\/api|\/ws|\/scim).*/, sendShell);
+  // Nor the public website's own folders: a wrong address there is a plain
+  // 404, never the app's shell (those folders are open without an invitation).
+  app.get(/^(?!\/api|\/ws|\/scim|\/site\/|\/icons\/|\/\.well-known\/|\/demo-access(?:\/|$)).*/, sendShell);
 
   app.locals.webapp = serving;
   return serving;

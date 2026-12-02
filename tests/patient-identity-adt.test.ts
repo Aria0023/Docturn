@@ -165,3 +165,12 @@ describe("EHR admission feed (HL7 ADT)", () => {
     expect(await ctx.storage.findPatientByMrn(orgId(), "E100200")).toMatchObject({ initials: "RO", fullName: null, dateOfBirth: null });
   });
 });
+
+describe("what leaves the server about a patient", () => {
+  it("never the EHR id; and no name, date of birth or MRN in an edit's reply while identity is off", async () => {
+    const { patientOut } = await import("../server/routes/patients.js");
+    const row = { id: 1, initials: "JQ", ehrId: "E-1", fullName: "Jane Q", dateOfBirth: "1961-04-02", mrn: "M1" };
+    expect(patientOut(row, true)).toMatchObject({ ehrId: null, fullName: "Jane Q", mrn: "M1" });
+    expect(patientOut(row, false)).toMatchObject({ ehrId: null, fullName: null, dateOfBirth: null, mrn: null, initials: "JQ" });
+  });
+});

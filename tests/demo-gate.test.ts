@@ -121,3 +121,25 @@ describe("the demo is by invitation", () => {
     expect((await agent.post("/api/dev/demo-invites").send({ label: "x", days: 7 })).status).toBe(403);
   });
 });
+
+describe("the gate cannot be walked around", () => {
+  it("nothing of the app is reachable through the website's open folders", async () => {
+    process.env.DEMO_ACCESS_KEY = "k".repeat(32);
+    _resetDemoGate();
+    const ctx = await createTestApp();
+    try {
+      for (const p of ["/site/..%2fapi-bridge.js", "/icons/..%2Fstore.js", "/site/%2e%2e%2fdist%2fx.js", "/.well-known/..%5cindex.html"]) {
+        const r = await supertest(ctx.app).get(p);
+        expect(r.status, p).toBe(400);
+      }
+      // A wrong address in an open folder is a plain 404, never the app's shell.
+      const miss = await supertest(ctx.app).get("/site/nope");
+      expect(miss.status).toBe(404);
+      expect(String(miss.text || "")).not.toMatch(/dist\/app\.|text\/babel/);
+    } finally {
+      await ctx.handle.close();
+      delete process.env.DEMO_ACCESS_KEY;
+      _resetDemoGate();
+    }
+  });
+});

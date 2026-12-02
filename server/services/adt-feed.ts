@@ -39,16 +39,27 @@ export async function readAdtState(db: DatabaseStorage, orgId: number): Promise<
   return raw && typeof raw === "object" ? { ...EMPTY, ...raw } : { ...EMPTY };
 }
 
+/**
+ * Every change to the feed's state is one locked read-and-write, so a message
+ * that arrives while a token is being revoked or replaced can only add to the
+ * counters; it can never write the old token back.
+ */
+function changeAdtState(db: DatabaseStorage, orgId: number, by: number | null, change: (prev: AdtState) => AdtState) {
+  return db.mutateOrgSettings(orgId, [ADT_SETTING_KEY], by, (cur) => {
+    const raw = cur[ADT_SETTING_KEY] as Partial<AdtState> | null | undefined;
+    const prev: AdtState = raw && typeof raw === "object" ? { ...EMPTY, ...raw } : { ...EMPTY };
+    return { write: { [ADT_SETTING_KEY]: change(prev) }, result: undefined };
+  });
+}
+
 /** A new token (replacing any earlier one). Returned ONCE; only its hash is kept. */
 export async function issueAdtToken(db: DatabaseStorage, orgId: number, actorUserId: number): Promise<string> {
   const token = `adt_${orgId}_${randomBytes(24).toString("base64url")}`;
-  const prev = await readAdtState(db, orgId);
-  await db.setOrgSetting(orgId, ADT_SETTING_KEY, { ...prev, tokenHash: hash(token), createdAt: new Date().toISOString() }, actorUserId);
+  await changeAdtState(db, orgId, actorUserId, (prev) => ({ ...prev, tokenHash: hash(token), createdAt: new Date().toISOString() }));
   return token;
 }
 export async function revokeAdtToken(db: DatabaseStorage, orgId: number, actorUserId: number) {
-  const prev = await readAdtState(db, orgId);
-  await db.setOrgSetting(orgId, ADT_SETTING_KEY, { ...prev, tokenHash: null, createdAt: null }, actorUserId);
+  await changeAdtState(db, orgId, actorUserId, (prev) => ({ ...prev, tokenHash: null, createdAt: null }));
 }
 
 /** The organization a presented token belongs to, or null. */
@@ -185,13 +196,9 @@ export async function applyAdt(db: DatabaseStorage, orgId: number, msg: AdtMessa
 }
 
 export async function recordAdt(db: DatabaseStorage, orgId: number, ok: boolean, event: string | null) {
-  const prev = await readAdtState(db, orgId);
-  await db.setOrgSetting(
-    orgId,
-    ADT_SETTING_KEY,
+  await changeAdtState(db, orgId, null, (prev) =>
     ok
       ? { ...prev, received: prev.received + 1, lastMessageAt: new Date().toISOString(), lastEvent: event }
       : { ...prev, rejected: prev.rejected + 1 },
-    null as unknown as number,
   );
 }

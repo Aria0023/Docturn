@@ -60,3 +60,22 @@ describe("page policies", () => {
     }
   });
 });
+
+describe("one spelling per path", () => {
+  it("refuses dot segments, doubled or encoded slashes and needlessly encoded letters", async () => {
+    const { canonicalPath } = await import("../server/app.js");
+    const run = (url: string) => {
+      let status = 0, passed = false;
+      const res = { setHeader() {}, status(s: number) { status = s; return this; }, type() { return this; }, send() { return this; } };
+      canonicalPath({ originalUrl: url, url } as never, res as never, () => { passed = true; });
+      return passed ? 200 : status;
+    };
+    for (const ok of ["/", "/home", "/site/site.js", "/api/patients/12?x=%2e%2e", "/.well-known/security.txt", "/api/users/a%20b", "/demo-access/abc.123.def-_"]) {
+      expect(run(ok), ok).toBe(200);
+    }
+    for (const bad of ["/site/../api-bridge.js", "/site/%2e%2e/api-bridge.js", "/site/..%2fapi-bridge.js", "//PatientBoard.jsx", "/./PatientBoard.jsx",
+      "/PatientBoard%2Ejsx", "/api%2Dbridge.js", "/dist/..", "/a\\b", "/%zz", "/site/%00"]) {
+      expect(run(bad), bad).toBe(400);
+    }
+  });
+});
