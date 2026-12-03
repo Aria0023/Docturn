@@ -14,6 +14,7 @@ import { registerDevRoutes } from "./dev.js";
 import { registerDirectoryRoutes } from "./directory.js";
 import { registerErRoutes } from "./er.js";
 import { registerHealthRoutes } from "./health.js";
+import { registerBatchRoutes } from "./batch.js";
 import { registerIntegrationRoutes } from "./integrations.js";
 import { registerMessagingRoutes } from "./messaging.js";
 import { registerMetricsRoutes } from "./metrics.js";
@@ -51,6 +52,7 @@ import { registerDemoLiveRoutes } from "./demo-live.js";
 /** Mount every REST route onto the app. */
 export function registerRoutes(app: Express) {
   registerHealthRoutes(app);
+  registerBatchRoutes(app);
   registerWellKnownRoutes(app);
   registerLegalRoutes(app);
   // registerAuthRoutes mounts the app-lock, MFA-enrolment and password-change

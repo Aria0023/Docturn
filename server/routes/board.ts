@@ -110,6 +110,7 @@ export function registerBoardRoutes(app: Express) {
             department: p.department,
             issue: p.issueSummary,
             acuity: p.acuity,
+            specialty: p.specialty,
             status: p.status,
             fullName: identityOn ? p.fullName : null,
             dateOfBirth: identityOn ? p.dateOfBirth : null,

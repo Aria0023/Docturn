@@ -210,6 +210,64 @@
   // GET /api/patient-board: requireRole(hospitalist, er_doctor, er_director, director).
   var BOARD_ROLES = { hospitalist: 1, er_doctor: 1, er_director: 1, director: 1, staff: 1 };
 
+  // ---- several reads in one round trip (POST /api/batch) --------------------
+  // Signing in asks the server for two dozen things at once. Reads issued in
+  // the same instant travel as ONE request; the server runs each exactly as
+  // if it had been asked for alone and returns each one's own status and
+  // body, which is handed back here as if it had been its own response — so
+  // every caller sees what it always saw. Only when the server says it can
+  // (GET /api/config → batch); a server that cannot is asked one at a time.
+  var batchOn = false;
+  var UNBATCHED = /^\/api\/(?:user|session|login|logout|config|batch|health)(?:[/?]|$)/;
+  var batchQueue = [], batchTimer = null;
+  function plainGet(path) {
+    var h = DEMO_TOKEN ? { Authorization: "Bearer " + DEMO_TOKEN } : undefined;
+    return fetch(path, { method: "GET", credentials: "include", headers: h });
+  }
+  function asResponse(status, bodyObj) {
+    var text = (bodyObj === null || bodyObj === undefined) ? "" : JSON.stringify(bodyObj);
+    return { status: status, ok: status >= 200 && status < 300, statusText: "", headers: { get: function () { return null; } }, text: function () { return Promise.resolve(text); } };
+  }
+  function batchedGet(path) {
+    return new Promise(function (resolve, reject) {
+      batchQueue.push({ path: path, resolve: resolve, reject: reject });
+      if (!batchTimer) batchTimer = setTimeout(flushBatch, 4);
+    });
+  }
+  function flushBatch() {
+    batchTimer = null;
+    var all = batchQueue; batchQueue = [];
+    while (all.length) sendBatch(all.splice(0, 40));
+  }
+  function sendBatch(items) {
+    var alone = function () { items.forEach(function (it) { plainGet(it.path).then(it.resolve, it.reject); }); };
+    if (items.length === 1 || !batchOn) return alone();
+    var headers = { "Content-Type": "application/json" };
+    if (DEMO_TOKEN) headers.Authorization = "Bearer " + DEMO_TOKEN;
+    fetch("/api/batch", { method: "POST", credentials: "include", headers: headers, body: JSON.stringify({ paths: items.map(function (it) { return it.path; }) }) })
+      .then(function (r) {
+        return r.text().then(function (t) {
+          var d = null;
+          try { d = t ? JSON.parse(t) : null; } catch (e) { d = null; }
+          var ok = r.ok && d && Array.isArray(d.results) && d.results.length === items.length;
+          if (ok) {
+            items.forEach(function (it, i) { var x = d.results[i] || {}; it.resolve(asResponse(Number(x.status) || 502, x.body)); });
+            return;
+          }
+          // The session's own refusals (signed out, locked, MFA, too many
+          // requests) apply to every read in the batch, each as its own answer.
+          if (r.status === 401 || r.status === 403 || r.status === 423 || r.status === 429) {
+            items.forEach(function (it) { it.resolve(asResponse(r.status, d)); });
+            return;
+          }
+          // Anything else: this server cannot batch (or could not this time).
+          if (r.status === 404 || r.status === 405 || r.status === 204) batchOn = false;
+          alone();
+        });
+      })
+      .catch(function () { alone(); });
+  }
+
   // `meta` (optional) receives response metadata: meta.hasMore from a paged
   // thread read's X-Has-More header.
   function rawApi(method, path, body, meta) {
@@ -217,12 +275,15 @@
     if (lockActive() && !LOCK_ALLOWED.test(path)) return Promise.reject(lockedError());
     var headers = body ? { "Content-Type": "application/json" } : {};
     if (DEMO_TOKEN) headers["Authorization"] = "Bearer " + DEMO_TOKEN;
-    return fetch(path, {
-      method: method,
-      credentials: "include",
-      headers: (body || DEMO_TOKEN) ? headers : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    }).then(function (r) {
+    var sent = (method === "GET" && !body && !meta && batchOn && !UNBATCHED.test(path))
+      ? batchedGet(path)
+      : fetch(path, {
+          method: method,
+          credentials: "include",
+          headers: (body || DEMO_TOKEN) ? headers : undefined,
+          body: body ? JSON.stringify(body) : undefined,
+        });
+    return sent.then(function (r) {
       if (meta) { try { meta.hasMore = !!(r.headers && r.headers.get && r.headers.get("X-Has-More") === "1"); } catch (e) {} }
       if (r.status === 204) return null;
       return r.text().then(function (t) {
@@ -551,6 +612,18 @@
     });
   }
 
+  // The board's rows, as the plain patient list's rows (same field names).
+  function patientsFromBoard(board) {
+    return (board || []).filter(function (r) { return r && r.patient; }).map(function (r) {
+      var p = r.patient;
+      return {
+        id: p.id, initials: p.initials, roomNumber: p.room, department: p.department, issueSummary: p.issue, acuity: p.acuity,
+        specialty: p.specialty != null ? p.specialty : null, status: p.status, fullName: p.fullName, dateOfBirth: p.dateOfBirth, mrn: p.mrn,
+        source: p.source, escalatedAt: p.escalatedAt, bedUnit: p.bedUnit, bedReadyAt: p.bedReadyAt, bedReadyBy: p.bedReadyBy,
+      };
+    });
+  }
+
   // ---- hydrate live data into the store (best-effort, role-aware) ----------
   function hydrate(role) {
     // Until the server's preview lands, "Next up" is unknown — never the
@@ -570,7 +643,10 @@
       // directory is readable by every role and carries provider names; /api/users
       // is director-only, so we derive names from the directory instead.
       get("/api/physicians/directory").catch(function () { return null; }),
-      get("/api/patients").catch(function () { return null; }),
+      // The board (read below) already carries every patient for the roles
+      // that have one, so the plain list is only asked for by the others —
+      // or if the board cannot be read.
+      BOARD_ROLES[role] ? Promise.resolve(null) : get("/api/patients").catch(function () { return null; }),
       // EVERY org user (all roles) for name resolution — so a DM with an ER
       // physician or director shows their real name, not "Conversation".
       get("/api/care-team/candidates").catch(function () { return null; }),
@@ -602,7 +678,12 @@
       // Role-gated on the server (board.ts requireRole: the four clinical
       // roles, not developer) — never ask for what this role can't read
       // (A.CON-MIN-14: a developer's hydrate logged a 403).
-      extra.push(BOARD_ROLES[role] ? get("/api/patient-board").catch(function () { return null; }) : Promise.resolve(null));
+      extra.push(BOARD_ROLES[role] ? get("/api/patient-board").then(function (b) {
+        if (Array.isArray(b)) { patients = patientsFromBoard(b); return b; }
+        throw new Error("no_board");
+      }).catch(function () {
+        return get("/api/patients").then(function (ps) { patients = ps; return null; }, function () { return null; });
+      }) : Promise.resolve(null));
       // ER roles: their live "sent" board (declines / re-routes / accepts).
       var wantsSent = (role === "er_doctor" || role === "er_director");
       extra.push(wantsSent ? get("/api/assignments/sent").catch(function () { return null; }) : Promise.resolve(null));
@@ -701,6 +782,7 @@
               consultDetailByPid[r.patient.id] = mapConsultDetails(r.consultDetails);
             }
           });
+          (patients || []).forEach(function (p) { patientsById[p.id] = p; });
           if (role === "hospitalist" || role === "director") {
             // A failed read keeps what is on screen: a network blip must never
             // show "nothing waiting" or a census of zero.
@@ -6088,6 +6170,7 @@
   // so the test-only banner reflects the server. Defaults to synthetic ON.
   rawApi("GET", "/api/config").then(function (cfg) {
     if (cfg) {
+      batchOn = cfg.batch === true;
       serverSaidSynthetic = cfg.syntheticData === true;
       DT.set(function (s) { s.syntheticData = cfg.syntheticData !== false; return s; });
     }

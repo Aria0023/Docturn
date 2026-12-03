@@ -47,6 +47,8 @@ export function registerHealthRoutes(app: Express) {
     res.json({
       syntheticData: process.env.SYNTHETIC_DATA !== "false",
       appName: process.env.APP_NAME ?? "DocTurn",
+      // This server answers POST /api/batch (several reads in one round trip).
+      batch: true,
     });
   });
 }
