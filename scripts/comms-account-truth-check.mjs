@@ -74,7 +74,7 @@ async function reload(page) {
   await page.waitForFunction(() => { const s = window.DT && window.DT.getState(); return !!(s && s.session && s.session.role); }, null, { timeout: 30000 });
   await sleep(2200);
 }
-const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET").map((r) => `${r.m} ${r.p} ${r.s}`);
+const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET" && r.p !== "/api/batch" /* a combined READ, sent as POST */).map((r) => `${r.m} ${r.p} ${r.s}`);
 const mainText = (page) => page.evaluate(() => (document.querySelector("main") || document.body).innerText);
 const lastToast = (page) => page.evaluate(() => { const t = window.DT.getState().__toast; return t ? (t.title || "") + " — " + (t.msg || "") : ""; });
 async function waitFor(fn, ms = 8000) { const t = Date.now(); let v; while (Date.now() - t < ms) { v = await fn(); if (v) return v; await sleep(200); } return v; }

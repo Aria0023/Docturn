@@ -232,7 +232,10 @@
   // every caller sees what it always saw. Only when the server says it can
   // (GET /api/config → batch); a server that cannot is asked one at a time.
   var batchOn = false;
-  var UNBATCHED = /^\/api\/(?:user|session|login|logout|config|batch|health)(?:[/?]|$)/;
+  // Identity calls and messaging reads always travel alone: the first decide
+  // who is signed in, the second are timed and counted one by one (a
+  // reconnect is exactly one sync read).
+  var UNBATCHED = /^\/api\/(?:user|session|login|logout|config|batch|health|messaging)(?:[/?]|$)/;
   var batchQueue = [], batchTimer = null;
   function plainGet(path) {
     var h = DEMO_TOKEN ? { Authorization: "Bearer " + DEMO_TOKEN } : undefined;

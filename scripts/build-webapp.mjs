@@ -450,6 +450,18 @@ export async function buildWebapp({ srcDir, outDir, log = console.log } = {}) {
     const clash = names.filter((n) => elsewhere.has(n));
     if (clash.length) throw new Error("build-webapp: data-lazy screens share a name with the rest of the app: " + clash.join(", "));
     if (!names.length) throw new Error("build-webapp: data-lazy scripts declare no components");
+    // Only components get a stand-in. A plain helper or constant that a
+    // set-aside file shares with the rest of the app would simply be missing
+    // until that file loads, so sharing one is a build error.
+    const declared = (c) => [
+      ...[...c.source.matchAll(/^(?:async )?function ([A-Za-z_$][\w$]*)\s*\(/gm)].map((m) => m[1]),
+      ...[...c.source.matchAll(/^(?:const|let|var) ([A-Za-z_$][\w$]*)\s*=/gm)].map((m) => m[1]),
+      ...[...c.source.matchAll(/window\.([A-Za-z_$][\w$]*)\s*=(?!=)/g)].map((m) => m[1]),
+      ...[...c.source.matchAll(/Object\.assign\(window,\s*\{([^}]*)\}/g)].flatMap((m) => m[1].split(",").map((x) => x.split(":")[0].trim()).filter(Boolean)),
+    ];
+    const restText = [...compiled.filter((c) => !lazyItems.includes(c)).map((c) => c.source), ...runtimePieces.map((x) => x.code)].join("\n");
+    const shared = [...new Set(lazyItems.flatMap(declared))].filter((n) => !names.includes(n) && new RegExp("(?<![\\w$])" + n.replace(/\$/g, "\\$") + "(?![\\w$])").test(restText));
+    if (shared.length) throw new Error("build-webapp: data-lazy scripts share non-component names with the rest of the app: " + shared.join(", "));
     prelude = lazyPrelude(lazyOut.url, names);
   }
 

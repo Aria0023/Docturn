@@ -92,7 +92,7 @@ async function open(base, width, org, username, password = PW, opts = {}) {
 }
 const nav = async (page, id, settle = 900) => { await page.evaluate((n) => window.DT.actions.setNav(n), id); await sleep(settle); };
 const mainText = (page) => page.evaluate(() => document.querySelector("main").innerText);
-const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET");
+const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET" && r.p !== "/api/batch" /* a combined READ, sent as POST */);
 const toast = (page) => page.evaluate(() => { const t = document.querySelector("[data-toast]"); return t ? t.textContent : ""; });
 const tiles = (page) => page.$$eval("[data-tile]", (els) => Object.fromEntries(els.map((e) => [e.getAttribute("data-tile"), (e.querySelector("div[style*='font-size: 28px']") || {}).textContent || ""])));
 function fmtUptime(sec) {

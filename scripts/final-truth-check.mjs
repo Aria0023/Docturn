@@ -79,7 +79,7 @@ async function reload(page) {
   await page.waitForFunction(() => { const s = window.DT && window.DT.getState(); return !!(s && s.session && s.session.role); }, null, { timeout: 30000 });
   await sleep(2000);
 }
-const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET");
+const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET" && r.p !== "/api/batch" /* a combined READ, sent as POST */);
 const text = (page, sel) => page.evaluate((s) => { const el = document.querySelector(s); return el ? el.innerText.replace(/\s+/g, " ").trim() : null; }, sel);
 const mainText = (page) => page.evaluate(() => (document.querySelector("main") || document.body).innerText);
 const toast = (page) => page.evaluate(() => { const t = document.querySelector("[data-toast]"); return t ? t.textContent : ""; });

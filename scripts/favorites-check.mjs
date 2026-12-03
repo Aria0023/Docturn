@@ -110,7 +110,7 @@ const favState = (page) => page.evaluate(() => {
 });
 const sortedOk = (tops) => tops.every((t, i) => i === 0 || t == null || tops[i - 1] == null || t > tops[i - 1]);
 const srvFavKeys = async (P) => ((await P.api("GET", "/api/directory/favorites")).json.favorites || []).map((f) => f.targetKind + ":" + f.targetId);
-const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET");
+const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET" && r.p !== "/api/batch" /* a combined READ, sent as POST */);
 
 console.log("== synthetic server " + BASE);
 {

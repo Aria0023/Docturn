@@ -157,7 +157,7 @@ async function setPinViaSettings(P, label, password = PW) {
     && srv2.set === true && (await pinRow(P)) === "set" && (await P.page.locator("[data-pin-dialog]").count()) === 0, w.map((x) => x.m + " " + x.s).join(", "));
   await checkLayout(P.page, `${label} Security settings`, ["[data-pin-row]"]);
 }
-function writes(log, from = 0) { return log.slice(from).filter((r) => r.m !== "GET"); }
+function writes(log, from = 0) { return log.slice(from).filter((r) => r.m !== "GET" && r.p !== "/api/batch" /* a combined READ, sent as POST */); }
 
 console.log("== synthetic server " + BASE);
 {

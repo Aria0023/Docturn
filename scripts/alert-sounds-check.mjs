@@ -129,7 +129,7 @@ const settings = (P) => P.page.evaluate(() => ({
   label: (document.querySelector("[data-sound-label]") || { textContent: "" }).textContent,
   sel: Object.fromEntries([...document.querySelectorAll("[data-sound-select]")].map((s) => [s.getAttribute("data-sound-select"), s.value])),
 }));
-const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET");
+const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET" && r.p !== "/api/batch" /* a combined READ, sent as POST */);
 const audioFiles = [];
 async function newTones(P, before, ms = 4000) {
   return waitFor(async () => { const t = await tones(P); return t.length > before ? t.slice(before) : null; }, ms);

@@ -142,7 +142,7 @@ console.log("== synthetic server " + BASE);
       const mark = E.apiLog.length;
       await E.page.locator(`[data-role-contact="${mine.role}"] button[aria-label^="Message"]`).click();
       await sleep(2500);
-      const posts = E.apiLog.slice(mark).filter((r) => r.m !== "GET");
+      const posts = E.apiLog.slice(mark).filter((r) => r.m !== "GET" && r.p !== "/api/batch" /* a combined READ, sent as POST */);
       const convos = (await E.api("GET", "/api/messaging/conversations")).json;
       const st = await E.page.evaluate(() => ({ nav: window.DT.getState().ui.nav, active: window.DT.getState().__activeConvo }));
       const active = convos.find((c) => c.id === st.active);

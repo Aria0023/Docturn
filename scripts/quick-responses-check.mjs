@@ -106,7 +106,7 @@ async function checkLayout(page, label, selectors) {
   rec(`L: ${label} — inputs/selects ≥ 16px`, m.tinyInputs.length === 0, m.tinyInputs.slice(0, 4).join(" | "));
   rec(`L: ${label} — nothing past the right edge`, m.offscreen.length === 0, m.offscreen.slice(0, 4).join(" | "));
 }
-const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET");
+const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET" && r.p !== "/api/batch" /* a combined READ, sent as POST */);
 const srvMine = async (P) => ((await P.api("GET", "/api/messaging/templates")).json || []).filter((t) => t.scope === "mine");
 const page = (P) => P.page.evaluate(() => ({
   state: (document.querySelector("[data-quick-responses-page]") || { getAttribute: () => null }).getAttribute("data-quick-responses-page"),

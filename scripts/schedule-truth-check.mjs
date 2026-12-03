@@ -77,7 +77,7 @@ async function reload(page) {
   await page.waitForFunction(() => { const s = window.DT && window.DT.getState(); return !!(s && s.session && s.session.role); }, null, { timeout: 30000 });
   await sleep(2000);
 }
-const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET").map((r) => `${r.m} ${r.p} ${r.s}`);
+const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET" && r.p !== "/api/batch" /* a combined READ, sent as POST */).map((r) => `${r.m} ${r.p} ${r.s}`);
 const panel = (page) => page.evaluate(() => { const el = document.querySelector("[data-schedule-panel]"); return el ? { key: el.getAttribute("data-schedule-panel"), text: el.innerText.replace(/\s+/g, " ").trim() } : null; });
 async function waitPanel(page, key, ms = 8000) {
   const t = Date.now();

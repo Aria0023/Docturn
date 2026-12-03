@@ -96,7 +96,7 @@ async function checkLayout(page, label, selectors) {
   rec(`L: ${label} — nothing past the right edge`, m.offscreen.length === 0, m.offscreen.slice(0, 4).join(" | "));
 }
 
-const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET");
+const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET" && r.p !== "/api/batch" /* a combined READ, sent as POST */);
 const srvRow = async (P, id) => ((await P.api("GET", "/api/messaging/conversations")).json || []).find((c) => c.id === id);
 const srvUnread = async (P) => ((await P.api("GET", "/api/messaging/conversations")).json || []).reduce((a, c) => a + (c.unreadCount || 0), 0);
 const view = (P, id) => P.page.evaluate((cid) => {

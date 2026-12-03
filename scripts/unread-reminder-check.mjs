@@ -97,7 +97,7 @@ async function checkLayout(page, label, selectors) {
   rec(`L: ${label} — inputs/selects ≥ 16px`, m.tinyInputs.length === 0, m.tinyInputs.slice(0, 4).join(" | "));
   rec(`L: ${label} — nothing past the right edge`, m.offscreen.length === 0, m.offscreen.slice(0, 4).join(" | "));
 }
-const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET");
+const writes = (log, from = 0) => log.slice(from).filter((r) => r.m !== "GET" && r.p !== "/api/batch" /* a combined READ, sent as POST */);
 const ui = (P) => P.page.evaluate(() => {
   const row = document.querySelector("[data-reminder-row]");
   const sw = document.querySelector('button[aria-label="Unread-message reminder"]');
