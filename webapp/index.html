@@ -213,6 +213,8 @@
 </template>
 <div id="root"></div>
 
+<!-- data-lazy: screens only directors, ER directors and the operator open.
+     In the built app they are one separate file, fetched when first needed. -->
 <script type="text/babel" src="/components.jsx"></script>
 <script type="text/babel" src="/InstallPrompt.jsx"></script>
 <script type="text/babel" src="/CustomizableStats.jsx"></script>
@@ -225,34 +227,34 @@
 <script type="text/babel" src="/HospitalistWork.jsx"></script>
 <script type="text/babel" src="/HospitalistHistory.jsx"></script>
 <script type="text/babel" src="/ErDoctorDashboard.jsx"></script>
-<script type="text/babel" src="/DirectorDashboard.jsx"></script>
-<script type="text/babel" src="/AdmissionsLog.jsx"></script>
-<script type="text/babel" src="/ErDirectorDashboard.jsx"></script>
+<script type="text/babel" data-lazy src="/DirectorDashboard.jsx"></script>
+<script type="text/babel" data-lazy src="/AdmissionsLog.jsx"></script>
+<script type="text/babel" data-lazy src="/ErDirectorDashboard.jsx"></script>
 <script type="text/babel" src="/CustomizableDashboard.jsx"></script>
 <script type="text/babel" src="/ConsultServices.jsx"></script>
-<script type="text/babel" src="/RegistrationApprovals.jsx"></script>
+<script type="text/babel" data-lazy src="/RegistrationApprovals.jsx"></script>
 <script type="text/babel" src="/Messaging.jsx"></script>
 <script type="text/babel" src="/Directory.jsx"></script>
 <script type="text/babel" src="/CareTeam.jsx"></script>
 <script type="text/babel" src="/PatientBoard.jsx"></script>
 <script type="text/babel" src="/DeveloperDashboard.jsx"></script>
-<script type="text/babel" src="/OrgConfig.jsx"></script>
-<script type="text/babel" src="/ComplianceOverview.jsx"></script>
-<script type="text/babel" src="/SupportDirectory.jsx"></script>
+<script type="text/babel" data-lazy src="/OrgConfig.jsx"></script>
+<script type="text/babel" data-lazy src="/ComplianceOverview.jsx"></script>
+<script type="text/babel" data-lazy src="/SupportDirectory.jsx"></script>
 <script type="text/babel" src="/Compliance.jsx"></script>
-<script type="text/babel" src="/ComplianceMonitor.jsx"></script>
+<script type="text/babel" data-lazy src="/ComplianceMonitor.jsx"></script>
 <script type="text/babel" src="/Broadcasts.jsx"></script>
-<script type="text/babel" src="/ScheduleSync.jsx"></script>
+<script type="text/babel" data-lazy src="/ScheduleSync.jsx"></script>
 <script type="text/babel" src="/OnCallBoard.jsx"></script>
 <script type="text/babel" src="/AccountSettings.jsx"></script>
-<script type="text/babel" src="/DemoAccess.jsx"></script>
+<script type="text/babel" data-lazy src="/DemoAccess.jsx"></script>
 <script type="text/babel" src="/Handoffs.jsx"></script>
 <script type="text/babel" src="/StaffDashboard.jsx"></script>
 <script type="text/babel" src="/Codes.jsx"></script>
 <script type="text/babel" src="/Reports.jsx"></script>
-<script type="text/babel" src="/Integrations.jsx"></script>
-<script type="text/babel" src="/OrgSettings.jsx"></script>
-<script type="text/babel" src="/Billing.jsx"></script>
+<script type="text/babel" data-lazy src="/Integrations.jsx"></script>
+<script type="text/babel" data-lazy src="/OrgSettings.jsx"></script>
+<script type="text/babel" data-lazy src="/Billing.jsx"></script>
 <script type="text/babel" src="/RoleManagement.jsx"></script>
 <script type="text/babel" src="/People.jsx"></script>
 <script type="text/babel" src="/Appearance.jsx"></script>

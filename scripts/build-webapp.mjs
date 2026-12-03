@@ -224,6 +224,38 @@ function assertParses(code, filename) {
    is kept (a superset: it cannot miss a name that is written down). A name
    that is only ever assembled at run time is still drawn: the first miss
    fetches the full library once and fills it in. */
+/* ── screens fetched on demand ──────────────────────────────────────────────
+   Each set-aside screen gets a stand-in of the same name. Rendering a
+   stand-in fetches the real file once and shows "Loading…" meanwhile; the
+   real functions then replace the stand-ins (a later script's function of the
+   same name takes the global), and the stand-in hands over to the real one.
+   People in a managing role get the file as soon as they are signed in. */
+function lazyPrelude(url, names) {
+  return `var __dtMoreUrl=${JSON.stringify(url)},__dtMoreState=0,__dtMoreStubs={};
+function __dtMoreLoad(){
+  if(__dtMoreState)return;__dtMoreState=1;
+  var s=document.createElement("script");s.src=__dtMoreUrl;
+  s.onload=function(){__dtMoreState=2;window.dispatchEvent(new Event("dt-more"));};
+  s.onerror=function(){__dtMoreState=0;window.dispatchEvent(new Event("dt-more"));};
+  document.head.appendChild(s);
+}
+function __dtMore(props){
+  var st=React.useState(0);
+  React.useEffect(function(){
+    var on=function(){st[1](function(x){return x+1;});};
+    window.addEventListener("dt-more",on);__dtMoreLoad();
+    return function(){window.removeEventListener("dt-more",on);};
+  },[]);
+  var real=window[props.n];
+  if(__dtMoreState===2&&real&&real!==__dtMoreStubs[props.n])return React.createElement(real,props.p);
+  return React.createElement("div",{role:"status","data-more-loading":props.n,style:{padding:28,textAlign:"center",fontSize:13,color:"var(--muted-foreground)"}},
+    __dtMoreState===0&&st[0]>0?React.createElement("button",{type:"button",onClick:function(){__dtMoreLoad();},style:{font:"inherit",minHeight:44,padding:"0 16px",borderRadius:8,border:"1px solid var(--border)",background:"var(--card)",color:"var(--foreground)",cursor:"pointer"}},"Couldn't load this screen. Try again"):"Loading…");
+}
+${names.map((n) => `function ${n}(p){return React.createElement(__dtMore,{n:${JSON.stringify(n)},p:p});}__dtMoreStubs[${JSON.stringify(n)}]=${n};`).join("\n")}
+try{window.DT.subscribe(function(){var s=window.DT.getState().session;if(s&&/^(director|er_director|developer)$/.test(s.role))__dtMoreLoad();});}catch(e){}
+`;
+}
+
 async function iconSubset(fullCode, servedPath) {
   const ctx = {};
   ctx.self = ctx;
@@ -360,8 +392,15 @@ export async function buildWebapp({ srcDir, outDir, log = console.log } = {}) {
 
   // 3. Group consecutive compiled scripts of the same strictness (and origin)
   //    into one bundle each; each bundle replaces its first <script> tag.
+  //    Scripts marked data-lazy (screens only managers and operators open)
+  //    are set aside into ONE file that is not in the page: it is fetched the
+  //    first time one of its screens is needed (see lazyPrelude).
+  const lazyItems = compiled.filter((c) => c.script.attrs && c.script.attrs["data-lazy"] !== undefined);
+  if (lazyItems.some((c) => c.inline)) throw new Error("build-webapp: an inline script cannot be data-lazy");
+  if (lazyItems.some((c) => c.strict !== lazyItems[0].strict)) throw new Error("build-webapp: data-lazy scripts must share one strictness");
   const groups = [];
   for (const c of compiled) {
+    if (lazyItems.includes(c)) continue;
     const last = groups[groups.length - 1];
     if (last && last.strict === c.strict && last.inline === c.inline) last.items.push(c);
     else groups.push({ strict: c.strict, inline: c.inline, items: [c] });
@@ -396,12 +435,38 @@ export async function buildWebapp({ srcDir, outDir, log = console.log } = {}) {
   assertParses(runtimeCode, "runtime bundle");
   const runtime = runtimePieces.length ? emit("runtime", "js", runtimeCode) : null;
 
+  let lazyOut = null;
+  let prelude = "";
+  if (lazyItems.length) {
+    const lazyCode = await harden(lazyItems.map((c) => sep(c.code)).join(";\n"), "more bundle");
+    assertParses(lazyCode, "more bundle");
+    lazyOut = emit("more", "js", lazyCode);
+    // Top-level components of the set-aside files, read from their sources
+    // (the compiled text is one long line). A name the rest of the app also
+    // declares is a build error: a stand-in would replace the real thing.
+    const topLevel = (c) => [...c.source.matchAll(/^(?:async )?function ([A-Z][A-Za-z0-9_$]*)\s*\(/gm)].map((m) => m[1]);
+    const names = [...new Set(lazyItems.flatMap(topLevel))];
+    const elsewhere = new Set(compiled.filter((c) => !lazyItems.includes(c)).flatMap(topLevel));
+    const clash = names.filter((n) => elsewhere.has(n));
+    if (clash.length) throw new Error("build-webapp: data-lazy screens share a name with the rest of the app: " + clash.join(", "));
+    if (!names.length) throw new Error("build-webapp: data-lazy scripts declare no components");
+    prelude = lazyPrelude(lazyOut.url, names);
+  }
+
   const counters = {};
   const groupOutputs = [];
+  let preludeDone = false;
   for (const g of groups) {
     const stem = g.inline ? "inline" : "app";
     counters[stem] = (counters[stem] || 0) + 1;
-    const code = await harden(g.items.map((c) => sep(c.code)).join(";\n"), `${stem} bundle`);
+    // The stand-ins for the set-aside screens go at the head of the first
+    // app bundle (after its prologue), before anything can render.
+    let pieces = g.items.map((c) => sep(c.code));
+    if (prelude && !preludeDone && !g.inline) {
+      preludeDone = true;
+      pieces = g.strict ? [pieces[0], prelude, ...pieces.slice(1)] : [prelude, ...pieces];
+    }
+    const code = await harden(pieces.join(";\n"), `${stem} bundle`);
     // The first piece's prologue must stay first so the bundle keeps its mode.
     if (g.strict && !startsStrict(code)) throw new Error("build-webapp: lost the use-strict prologue");
     assertParses(code, `${stem} bundle`);
@@ -435,6 +500,8 @@ export async function buildWebapp({ srcDir, outDir, log = console.log } = {}) {
       edits.push({ start: s.start, end: s.end, text: j === 0 ? `<script src="${groupOutputs[i].url}"></script>` : "" });
     });
   });
+  for (const c of lazyItems) edits.push({ start: c.script.start, end: c.script.end, text: "" });
+  if (lazyItems.length && !preludeDone) throw new Error("build-webapp: nowhere to put the stand-ins for data-lazy screens");
   for (const { link, url } of cssSwaps) {
     edits.push({ start: link.start, end: link.end, text: `<link rel="stylesheet" href="${url}">` });
   }
@@ -486,6 +553,7 @@ export async function buildWebapp({ srcDir, outDir, log = console.log } = {}) {
     bundles: {
       runtime: runtime ? runtime.url : null,
       compiled: groupOutputs.map((o) => o.url),
+      lazy: lazyOut ? lazyOut.url : null,
       css: cssSwaps.map((c) => c.url),
     },
     files: {},
