@@ -36,7 +36,7 @@ const ROOT = process.env.CLIENT_SRC_ROOT || new URL("..", import.meta.url).pathn
 const read = (f: string) => readFileSync(ROOT + "webapp/" + f, "utf8");
 const VENDOR = ["react.js", "react-dom.js", "lucide.min.js"].map((f) => readFileSync(new URL("../webapp/assets/vendor/" + f, import.meta.url), "utf8"));
 const STORE_SRC = read("store.js");
-const BRIDGE_SRC = read("api-bridge.js");
+const BRIDGE_SRC = read("api-bridge.js") + "\n" + read("api-bridge-features.js");
 const require = createRequire(import.meta.url);
 const Babel = require("@babel/standalone");
 const HTML = read("index.html");

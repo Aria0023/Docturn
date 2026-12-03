@@ -21,7 +21,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const ROOT = process.env.CLIENT_SRC_ROOT || new URL("..", import.meta.url).pathname;
 const STORE_SRC = readFileSync(ROOT + "webapp/store.js", "utf8");
-const BRIDGE_SRC = readFileSync(ROOT + "webapp/api-bridge.js", "utf8");
+const BRIDGE_SRC = readFileSync(ROOT + "webapp/api-bridge.js", "utf8") + "\n" + readFileSync(ROOT + "webapp/api-bridge-features.js", "utf8");
 const jsdomName = "jsdom"; // untyped devDependency — loaded dynamically
 const { JSDOM } = (await import(jsdomName)) as any;
 

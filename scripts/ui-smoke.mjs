@@ -82,6 +82,7 @@ for (const f of ["react.js", "react-dom.js", "lucide.min.js"]) runInWindow(fs.re
 if (!window.React || !window.ReactDOM) { console.log("FATAL: React UMD did not attach"); process.exit(2); }
 runInWindow(read("store.js"), "store.js");
 runInWindow(read("api-bridge.js"), "api-bridge.js");
+runInWindow(read("api-bridge-features.js"), "api-bridge-features.js");
 if (!window.DT) { console.log("FATAL: store.js did not set window.DT"); process.exit(2); }
 
 const html = read("index.html");

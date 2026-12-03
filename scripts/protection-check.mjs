@@ -8,7 +8,7 @@ let failed = 0;
 const rec = (n, ok, d = "") => { if (!ok) failed++; console.log((ok ? "PASS " : "FAIL ") + n + (d ? " — " + d : "")); };
 const get = async (p) => { const r = await fetch(B + p, { redirect: "manual" }); return { status: r.status, text: await r.text() }; };
 
-for (const p of ["/Codes.jsx", "/components.jsx", "/Messaging.jsx", "/store.js", "/api-bridge.js"]) {
+for (const p of ["/Codes.jsx", "/components.jsx", "/Messaging.jsx", "/store.js", "/api-bridge.js", "/api-bridge-features.js"]) {
   const r = await get(p);
   rec("source file is not served: " + p, r.status === 404 && !/function|React/.test(r.text), String(r.status));
 }
