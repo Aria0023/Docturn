@@ -11,7 +11,7 @@ import {
   applyAdt,
   issueAdtToken,
   orgForAdtToken,
-  parseAdt,
+  parseAdt, splitAdt,
   readAdtState,
   recordAdt,
   revokeAdtToken,
@@ -66,22 +66,36 @@ export function registerAdtRoutes(app: Express) {
     const orgId = m ? await orgForAdtToken(storage(), m[1]!) : null;
     // Unknown token and switched-off module look the same from outside.
     if (orgId == null || !(await isModuleEnabled(orgId, ADT_MODULE))) return hl7("AR", 401, "not authorized");
+    // Every message in the body is applied, in order. All of them are read
+    // first, so a body with one unreadable message changes nothing.
+    const identityOn = await isModuleEnabled(orgId, "patients.identity");
+    let msgs: ReturnType<typeof parseAdt>[];
     try {
-      const msg = parseAdt(raw);
-      const outcome = await applyAdt(storage(), orgId, msg, await isModuleEnabled(orgId, "patients.identity"));
-      await recordAdt(storage(), orgId, true, msg.event);
-      if (outcome !== "ignored") {
-        broadcastAssignmentChange(orgId);
-        // A record of every change the feed makes: what kind, never who.
-        await appendAudit({
-          organizationId: orgId, userId: null, action: "ehr.adt_" + outcome, resourceType: "patient",
-          resourceId: null, details: { event: msg.event }, riskLevel: "low",
-        });
-      }
-      return hl7("AA", 200, outcome);
+      msgs = splitAdt(raw).slice(0, 50).map((m) => parseAdt(m));
+      if (!msgs.length) throw new AdtParseError("no_msh");
     } catch (err) {
       await recordAdt(storage(), orgId, false, null).catch(() => {});
       if (err instanceof AdtParseError) return hl7("AE", 400, err.message);
+      return hl7("AE", 500, "not applied");
+    }
+    try {
+      const outcomes: string[] = [];
+      for (const msg of msgs) {
+        const outcome = await applyAdt(storage(), orgId, msg, identityOn);
+        await recordAdt(storage(), orgId, true, msg.event);
+        outcomes.push(outcome);
+        if (outcome !== "ignored") {
+          // A record of every change the feed makes: what kind, never who.
+          await appendAudit({
+            organizationId: orgId, userId: null, action: "ehr.adt_" + outcome, resourceType: "patient",
+            resourceId: null, details: { event: msg.event }, riskLevel: "low",
+          });
+        }
+      }
+      if (outcomes.some((o) => o !== "ignored")) broadcastAssignmentChange(orgId);
+      return hl7("AA", 200, outcomes.length === 1 ? outcomes[0]! : `${outcomes.length} messages: ${outcomes.join(", ")}`);
+    } catch (err) {
+      await recordAdt(storage(), orgId, false, null).catch(() => {});
       console.error("[adt] message could not be applied:", err instanceof Error ? err.name : "error");
       return hl7("AE", 500, "not applied");
     }

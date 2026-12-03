@@ -379,6 +379,9 @@ export async function runCodeRealertSweep(now = new Date(), afterMs = REALERT_AF
   const db = storage();
   const due = await db.listCodeMembersDueRealert(new Date(now.getTime() - afterMs), MAX_ALERTS);
   let sent = 0;
+  // One person can hold two places on a team (say, both neurology slots).
+  // Each place is tracked, but the person is alerted and texted once.
+  const alerted = new Set<string>();
   for (const { member, protocolName } of due) {
     try {
       if (!(await isModuleEnabled(member.organizationId, MODULE))) continue;
@@ -386,6 +389,12 @@ export async function runCodeRealertSweep(now = new Date(), afterMs = REALERT_AF
       if (!(await db.claimCodeRealert(member.id, member.alertCount, now))) continue;
       const act = await db.getCodeActivation(member.organizationId, member.activationId);
       if (!act || act.status !== "active") continue;
+      const person = `${member.activationId}:${member.userId}`;
+      if (alerted.has(person)) {
+        if (member.alertCount + 1 >= SMS_ON_ALERT && !member.smsSentAt) await db.claimCodeSms(member.id, now);
+        continue;
+      }
+      alerted.add(person);
       await alertUsers([member.userId!], { id: act.id, protocolName, location: act.location }, true);
       if (member.alertCount + 1 >= SMS_ON_ALERT) await textMember(member, protocolName, now);
       broadcastCodeChange(member.organizationId, act.id);

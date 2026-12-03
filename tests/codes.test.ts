@@ -236,4 +236,31 @@ describe("code protocols", () => {
     await setModule(orgId(), "codes.protocols", false);
     expect((await er.get("/api/codes")).status).toBe(404);
   });
+
+  it("one person holding two places on the team is re-alerted and texted once, not twice", async () => {
+    const { agent: director } = await login(ctx.app, { username: "director" });
+    const { agent: er } = await login(ctx.app, { username: "er.doc" });
+    const made = await director.post("/api/codes/protocols").send({
+      name: "Code Twice",
+      description: "",
+      team: [
+        { label: "Primary", kind: "user", ref: String(uid("patel")) },
+        { label: "Backup", kind: "user", ref: String(uid("patel")) },
+      ],
+      steps: [],
+    });
+    expect(made.status).toBeLessThan(300);
+    await ctx.storage.updateUser(uid("patel"), { phone: "+15550100" });
+    await er.post("/api/codes/activate").send({ protocolId: made.body.id, location: "ED 1" });
+    expect(alertsTo(uid("patel"))).toBe(1);
+    const later = (min: number) => new Date(Date.now() + min * 60_000);
+    await runCodeRealertSweep(later(2));
+    expect(alertsTo(uid("patel"))).toBe(2);
+    await runCodeRealertSweep(later(4));
+    await runCodeRealertSweep(later(6));
+    await runCodeRealertSweep(later(8));
+    expect(alertsTo(uid("patel"))).toBe(MAX_ALERTS);
+    expect(ctx.sms.sent).toHaveLength(1);
+  });
+
 });

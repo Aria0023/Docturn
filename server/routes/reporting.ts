@@ -13,7 +13,6 @@ import {
   configProblem,
   listEhrPatientLists,
   publicDefinition,
-  reportConfigSchema,
   reportInputSchema,
   runReport,
   toCsv,

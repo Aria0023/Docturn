@@ -91,6 +91,20 @@ export class AdtParseError extends Error {}
 
 const clean = (s: string | undefined, max: number) => (s ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim().slice(0, max);
 
+/**
+ * The messages in one request body. An interface engine may send several
+ * together, and may wrap them in MLLP framing bytes; each starts at "MSH".
+ */
+export function splitAdt(raw: string): string[] {
+  const lines = raw.replace(/[\u000b\u001c]/g, "").replace(/\r\n|\n/g, "\r").split("\r").map((s) => s.trim()).filter(Boolean);
+  const out: string[][] = [];
+  for (const line of lines) {
+    if (line.startsWith("MSH") || !out.length) out.push([]);
+    out[out.length - 1]!.push(line);
+  }
+  return out.map((m) => m.join("\r"));
+}
+
 export function parseAdt(raw: string): AdtMessage {
   const segments = raw.replace(/\r\n|\n/g, "\r").split("\r").map((s) => s.trim()).filter(Boolean);
   const msh = segments.find((s) => s.startsWith("MSH"));
@@ -137,7 +151,7 @@ export function parseAdt(raw: string): AdtMessage {
 
 /** The HL7 acknowledgement the interface engine expects back. */
 export function adtAck(raw: string, code: "AA" | "AE" | "AR", text = ""): string {
-  const msh = raw.replace(/\r\n|\n/g, "\r").split("\r").find((s) => s.startsWith("MSH")) ?? "MSH|^~\\&";
+  const msh = raw.replace(/[\u000b\u001c]/g, "").replace(/\r\n|\n/g, "\r").split("\r").map((s) => s.trim()).find((s) => s.startsWith("MSH")) ?? "MSH|^~\\&";
   const fs = msh[3] ?? "|";
   const f = msh.split(fs);
   const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);

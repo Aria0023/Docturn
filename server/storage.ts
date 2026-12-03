@@ -106,7 +106,6 @@ import {
   type DeviceToken,
   type EmergencyBroadcast,
   type Equipment,
-  type FeatureFlag,
   type ForwardedFrom,
   type Hospitalist,
   type InsertHospitalist,
@@ -1856,11 +1855,19 @@ export class DatabaseStorage implements IStorage {
     return [...active, ...closed];
   }
   /** Every code the organization has called, newest first (reports). */
-  async listAllCodeActivations(orgId: number, limit = 2000) {
+  /** Counted by the database, so a busy month is never cut short by a row limit. */
+  async countAuditByAction(orgId: number, action: string, since: Date): Promise<number> {
+    const [row] = await this.db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(auditLogs)
+      .where(and(eq(auditLogs.organizationId, orgId), eq(auditLogs.action, action), gte(auditLogs.createdAt, since)));
+    return Number(row?.n ?? 0);
+  }
+  async listAllCodeActivations(orgId: number, limit = 2000, since?: Date) {
     return this.db
       .select()
       .from(codeActivations)
-      .where(eq(codeActivations.organizationId, orgId))
+      .where(since ? and(eq(codeActivations.organizationId, orgId), gte(codeActivations.activatedAt, since)) : eq(codeActivations.organizationId, orgId))
       .orderBy(desc(codeActivations.activatedAt))
       .limit(limit);
   }

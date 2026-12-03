@@ -310,3 +310,20 @@ describe("undoing a discharge", () => {
     expect((await er.post("/api/assignments").send({ patientId: q.id, mode: "manual", hospitalistId: other.id })).status).toBeLessThan(300);
   });
 });
+
+describe("several feed messages in one request", () => {
+  it("are all applied in order, MLLP framing included; one unreadable message changes nothing", async () => {
+    await setModule(orgId(), "ehr.adtFeed", true);
+    const { agent: director } = await login(ctx.app, { username: "director" });
+    const token = (await director.post("/api/ehr/adt/token")).body.token as string;
+    const post = (body: string) => supertest(ctx.app).post("/api/ehr/adt").set("Authorization", "Bearer " + token).set("Content-Type", "x-application/hl7-v2+er7").send(body);
+    const both = await post("\u000b" + adt("A01", { mrn: "B1" }) + "\r" + adt("A01", { mrn: "B2" }) + "\u001c\r");
+    expect(both.status).toBe(200);
+    expect(both.text).toContain("MSA|AA|MSGA011|2 messages: added, added");
+    expect(await ctx.storage.findPatientByMrn(orgId(), "B1")).toBeTruthy();
+    expect(await ctx.storage.findPatientByMrn(orgId(), "B2")).toBeTruthy();
+    const bad = await post(adt("A01", { mrn: "B3" }) + "\rMSH|^~\\&|A|B|C|D|2026||ADT^A01|9|P|2.5\rEVN|A01");
+    expect(bad.status).toBe(400);
+    expect(await ctx.storage.findPatientByMrn(orgId(), "B3")).toBeFalsy();
+  });
+});

@@ -141,8 +141,8 @@ export function registerReportsRoutes(app: Express) {
         db.listAssignmentFacts(orgId, since),
         db.listHospitalists(orgId),
         db.listUsers(orgId),
-        db.listAllCodeActivations(orgId),
-        db.listAuditLogs(orgId, 2000),
+        db.listAllCodeActivations(orgId, 20000, since),
+        db.countAuditByAction(orgId, "assignment.escalated", since),
       ]);
       type Row = { id: number; hospitalistId: number; status: string; createdAt: Date; resolvedAt: Date | null };
       const seen = new Set<number>();
@@ -203,7 +203,7 @@ export function registerReportsRoutes(app: Express) {
         byHospitalist: [...groupBy((r) => r.hospitalistId)]
           .map(([id, set]) => ({ hospitalist: hospName.get(id) ?? "Former provider", ...summarize(set) }))
           .sort((a, b) => b.requests - a.requests || a.hospitalist.localeCompare(b.hospitalist)),
-        stuckAlerts: audit.filter((r) => r.action === "assignment.escalated" && new Date(r.createdAt) >= since).length,
+        stuckAlerts: audit,
         codes: {
           called: inWindow.length,
           completed: inWindow.filter((c) => c.status === "completed").length,
