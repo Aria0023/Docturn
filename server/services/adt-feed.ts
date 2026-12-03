@@ -159,7 +159,7 @@ export async function applyAdt(db: DatabaseStorage, orgId: number, msg: AdtMessa
   const existing = await db.findPatientByMrn(orgId, msg.mrn);
   if (DISCHARGE.has(msg.event)) {
     if (!existing || existing.status === "discharged") return "ignored";
-    await db.updatePatient(orgId, existing.id, { status: "discharged" });
+    await db.updatePatient(orgId, existing.id, { status: "discharged", dischargedAt: new Date() });
     await endRoutingForDischarge(db, orgId, existing.id);
     return "discharged";
   }
@@ -178,7 +178,7 @@ export async function applyAdt(db: DatabaseStorage, orgId: number, msg: AdtMessa
     if (existing.status === "discharged" && ADD.has(msg.event)) {
       // …and as a new stay: nothing of the last one (its bed, its alert) carries over.
       await endRoutingForDischarge(db, orgId, existing.id);
-      Object.assign(patch, { status: "waiting", assignedHospitalistId: null, source: "adt", bedUnit: null, bedReadyAt: null, bedReadyBy: null, escalatedAt: null });
+      Object.assign(patch, { status: "waiting", assignedHospitalistId: null, source: "adt", bedUnit: null, bedReadyAt: null, bedReadyBy: null, escalatedAt: null, dischargedAt: null });
     }
     if (Object.keys(patch).length) await db.updatePatient(orgId, existing.id, patch);
     return "updated";

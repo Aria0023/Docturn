@@ -329,6 +329,39 @@ export async function endRoutingForDischarge(storage: IStorage, orgId: number, p
   return ended;
 }
 
+/**
+ * A discharge made by mistake is taken back. If the patient was on a
+ * provider's census when they were discharged, they return to it; if they
+ * were still waiting, they wait again (a request that had been sent is not
+ * re-sent — the ER sends it again). Returns what the patient came back as.
+ */
+export async function undoDischarge(storage: IStorage, orgId: number, patientId: number, byUserId: number): Promise<"assigned" | "waiting"> {
+  const patient = await storage.getPatient(orgId, patientId);
+  if (!patient) throw new AssignmentError("not_found", "patient not found");
+  if (patient.status !== "discharged") throw new AssignmentError("conflict", "patient is not discharged");
+  if (await storage.activeAssignmentForPatient(orgId, patientId)) throw new AssignmentError("conflict", "patient already has an active assignment");
+  const last = (await storage.listAssignments(orgId)).filter((a) => a.patientId === patientId).sort((a, b) => b.id - a.id)[0];
+  let back: "assigned" | "waiting" = "waiting";
+  if (last && last.status === "cancelled" && last.acceptedByUserId != null && patient.assignedHospitalistId === last.hospitalistId
+      && (await storage.getHospitalist(orgId, last.hospitalistId))) {
+    const restored = await storage.transitionAssignment(orgId, last.id, ["cancelled"], { status: "accepted" });
+    if (restored) {
+      await storage.adjustCensus(orgId, last.hospitalistId, +1);
+      back = "assigned";
+    }
+  }
+  await storage.updatePatient(orgId, patientId, back === "assigned"
+    ? { status: "assigned", dischargedAt: null }
+    : { status: "waiting", assignedHospitalistId: null, dischargedAt: null });
+  await appendAudit({
+    organizationId: orgId, userId: byUserId, action: "patient.discharge_undo", resourceType: "patient", resourceId: patientId,
+    details: { backAs: back }, riskLevel: "low",
+  });
+  broadcastAssignmentChange(orgId);
+  broadcastRotationChange(orgId);
+  return back;
+}
+
 /** Director cancels → cancelled; decrement census if it had been accepted. */
 export async function cancelAssignment(
   storage: IStorage,

@@ -7,7 +7,7 @@ import { parseId } from "../params.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
 import { extractorForOrg, MockAIExtractor, OpenAIExtractor } from "../services/ai-intake.js";
 import { broadcastAssignmentChange, broadcastRotationChange } from "../services/notifications.js";
-import { endRoutingForDischarge } from "../services/assignments.js";
+import { AssignmentError, endRoutingForDischarge, undoDischarge } from "../services/assignments.js";
 import { storage } from "../storage.js";
 
 /**
@@ -241,7 +241,7 @@ export function registerPatientRoutes(app: Express) {
       if (!profile || existing.assignedHospitalistId !== profile.id) return res.status(403).json({ error: "not_your_patient" });
     }
     if (existing.status === "discharged") return res.status(409).json({ error: "already_discharged" });
-    await storage().updatePatient(me.organizationId, id, { status: "discharged" });
+    await storage().updatePatient(me.organizationId, id, { status: "discharged", dischargedAt: new Date() });
     const ended = await endRoutingForDischarge(storage(), me.organizationId, id);
     await logPhiAccess(req, "patients", { resourceId: id, patientId: id });
     await appendAudit({
@@ -251,6 +251,46 @@ export function registerPatientRoutes(app: Express) {
     broadcastAssignmentChange(me.organizationId);
     broadcastRotationChange(me.organizationId);
     res.json({ id, status: "discharged" });
+  });
+
+  // Discharged in the last 24 hours, for the people who could have done it:
+  // a hospitalist sees their own, a director or ER director sees everyone's.
+  // This is where a mistaken discharge is found again to be undone.
+  app.get("/api/discharged-patients", requireAuth, requireRole("hospitalist", "director", "er_director"), async (req, res) => {
+    const me = currentUser(req);
+    const profile = me.role === "hospitalist" ? await storage().getHospitalistByUser(me.organizationId, me.id) : null;
+    const since = Date.now() - 24 * 3600_000;
+    const identityOn = await isModuleEnabled(me.organizationId, "patients.identity");
+    const rows = (await storage().listPatients(me.organizationId))
+      .filter((p) => p.status === "discharged" && p.dischargedAt && new Date(p.dischargedAt).getTime() >= since)
+      .filter((p) => me.role !== "hospitalist" || (profile && p.assignedHospitalistId === profile.id))
+      .sort((a, b) => new Date(b.dischargedAt!).getTime() - new Date(a.dischargedAt!).getTime())
+      .slice(0, 30)
+      .map((p) => patientOut(p, identityOn))
+      .map((p) => ({ id: p.id, initials: p.initials, roomNumber: p.roomNumber, dischargedAt: p.dischargedAt, fullName: p.fullName, dateOfBirth: p.dateOfBirth, mrn: p.mrn }));
+    if (rows.length) await logPhiAccess(req, "patients");
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ patients: rows });
+  });
+
+  app.post("/api/patients/:id/undo-discharge", requireAuth, requireRole("hospitalist", "director", "er_director"), async (req, res) => {
+    const me = currentUser(req);
+    const id = parseId(req.params.id);
+    if (id === null) return res.status(404).json({ error: "not_found" });
+    const existing = await storage().getPatient(me.organizationId, id);
+    if (!existing) return res.status(404).json({ error: "not_found" });
+    if (me.role === "hospitalist") {
+      const profile = await storage().getHospitalistByUser(me.organizationId, me.id);
+      if (!profile || existing.assignedHospitalistId !== profile.id) return res.status(403).json({ error: "not_your_patient" });
+    }
+    try {
+      const backAs = await undoDischarge(storage(), me.organizationId, id, me.id);
+      await logPhiAccess(req, "patients", { resourceId: id, patientId: id });
+      res.json({ id, status: backAs });
+    } catch (err) {
+      if (err instanceof AssignmentError) return res.status(err.code === "not_found" ? 404 : 409).json({ error: "not_discharged" });
+      throw err;
+    }
   });
 
   // Clear out old patients (and their assignments/consults). Default removes

@@ -239,6 +239,7 @@ function HospitalistDashboard({ pending, onAccept, onDecline, myAdmissions = [],
           );
         })}
       </Card>
+      <RecentlyDischarged style={{ marginTop: 18 }} />
     </React.Fragment>
   );
 

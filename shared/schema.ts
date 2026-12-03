@@ -228,6 +228,9 @@ export const patients = pgTable("patients", {
   // When the directors were alerted that this admission is stuck (declined
   // or unanswered twice, or nobody left to ask). Once per patient.
   escalatedAt: timestamp("escalated_at"),
+  // When the patient was discharged (in the app or by the EHR feed). Lets a
+  // mistaken discharge be undone while the record is still here.
+  dischargedAt: timestamp("discharged_at"),
 });
 
 export const assignments = pgTable("assignments", {

@@ -267,3 +267,46 @@ describe("discharging a patient in the app", () => {
     expect(await ctx.storage.activeAssignmentForPatient(orgId(), q.id)).toBeFalsy();
   });
 });
+
+describe("undoing a discharge", () => {
+  it("puts an accepted patient back on their provider's census, a waiting one back to waiting; only the right people can", async () => {
+    const { agent: er } = await login(ctx.app, { username: "er.doc" });
+    const { agent: chen } = await login(ctx.app, { username: "chen" });
+    const { agent: director } = await login(ctx.app, { username: "director" });
+    const chenUser = (await chen.get("/api/user")).body as { id: number };
+    const hosps = await ctx.storage.listHospitalists(orgId());
+    const mine = hosps.find((h) => h.userId === chenUser.id)!;
+    const other = hosps.find((h) => h.userId !== chenUser.id)!;
+    const census = async () => (await ctx.storage.listHospitalists(orgId())).find((h) => h.id === mine.id)!.currentPatientCount;
+
+    const p = (await er.post("/api/patients").send({ initials: "UD", issueSummary: "x", roomNumber: "ED 2" })).body as { id: number };
+    const a = (await er.post("/api/assignments").send({ patientId: p.id, mode: "manual", hospitalistId: mine.id })).body as { id: number };
+    await chen.patch(`/api/assignments/${a.id}/accept`);
+    const held = await census();
+    expect((await chen.post(`/api/patients/${p.id}/undo-discharge`)).status).toBe(409); // not discharged
+    await chen.post(`/api/patients/${p.id}/discharge`);
+    expect(await census()).toBe(held - 1);
+    const list = (await chen.get("/api/discharged-patients")).body.patients as Array<{ id: number; initials: string; dischargedAt: string }>;
+    expect(list.find((x) => x.id === p.id)).toMatchObject({ initials: "UD" });
+    expect((await er.get("/api/discharged-patients")).status).toBe(403);
+    expect((await er.post(`/api/patients/${p.id}/undo-discharge`)).status).toBe(403);
+
+    const undone = await chen.post(`/api/patients/${p.id}/undo-discharge`);
+    expect(undone.body).toEqual({ id: p.id, status: "assigned" });
+    expect(await census()).toBe(held);
+    expect(await ctx.storage.getPatient(orgId(), p.id)).toMatchObject({ status: "assigned", assignedHospitalistId: mine.id, dischargedAt: null });
+    expect((await ctx.storage.activeAssignmentForPatient(orgId(), p.id))!.status).toBe("accepted");
+    expect(((await chen.get("/api/discharged-patients")).body.patients as Array<{ id: number }>).some((x) => x.id === p.id)).toBe(false);
+    expect((await chen.post(`/api/patients/${p.id}/undo-discharge`)).status).toBe(409);
+
+    // A patient who was only waiting comes back waiting, and can be routed again.
+    const q = (await er.post("/api/patients").send({ initials: "UW", issueSummary: "y" })).body as { id: number };
+    await er.post("/api/assignments").send({ patientId: q.id, mode: "manual", hospitalistId: other.id });
+    await director.post(`/api/patients/${q.id}/discharge`);
+    expect((await chen.post(`/api/patients/${q.id}/undo-discharge`)).status).toBe(403);
+    expect(((await director.get("/api/discharged-patients")).body.patients as Array<{ id: number }>).some((x) => x.id === q.id)).toBe(true);
+    expect((await director.post(`/api/patients/${q.id}/undo-discharge`)).body).toEqual({ id: q.id, status: "waiting" });
+    expect(await ctx.storage.getPatient(orgId(), q.id)).toMatchObject({ status: "waiting", assignedHospitalistId: null });
+    expect((await er.post("/api/assignments").send({ patientId: q.id, mode: "manual", hospitalistId: other.id })).status).toBeLessThan(300);
+  });
+});

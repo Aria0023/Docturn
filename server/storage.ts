@@ -124,7 +124,7 @@ import {
 } from "@shared/schema";
 
 /** Insert shape for a patient — the EHR id (MRN/CSN) is optional. */
-type PatientOptional = "ehrId" | "fullName" | "dateOfBirth" | "mrn" | "source" | "bedUnit" | "bedReadyAt" | "bedReadyBy" | "escalatedAt";
+type PatientOptional = "ehrId" | "fullName" | "dateOfBirth" | "mrn" | "source" | "bedUnit" | "bedReadyAt" | "bedReadyBy" | "escalatedAt" | "dischargedAt";
 export type NewPatient = Omit<Patient, "id" | "createdAt" | PatientOptional> & Partial<Pick<Patient, PatientOptional>>;
 
 /** The executor handed to a `db.transaction()` callback. */

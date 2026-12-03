@@ -506,6 +506,8 @@ function PatientBoard({ patients, role, providers = [], modules, canCustomize, o
         <Icon name="lock" size={13} />Patients shown by initials only · access is logged to the PHI audit trail.
       </div>
 
+      {canEdit && <RecentlyDischarged style={{ marginTop: 18 }} />}
+
       {adding && <AddAdmissionModal providers={providers} onAdd={onAdd} onClose={() => setAdding(false)} />}
       </React.Fragment>}
     </BoardWrap>

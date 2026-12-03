@@ -6527,7 +6527,8 @@
   DT.actions.dischargePatient = function (patientId, initials) {
     var who = "Patient " + (initials || "");
     return api("POST", "/api/patients/" + Number(patientId) + "/discharge").then(function () {
-      DT.set(function (s) { s.__toast = { tone: "accepted", title: who + " discharged", msg: "Off the board and off the census for everyone." }; return s; });
+      DT.set(function (s) { s.__toast = { tone: "accepted", title: who + " discharged", msg: "Off the board and off the census for everyone. Undo is under Discharged in the last 24 hours." }; return s; });
+      dischargedChanged();
       return rehydrate().then(function () { return true; });
     }, function (e) {
       var code = String((e && e.message) || "");
@@ -6541,6 +6542,37 @@
       });
       return rehydrate().then(function () { return false; });
     });
+  };
+  // Recently discharged (GET /api/discharged-patients) and undo. Names can be
+  // in these rows, so they live in the asking screen's memory only.
+  var dischargedSubs = [];
+  function dischargedChanged() { dischargedSubs.slice().forEach(function (fn) { try { fn(); } catch (e) {} }); }
+  DT.actions.discharged = {
+    load: function () { return apiWithBody("GET", "/api/discharged-patients").then(function (r) { return (r && r.patients) || []; }); },
+    subscribe: function (fn) { dischargedSubs.push(fn); return function () { dischargedSubs = dischargedSubs.filter(function (x) { return x !== fn; }); }; },
+    undo: function (patientId, initials) {
+      var who = "Patient " + (initials || "");
+      return api("POST", "/api/patients/" + Number(patientId) + "/undo-discharge").then(function (r) {
+        DT.set(function (s) {
+          s.__toast = { tone: "accepted", title: who + " is back",
+            msg: r && r.status === "assigned" ? "Back on the board and on their provider's census." : "Back on the board, waiting for a hospitalist. Send the request again if one is needed." };
+          return s;
+        });
+        dischargedChanged();
+        return rehydrate().then(function () { return true; });
+      }, function (e) {
+        var code = String((e && e.message) || "");
+        DT.set(function (s) {
+          s.__toast = { tone: "rejected", title: who + " NOT brought back",
+            msg: isNetworkError(e) ? "No connection — nothing changed."
+              : /not_your_patient/.test(code) ? "Only the provider who had this patient, or a director, can undo it."
+              : "They are no longer discharged, or the record has been cleared — the list has been refreshed." };
+          return s;
+        });
+        dischargedChanged();
+        return false;
+      });
+    },
   };
   DT.actions.adtFeed = {
     status: function () { return apiWithBody("GET", "/api/ehr/adt/token"); },

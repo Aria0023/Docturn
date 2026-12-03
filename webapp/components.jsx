@@ -267,6 +267,45 @@ function DischargeButton({ p, compact, style }) {
   return <Button variant="ghost" size="sm" icon="door-open" disabled={busy} title="Discharge" aria-label={"Discharge patient " + p.initials} style={style} onClick={go}>{compact ? null : (busy ? "Discharging…" : "Discharge")}</Button>;
 }
 
+/* Discharged in the last 24 hours, with Undo. Shows nothing when there are
+   none. The rows are held here in memory only. */
+function RecentlyDischarged({ style }) {
+  const act = window.DT && window.DT.actions && window.DT.actions.discharged;
+  const [rows, setRows] = React.useState([]);
+  const [busy, setBusy] = React.useState(null);
+  React.useEffect(() => {
+    if (!act) return undefined;
+    let live = true;
+    const load = () => act.load().then((r) => { if (live) setRows(r); }).catch(() => { if (live) setRows([]); });
+    load();
+    const off = act.subscribe(load);
+    const t = setInterval(load, 60000);
+    return () => { live = false; off(); clearInterval(t); };
+  }, []);
+  if (!act || !rows.length) return null;
+  const at = (d) => (window.dtFmt && window.dtFmt.hhmm) ? window.dtFmt.hhmm(d) : new Date(d).toTimeString().slice(0, 5);
+  return (
+    <section data-recently-discharged aria-label="Discharged in the last 24 hours" style={style}>
+      <div style={{ fontSize: 13, fontWeight: 600, color: "var(--muted-foreground)", margin: "0 0 8px" }}>Discharged in the last 24 hours</div>
+      <Card style={{ padding: 0 }}>
+        {rows.map((p, i) => (
+          <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "10px 16px", borderTop: i ? "1px solid var(--border)" : "none" }}>
+            <div style={{ flex: "1 1 180px", minWidth: 0 }}>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>Patient {p.initials}{p.roomNumber ? " · Room " + p.roomNumber : ""}</div>
+              <PatientIdentity p={{ fullName: p.fullName, dob: p.dateOfBirth, mrn: p.mrn }} />
+              <div style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>Discharged at {at(p.dischargedAt)}</div>
+            </div>
+            <Button variant="outline" size="sm" icon="undo-2" disabled={busy === p.id} aria-label={"Undo discharge of patient " + p.initials} style={{ minHeight: 44 }}
+              onClick={() => { setBusy(p.id); Promise.resolve(act.undo(p.id, p.initials)).finally(() => setBusy(null)); }}>
+              {busy === p.id ? "Bringing back…" : "Undo discharge"}
+            </Button>
+          </div>
+        ))}
+      </Card>
+    </section>
+  );
+}
+
 function BedReadyChip({ p }) {
   if (!p || !p.bedReadyAt) return null;
   return <span data-bed-ready style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 9px", borderRadius: 999, fontSize: 12, fontWeight: 700, background: "var(--status-accepted-bg)", color: "var(--status-accepted-fg)", whiteSpace: "nowrap" }}><Icon name="bed" size={12} />Bed ready{p.bedUnit ? " · " + p.bedUnit : ""}</span>;
