@@ -59,68 +59,30 @@
     if (!reduce) requestAnimationFrame(step);
   })();
 
-  /* One night on DocTurn: four moments, auto-advancing until the visitor picks one. */
+  /* One night shift: four logged moments. The visitor picks one; the phone and the ruler follow. Nothing plays on its own. */
   (function night() {
-    var tabs = $("[data-tabs]"); if (!tabs) return;
+    var log = $("[data-log]"); if (!log) return;
     var M = [
-      { t: "7:02 PM", clock: "7:02", day: "Wednesday evening", n: "Sign-out", sky: "dusk", h: "Hand-off without the phone tag.",
-        p: "The day team's open items reach the night team in one place, so nothing lives only in someone's head.",
-        a: [{ w: "now", b: "Hand-off notes from the day team are ready." }] },
-      { t: "11:40 PM", clock: "11:40", day: "Wednesday night", n: "Admission", sky: "late", h: "Admits land fairly.",
-        p: "New admissions reach the right hospitalist quickly and evenly. No one is buried, and no patient waits.",
-        a: [{ w: "now", b: "Admission request waiting for you." }, { w: "4h", b: "Hand-off notes from the day team are ready." }] },
-      { t: "3:12 AM", clock: "3:12", day: "Thursday", n: "STAT", sky: "night", h: "Urgent means urgent.",
-        p: "When something can't wait, DocTurn makes sure the right physician sees it, and doesn't stop until someone does.",
-        a: [{ w: "now", b: "New message. Open DocTurn to read.", stat: true }, { w: "3h", b: "Admission request waiting for you." }] },
-      { t: "6:55 AM", clock: "6:55", day: "Thursday morning", n: "Morning", sky: "dawn", h: "The whole service, at a glance.",
-        p: "Directors start the day knowing workload, coverage and what's still open, and can rebalance with a click.",
-        a: [{ w: "now", b: "Your consult request was answered." }, { w: "3h", b: "STAT message acknowledged." }] },
+      { clock: "7:02", day: "Wednesday evening", sky: "dusk", a: [{ w: "now", b: "Hand-off notes from the day team are ready." }] },
+      { clock: "11:40", day: "Wednesday night", sky: "late", a: [{ w: "now", b: "Admission request waiting for you." }, { w: "4h", b: "Hand-off notes from the day team are ready." }] },
+      { clock: "3:12", day: "Thursday", sky: "night", a: [{ w: "now", b: "New message. Open DocTurn to read.", stat: true }, { w: "3h", b: "Admission request waiting for you." }] },
+      { clock: "6:55", day: "Thursday morning", sky: "dawn", a: [{ w: "now", b: "Your consult request was answered." }, { w: "3h", b: "STAT message acknowledged." }] },
     ];
-    var DWELL = 6000, cur = -1, timer = null, auto = !reduce;
-    var dev = $("[data-device]"), panel = $("[data-panel]");
-    tabs.innerHTML = M.map(function (m, i) {
-      return '<button class="tab" role="tab" type="button" id="night-tab-' + i + '" data-i="' + i + '" aria-selected="false"><span class="t">' + m.t + '</span><span class="n">' + m.n + '</span><span class="bar"></span></button>';
-    }).join("");
-    var btns = tabs.querySelectorAll(".tab");
-    tabs.style.setProperty("--dwell", DWELL / 1000 + "s");
-    function show(i, fromUser) {
-      if (i === cur) return;
-      cur = i; var m = M[i];
-      btns.forEach(function (b, j) { b.setAttribute("aria-selected", j === i ? "true" : "false"); b.tabIndex = j === i ? 0 : -1; b.classList.remove("playing"); });
-      if (auto) { void btns[i].offsetWidth; btns[i].classList.add("playing"); }
-      panel.setAttribute("aria-labelledby", "night-tab-" + i);
-      panel.classList.remove("swap"); void panel.offsetWidth; panel.classList.add("swap");
-      $("[data-panel-title]").textContent = m.h; $("[data-panel-text]").textContent = m.p;
+    var btns = log.querySelectorAll(".moment"), marks = document.querySelectorAll("[data-ruler] .mark"), dev = $("[data-device]");
+    function show(i) {
+      var m = M[i]; if (!m) return;
+      btns.forEach(function (b, j) { b.setAttribute("aria-pressed", j === i ? "true" : "false"); });
+      marks.forEach(function (k, j) { k.classList.toggle("on", j === i); });
       dev.setAttribute("data-sky", m.sky);
       $("[data-clock]").textContent = m.clock; $("[data-date]").textContent = m.day;
-      $("[data-alerts]").innerHTML = m.a.map(function (a, k) {
-        return '<div class="alert' + (k === 0 ? " new" : "") + '"><div class="app"><svg><use href="#i-mark"/></svg></div><div><div class="top"><span>DocTurn</span><span>' + a.w + '</span></div>' +
+      $("[data-alerts]").innerHTML = m.a.map(function (a) {
+        return '<div class="alert"><div class="app"><svg aria-hidden="true"><use href="#i-mark"/></svg></div><div><div class="head"><span>DocTurn</span><span>' + a.w + '</span></div>' +
           (a.stat ? '<div class="stat">STAT</div>' : "") + a.b + "</div></div>";
       }).join("");
-      clearTimeout(timer);
-      if (auto) timer = setTimeout(function () { show((cur + 1) % M.length); }, DWELL);
     }
-    tabs.addEventListener("click", function (e) {
-      var b = e.target.closest(".tab"); if (!b) return;
-      auto = false; clearTimeout(timer); btns.forEach(function (x) { x.classList.remove("playing"); });
-      cur = -1; show(Number(b.getAttribute("data-i")), true);
-    });
-    tabs.addEventListener("keydown", function (e) {
-      var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (!d) return;
-      e.preventDefault(); auto = false; clearTimeout(timer); var n = (cur + d + M.length) % M.length; cur = -1; show(n, true); btns[n].focus();
-    });
-    // Start on the STAT moment so the still page tells the strongest story; play only while on screen.
-    show(2);
-    if (auto && "IntersectionObserver" in window) {
-      clearTimeout(timer); btns[2].classList.remove("playing");
-      var started = false;
-      new IntersectionObserver(function (es) {
-        if (es[0].isIntersecting && auto && !started) { started = true; cur = -1; show(0); }
-      }, { threshold: .35 }).observe($("#night"));
-    }
+    log.addEventListener("click", function (e) { var b = e.target.closest(".moment"); if (b) show(Number(b.getAttribute("data-i"))); });
   })();
 
-  var CHECK = '<svg><use href="#i-check"/></svg>';
   var INCLUDED = ["HIPAA-compliant messaging and STAT alerts", "Admissions and consults", "Live service oversight", "Single sign-on and audit trail", "Signed BAA, onboarding and support"];
   var plans = [];
   var money = function (cents, cur) {
@@ -128,12 +90,12 @@
     catch (e) { return (cents / 100).toFixed(2) + " " + cur; }
   };
   var esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]; }); };
-  var list = function (items) { return "<ul>" + items.map(function (t) { return "<li>" + CHECK + "<span>" + esc(t) + "</span></li>"; }).join("") + "</ul>"; };
+  var list = function (items) { return "<ul>" + items.map(function (t) { return "<li>" + esc(t) + "</li>"; }).join("") + "</ul>"; };
 
   function renderPlans() {
     var box = $("[data-plans]");
     var cards = [];
-    cards.push('<div class="plan" data-site-plan="pilot"><h3>Pilot</h3><div class="price" style="font-size:34px">Evaluation</div><div class="per">One service, for a fixed term</div>' +
+    cards.push('<div class="plan" data-site-plan="pilot"><h3>Pilot</h3><div class="price word">Evaluation</div><div class="per">One service, for a fixed term</div>' +
       list(["Full product for one service", "Start on test data", "Onboarding and check-ins", "Signed BAA before real data"]) +
       '<a class="btn line" href="#buy" data-choose="pilot">Start a pilot</a></div>');
     if (plans.length) {
@@ -143,7 +105,7 @@
           list(INCLUDED) + '<a class="btn ' + (i === 0 ? "solid" : "line") + '" href="#buy" data-choose="' + esc(p.code) + '">Purchase ' + esc(p.name) + "</a></div>");
       });
     } else {
-      cards.push('<div class="plan lead" data-site-plan="quote"><h3>Hospital</h3><div class="price" style="font-size:34px">Custom quote</div><div class="per">Per clinician, sized to your group</div>' +
+      cards.push('<div class="plan lead" data-site-plan="quote"><h3>Hospital</h3><div class="price word">Custom quote</div><div class="per">Per clinician, sized to your group</div>' +
         list(INCLUDED) + '<a class="btn solid" href="#buy" data-choose="">Request pricing</a></div>');
     }
     box.innerHTML = cards.join("");
@@ -204,7 +166,7 @@
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { s: r.status, j: j }; }); })
       .then(function (res) {
         if (res.s === 201) {
-          form.innerHTML = '<div class="done" data-buy-done><div class="ok"><svg viewBox="0 0 24 24" width="26" height="26"><use href="#i-check"/></svg></div><h3>Request received</h3><p>' +
+          form.innerHTML = '<div class="done" data-buy-done><h3>Request received</h3><p>' +
             (res.j.reference ? "Your reference is <code>" + esc(res.j.reference) + "</code>. " : "") +
             "We'll email " + esc(body.email) + " with an order form and the BAA. Nothing is charged until both are signed.</p></div>";
           return;

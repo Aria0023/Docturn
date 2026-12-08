@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>DocTurn: HIPAA-compliant messaging for acute care hospitals</title>
-<meta name="description" content="The all-in-one, HIPAA-compliant messaging platform for acute care hospitals: secure messaging, STAT alerts, admissions, consults and on-call in one place.">
-<meta name="theme-color" content="#EEF3F2" media="(prefers-color-scheme: light)">
+<title>DocTurn: secure messaging for acute care hospitals</title>
+<meta name="description" content="HIPAA-compliant messaging for acute care hospitals: admissions, consults, STAT alerts, sign-out and on-call between the ER, hospitalists, consultants, nurses and directors.">
+<meta name="theme-color" content="#F7F9F7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0B1315" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
@@ -18,291 +18,246 @@
   @font-face { font-family: "Instrument Sans"; src: url(/site/fonts/instrument-sans-latin-600-normal.woff2) format("woff2"); font-weight: 600; font-display: swap; }
   @font-face { font-family: "JetBrains Mono"; src: url(/site/fonts/jetbrains-mono-latin-500-normal.woff2) format("woff2"); font-weight: 500; font-display: swap; }
 
-  /* Layout: left-set editorial column on ECG-paper grid; one teal signal colour; STAT red only where it means STAT. */
+  /* Layout: a sign-out sheet. Heading in a left margin column, content beside it, ruled lines, 24-hour times.
+     One loud place: the dark night-shift band with its 19:00-07:00 ruler. Flat colour everywhere else. */
   :root {
-    --paper: #F8FAF9; --surface: #FFFFFF; --ink: #10202B; --muted: #546570; --faint: #7D8C94;
-    --line: rgba(16, 32, 43, .09); --line-strong: rgba(16, 32, 43, .16);
-    --signal: #0B7A72; --signal-hover: #08665F; --on-signal: #FFFFFF; --signal-soft: rgba(11, 122, 114, .08);
-    --stat: #C8261B; --grid: rgba(11, 122, 114, .035); --grid-major: rgba(11, 122, 114, .06);
-    --device: #10202B; --device-screen: #142630; --device-ink: #EAF2F3; --device-card: rgba(255, 255, 255, .11);
-    --shadow: 0 1px 2px rgba(16, 32, 43, .04), 0 18px 48px -12px rgba(16, 32, 43, .14);
-    /* morning light: soft dawn washes, frosted cards (transparent in the night theme) */
-    --dawn-peach: rgba(255, 190, 150, .55); --dawn-mint: rgba(125, 220, 200, .5); --dawn-sky: rgba(150, 190, 255, .45); --dawn-lilac: rgba(205, 180, 255, .35);
-    --glass: rgba(255, 255, 255, .72); --glass-line: rgba(255, 255, 255, .9);
-    --wash: linear-gradient(180deg, #FFFFFF 0%, #F1F8F6 100%);
-    --close-bg: linear-gradient(120deg, #0B7A72 0%, #1F8FA8 55%, #5B7FD6 100%);
-    --radius: 22px;
+    --paper: #F7F9F7; --surface: #FFFFFF; --ink: #10202B; --muted: #4A5B66; --faint: #5E6E77;
+    --line: rgba(16, 32, 43, .14); --line-strong: rgba(16, 32, 43, .32);
+    --signal: #0B7A72; --signal-hover: #08665F; --on-signal: #FFFFFF; --signal-soft: rgba(11, 122, 114, .09);
+    --stat: #BF2318; --grid: rgba(11, 122, 114, .07); --grid-major: rgba(11, 122, 114, .16);
+    --strip: #FFFFFF;
     --display: "Schibsted Grotesk", "Helvetica Neue", Arial, sans-serif;
     --body: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-    --max: 1120px; color-scheme: light;
+    --max: 1160px; --rail: 300px; color-scheme: light;
   }
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-    --paper: #0B1315; --surface: #111C1F; --ink: #E4ECEE; --muted: #9AABB2; --faint: #6F8189;
-    --line: rgba(228, 236, 238, .11); --line-strong: rgba(228, 236, 238, .22);
-    --signal: #3BC2B6; --signal-hover: #5ED3C8; --on-signal: #062321; --signal-soft: rgba(59, 194, 182, .1);
-    --stat: #FF6B5E; --grid: rgba(59, 194, 182, .05); --grid-major: rgba(59, 194, 182, .09);
-    --device: #050A0C; --device-screen: #10242A; --device-ink: #EAF2F3; --device-card: rgba(255, 255, 255, .1);
-    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 16px 40px rgba(0, 0, 0, .35); color-scheme: dark;
-    --dawn-peach: transparent; --dawn-mint: transparent; --dawn-sky: transparent; --dawn-lilac: transparent;
-    --glass: #111C1F; --glass-line: rgba(228, 236, 238, .11); --wash: #0B1315; --close-bg: #3BC2B6; --radius: 16px;
+    --paper: #0B1315; --surface: #111C1F; --ink: #E4ECEE; --muted: #A3B3BA; --faint: #8B9CA4;
+    --line: rgba(228, 236, 238, .15); --line-strong: rgba(228, 236, 238, .34);
+    --signal: #3BC2B6; --signal-hover: #5ED3C8; --on-signal: #062321; --signal-soft: rgba(59, 194, 182, .11);
+    --stat: #FF7A6E; --grid: rgba(59, 194, 182, .07); --grid-major: rgba(59, 194, 182, .16);
+    --strip: #0E181B; color-scheme: dark;
   } }
   :root[data-theme="dark"] {
-    --paper: #0B1315; --surface: #111C1F; --ink: #E4ECEE; --muted: #9AABB2; --faint: #6F8189;
-    --line: rgba(228, 236, 238, .11); --line-strong: rgba(228, 236, 238, .22);
-    --signal: #3BC2B6; --signal-hover: #5ED3C8; --on-signal: #062321; --signal-soft: rgba(59, 194, 182, .1);
-    --stat: #FF6B5E; --grid: rgba(59, 194, 182, .05); --grid-major: rgba(59, 194, 182, .09);
-    --device: #050A0C; --device-screen: #10242A; --device-ink: #EAF2F3; --device-card: rgba(255, 255, 255, .1);
-    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 16px 40px rgba(0, 0, 0, .35); color-scheme: dark;
-    --dawn-peach: transparent; --dawn-mint: transparent; --dawn-sky: transparent; --dawn-lilac: transparent;
-    --glass: #111C1F; --glass-line: rgba(228, 236, 238, .11); --wash: #0B1315; --close-bg: #3BC2B6; --radius: 16px;
+    --paper: #0B1315; --surface: #111C1F; --ink: #E4ECEE; --muted: #A3B3BA; --faint: #8B9CA4;
+    --line: rgba(228, 236, 238, .15); --line-strong: rgba(228, 236, 238, .34);
+    --signal: #3BC2B6; --signal-hover: #5ED3C8; --on-signal: #062321; --signal-soft: rgba(59, 194, 182, .11);
+    --stat: #FF7A6E; --grid: rgba(59, 194, 182, .07); --grid-major: rgba(59, 194, 182, .16);
+    --strip: #0E181B; color-scheme: dark;
   }
 
   * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
-  body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--body); font-size: 17px; line-height: 1.6; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--body); font-size: 17px; line-height: 1.55; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
   body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 60; background: var(--paper); }
   a { color: inherit; }
-  :focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; border-radius: 6px; }
-  .wrap { max-width: var(--max); margin: 0 auto; padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
-  h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; }
+  :focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; }
+  .wrap { max-width: var(--max); margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  h1, h2, h3 { font-family: var(--display); font-weight: 700; text-wrap: balance; margin: 0; }
+  p { margin: 0; }
+  .mono { font-family: var(--mono); font-weight: 500; font-variant-numeric: tabular-nums; }
 
   /* nav */
-  .nav { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 50; background: color-mix(in srgb, var(--paper) 86%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
-  .nav .wrap { display: flex; align-items: center; gap: 32px; height: 64px; }
+  .nav { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 50; background: var(--paper); border-bottom: 1px solid var(--line); }
+  .nav .wrap { display: flex; align-items: center; gap: 32px; height: 60px; }
   .brand { display: flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 800; font-size: 19px; letter-spacing: -.02em; text-decoration: none; }
-  .brand svg { width: 28px; height: 28px; }
-  .links { display: flex; gap: 26px; font-size: 15px; color: var(--muted); }
+  .brand svg { width: 26px; height: 26px; }
+  .links { display: flex; gap: 24px; font-size: 15px; color: var(--muted); }
   .links a { text-decoration: none; }
-  .links a:hover { color: var(--ink); }
+  .links a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
   .nav .end { margin-left: auto; display: flex; gap: 8px; align-items: center; }
-  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 0 22px; border-radius: 10px; font-family: var(--body); font-weight: 600; font-size: 15.5px; text-decoration: none; border: 1px solid transparent; cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, transform .15s; }
-  .btn:active { transform: translateY(1px); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 46px; padding: 0 20px; border-radius: 4px; font-family: var(--body); font-weight: 600; font-size: 15.5px; text-decoration: none; border: 1px solid transparent; cursor: pointer; white-space: nowrap; }
   .btn.solid { background: var(--signal); color: var(--on-signal); }
   .btn.solid:hover { background: var(--signal-hover); }
   .btn.line { border-color: var(--line-strong); color: var(--ink); background: transparent; }
   .btn.line:hover { border-color: var(--ink); }
-  .btn.sm { min-height: 40px; padding: 0 16px; font-size: 14.5px; }
-  @media (max-width: 880px) { .links { display: none; } }
+  .btn.sm { min-height: 40px; padding: 0 14px; font-size: 14.5px; }
+  @media (max-width: 900px) { .links { display: none; } }
   @media (max-width: 460px) { .nav .signin { display: none; } }
 
-  /* hero: ECG paper, one trace */
-  .hero { position: relative; overflow: hidden; border-bottom: 1px solid var(--line); background-color: var(--paper);
+  /* hero: headline, then the facts set like the banner at the top of a sign-out sheet */
+  .hero .wrap { padding-block: 72px 56px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, .75fr); gap: 40px 64px; align-items: end; }
+  .hero h1 { font-size: clamp(38px, 6vw, 76px); line-height: 1; letter-spacing: -.035em; }
+  .lede { font-size: clamp(17px, 1.6vw, 19.5px); color: var(--muted); max-width: 34em; margin-top: 24px; }
+  .actions { display: flex; gap: 12px 24px; flex-wrap: wrap; align-items: center; margin-top: 28px; }
+  .textlink { font-weight: 600; font-size: 15.5px; text-underline-offset: 4px; }
+  .facts { margin: 0; border-top: 2px solid var(--ink); font-size: 14.5px; }
+  .facts div { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .facts dt { font-family: var(--mono); font-size: 12.5px; color: var(--faint); padding-top: 2px; }
+  .facts dd { margin: 0; }
+  @media (max-width: 900px) { .hero .wrap { grid-template-columns: 1fr; padding-block: 44px 36px; } }
+
+  /* rhythm strip: the monitor trace on its own paper, edge to edge */
+  .monitor { height: 124px; border-block: 1px solid var(--line); background-color: var(--strip);
     background-image: linear-gradient(var(--grid-major) 1px, transparent 1px), linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
       linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-    background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px; background-position: -1px -1px; }
-  .hero::after { content: ""; position: absolute; inset: 0; background: radial-gradient(70% 90% at 15% 30%, var(--paper) 0%, color-mix(in srgb, var(--paper) 60%, transparent) 55%, transparent 100%); pointer-events: none; }
-  .hero .wrap { position: relative; z-index: 2; }
-  @media (max-width: 900px) { .hero .wrap { padding-block: 64px 28px; } .monitor { height: 120px; } }
-  .hero h1 { font-weight: 800; font-size: clamp(52px, 10vw, 136px); max-width: 9.5em; line-height: .94; letter-spacing: -.045em; margin: 20px 0 26px; }
-  .lede { font-size: clamp(18px, 2vw, 21px); color: var(--muted); max-width: 33em; margin: 0 0 34px; }
-  .actions { display: flex; gap: 12px; flex-wrap: wrap; }
-
-  /* the device: a night-shift lock screen, content-free alerts */
-  .device { justify-self: center; width: min(300px, 100%); aspect-ratio: 9 / 18.5; max-width: 100%; border-radius: 44px; padding: 11px; background: var(--device); box-shadow: var(--shadow), 0 40px 80px -20px rgba(13, 27, 38, .35); }
-  .screen { height: 100%; border-radius: 34px; overflow: hidden; position: relative; color: var(--device-ink);
-    background: radial-gradient(120% 70% at 50% 0%, #1E4A52 0%, var(--device-screen) 55%, #0A1418 100%); padding: 22px 14px; display: flex; flex-direction: column; }
-  .notch { width: 92px; height: 26px; border-radius: 20px; background: #000; margin: -8px auto 18px; }
-  .clock { text-align: center; font-family: var(--display); font-weight: 700; font-size: 66px; letter-spacing: -.03em; line-height: 1; }
-  .date { text-align: center; font-size: 13.5px; opacity: .78; margin: 6px 0 26px; }
-  .alerts { display: grid; gap: 8px; }
-  .alert { background: var(--device-card); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-radius: 16px; padding: 10px 12px; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; font-size: 12.5px; line-height: 1.35; }
-  .alert .app { width: 30px; height: 30px; border-radius: 8px; background: #0A6F6A; display: grid; place-items: center; }
-  .alert .app svg { width: 18px; height: 18px; }
-  .alert .top { display: flex; justify-content: space-between; gap: 6px; font-weight: 600; }
-  .alert .top span:last-child { opacity: .6; font-weight: 400; }
-  .alert .stat { color: #FF8A80; font-family: var(--mono); font-size: 11px; letter-spacing: .06em; }
-  @media (prefers-reduced-motion: no-preference) { .alert.new { animation: drop .6s cubic-bezier(.2, .8, .2, 1) both; } }
-  @keyframes drop { from { opacity: 0; transform: translateY(-12px) scale(.97); } }
-  .device-note { margin: 16px auto 0; max-width: 300px; font-size: 13.5px; color: var(--muted); text-align: center; }
-  @media (max-width: 900px) { .device { width: min(260px, 100%); border-radius: 40px; } .clock { font-size: 56px; } }
-
-  /* hero monitor: a sweeping trace, like the bedside monitors this team lives with */
-  .hero .wrap { display: block; padding-block: 96px 40px; }
-  .hero .lede { max-width: 36em; }
-  .monitor { position: relative; z-index: 2; height: 150px; margin-top: 8px; }
+    background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px; background-position: -1px 11px; }
   .monitor canvas { display: block; width: 100%; height: 100%; }
+  @media (max-width: 640px) { .monitor { height: 92px; } }
 
   /* one night: a deliberately dark band in both themes */
-  .night { --n-bg: #0A1A20; --n-ink: #E7F1F2; --n-muted: #9DB3B9; --n-line: rgba(231, 241, 242, .14); --n-signal: #45D0C3; --n-dawn: #F4B860;
-    background: radial-gradient(900px 500px at 85% 20%, rgba(69, 208, 195, .16), transparent 60%), var(--n-bg); color: var(--n-ink); overflow: hidden; }
-  .night-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 56px; align-items: center; }
-  @media (max-width: 900px) { .night-grid { grid-template-columns: 1fr; gap: 28px; } .night .stage { order: -1; } .night .device { width: min(230px, 72%); aspect-ratio: 9 / 11.5; } .night .clock { font-size: 46px; } .panel { margin-top: 22px; min-height: 0; } }
-  .night h2 { font-weight: 800; font-size: clamp(34px, 4.8vw, 56px); line-height: 1.02; letter-spacing: -.035em; }
-  .night-sub { color: var(--n-muted); font-size: 18px; margin: 14px 0 40px; max-width: 32em; }
-  .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-  @media (max-width: 560px) { .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  .tab { position: relative; overflow: hidden; text-align: left; border: 1px solid var(--n-line); background: rgba(255, 255, 255, .03); color: var(--n-muted); border-radius: 12px; padding: 12px 14px 14px; cursor: pointer; font: inherit; display: grid; gap: 2px; transition: border-color .2s, background .2s, color .2s; }
-  .tab:hover { border-color: rgba(231, 241, 242, .3); color: var(--n-ink); }
-  .tab .t { font-family: var(--mono); font-size: 13px; }
-  .tab .n { font-weight: 600; font-size: 15px; }
-  .tab[aria-selected="true"] { border-color: var(--n-signal); background: rgba(69, 208, 195, .1); color: var(--n-ink); }
-  .tab[aria-selected="true"] .t { color: var(--n-signal); }
-  .tab .bar { position: absolute; left: 0; bottom: 0; height: 3px; width: 0; background: var(--n-signal); }
-  .tab[aria-selected="true"].playing .bar { animation: fill var(--dwell, 6s) linear forwards; }
-  @keyframes fill { to { width: 100%; } }
-  .panel { margin-top: 30px; min-height: 9.5em; }
-  .panel h3 { font-weight: 800; font-size: clamp(28px, 3.4vw, 40px); letter-spacing: -.03em; line-height: 1.05; }
-  .panel p { color: var(--n-muted); font-size: 18px; margin: 12px 0 0; max-width: 30em; }
-  @media (prefers-reduced-motion: no-preference) { .panel.swap h3, .panel.swap p { animation: rise .55s cubic-bezier(.2, .8, .2, 1) both; } .panel.swap p { animation-delay: .07s; } }
-  @keyframes rise { from { opacity: 0; transform: translateY(10px); } }
-  .stage { display: grid; place-items: center; }
-  .night .device { box-shadow: 0 30px 90px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .06); }
-  .device .screen { transition: background 1s ease; }
-  .device[data-sky="dusk"] .screen { background: radial-gradient(120% 70% at 50% 0%, #7A4E8C 0%, #2B3560 45%, #0E1630 100%); }
-  .device[data-sky="late"] .screen { background: radial-gradient(120% 70% at 50% 0%, #1E4A52 0%, #142630 55%, #0A1418 100%); }
-  .device[data-sky="night"] .screen { background: radial-gradient(120% 70% at 50% 0%, #163C46 0%, #0D1E26 55%, #060D10 100%); }
-  .device[data-sky="dawn"] .screen { background: radial-gradient(120% 70% at 50% 0%, #F4B860 0%, #B5655A 32%, #2F3550 75%, #151B2E 100%); }
-  .device .clock { transition: opacity .3s; }
+  .night { --n-bg: #0A1A20; --n-ink: #E7F1F2; --n-muted: #A4B8BD; --n-line: rgba(231, 241, 242, .18); --n-signal: #45D0C3; --n-stat: #FF8A80;
+    background: var(--n-bg); color: var(--n-ink); overflow: hidden; }
+  .night .top { padding-block: 84px 0; }
+  .night h2 { font-weight: 800; font-size: clamp(34px, 5.4vw, 68px); line-height: 1; letter-spacing: -.035em; }
+  .night h2 .mono { font-size: .78em; letter-spacing: -.04em; color: var(--n-signal); white-space: nowrap; }
+  .night-sub { color: var(--n-muted); font-size: 18px; margin-top: 16px; max-width: 34em; }
 
-  .role { transition: background .2s, padding .2s; border-radius: 0; }
-  .role:hover { background: var(--signal-soft); padding-inline: 14px; }
-  .role h3 { transition: color .2s; }
-  .role:hover h3 { color: var(--signal); }
-  .plan { transition: transform .2s, box-shadow .2s; }
-  .plan:hover { transform: translateY(-3px); box-shadow: var(--shadow); }
-  @media (prefers-reduced-motion: reduce) { .role, .plan, .tab, .device .screen { transition: none; } .plan:hover { transform: none; } }
+  .ruler { position: relative; margin-top: 44px; height: 46px; }
+  .ruler .bar { position: absolute; left: 0; right: 0; top: 10px; height: 1px; background: var(--n-line); }
+  .ruler .tick { position: absolute; top: 4px; width: 1px; height: 13px; background: rgba(231, 241, 242, .4); }
+  .ruler .tick span { position: absolute; top: 20px; left: 0; transform: translateX(-50%); font-family: var(--mono); font-size: 11.5px; color: var(--n-muted); }
+  .ruler i { font-style: normal; }
+  .ruler .tick.first span { transform: none; }
+  .ruler .tick.last span { left: auto; right: 0; transform: none; }
+  .ruler .mark { position: absolute; top: 4px; box-sizing: border-box; width: 13px; height: 13px; margin-left: -6px; border-radius: 50%; border: 2px solid var(--n-signal); background: var(--n-bg); }
+  .ruler .mark.on { background: var(--n-signal); }
+  .ruler .mark.is-stat { border-color: var(--n-stat); }
+  .ruler .mark.is-stat.on { background: var(--n-stat); }
 
-  .lede strong { color: var(--ink); font-weight: 600; }
-  .assure { list-style: none; padding: 0; margin: 28px 0 0; display: flex; flex-wrap: wrap; gap: 10px 22px; font-size: 15px; font-weight: 600; }
-  .assure li { display: flex; align-items: center; gap: 8px; }
-  .assure svg { width: 18px; height: 18px; color: var(--signal); flex: none; }
-  .suite { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 2px solid var(--ink); }
-  @media (max-width: 960px) { .suite { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  @media (max-width: 480px) { .suite { grid-template-columns: 1fr; } }
-  .suite li { padding: 24px 22px 26px 0; border-bottom: 1px solid var(--line); display: grid; gap: 6px; align-content: start; transition: background .2s, padding .2s; }
-  .suite li:hover { background: var(--signal-soft); padding-left: 14px; }
-  .suite b { font-family: var(--display); font-size: 21px; font-weight: 700; letter-spacing: -.015em; }
-  .suite span { color: var(--muted); font-size: 15.5px; }
-  @media (prefers-reduced-motion: reduce) { .suite li { transition: none; } }
+  .night-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); gap: 64px; align-items: start; padding-top: 28px; }
+  .log { list-style: none; margin: 0; padding: 0 0 88px; border-top: 1px solid var(--n-line); }
+  .moment { width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--n-line); border-left: 3px solid transparent; color: var(--n-muted); font: inherit; cursor: pointer;
+    display: grid; grid-template-columns: 4.6em minmax(0, 1fr); gap: 4px 18px; padding: 18px 12px 20px 14px; }
+  .moment .t { font-family: var(--mono); font-size: 15px; padding-top: 3px; font-variant-numeric: tabular-nums; }
+  .moment .n { font-family: var(--display); font-weight: 700; font-size: 21px; letter-spacing: -.015em; color: var(--n-ink); }
+  .moment .p { grid-column: 2; font-size: 16px; max-width: 34em; }
+  .moment:hover { background: rgba(255, 255, 255, .04); }
+  .moment[aria-pressed="true"] { border-left-color: var(--n-signal); background: rgba(69, 208, 195, .08); color: var(--n-ink); }
+  .moment[aria-pressed="true"] .t { color: var(--n-signal); }
+  .moment.is-stat[aria-pressed="true"] { border-left-color: var(--n-stat); }
+  .moment.is-stat[aria-pressed="true"] .t { color: var(--n-stat); }
+  .night :focus-visible { outline-color: var(--n-signal); }
 
-  /* morning light (light theme only; the washes are transparent at night) */
-  .aurora { position: absolute; inset: -20% -10% -10%; z-index: 1; pointer-events: none; filter: blur(70px); }
-  .aurora i { position: absolute; border-radius: 50%; opacity: .9; }
-  .aurora i:nth-child(1) { width: 46vw; height: 46vw; left: 48%; top: 2%; background: var(--dawn-peach); }
-  .aurora i:nth-child(2) { width: 40vw; height: 40vw; left: 66%; top: 30%; background: var(--dawn-mint); }
-  .aurora i:nth-child(3) { width: 36vw; height: 36vw; left: 30%; top: 46%; background: var(--dawn-sky); }
-  .aurora i:nth-child(4) { width: 28vw; height: 28vw; left: 84%; top: -4%; background: var(--dawn-lilac); }
-  @media (prefers-reduced-motion: no-preference) {
-    .aurora i:nth-child(1) { animation: driftA 22s ease-in-out infinite alternate; }
-    .aurora i:nth-child(2) { animation: driftB 26s ease-in-out infinite alternate; }
-    .aurora i:nth-child(3) { animation: driftA 30s ease-in-out infinite alternate-reverse; }
-    .aurora i:nth-child(4) { animation: driftB 24s ease-in-out infinite alternate-reverse; }
+  /* the phone: a lock screen with alerts that carry no patient details. Runs off the bottom of the band. */
+  .stage { display: grid; justify-items: center; margin-bottom: -150px; }
+  .device { width: min(300px, 100%); aspect-ratio: 9 / 18.5; max-width: 100%; border-radius: 44px; padding: 11px; background: #04090B; border: 1px solid rgba(255, 255, 255, .14); }
+  .screen { height: 100%; border-radius: 33px; overflow: hidden; color: #EAF2F3; padding: 22px 14px; display: flex; flex-direction: column; background: linear-gradient(#163C46, #0D1E26 55%, #060D10); }
+  .device[data-sky="dusk"] .screen { background: linear-gradient(#6B4A80, #2B3560 45%, #0E1630); }
+  .device[data-sky="late"] .screen { background: linear-gradient(#1E4A52, #142630 55%, #0A1418); }
+  .device[data-sky="dawn"] .screen { background: linear-gradient(#C98A4A, #8E5550 30%, #2F3550 72%, #151B2E); }
+  .notch { width: 92px; height: 26px; border-radius: 20px; background: #000; margin: -8px auto 18px; }
+  .clock { text-align: center; font-family: var(--display); font-weight: 700; font-size: 66px; letter-spacing: -.03em; line-height: 1; }
+  .date { text-align: center; font-size: 13.5px; color: #D5E1E3; margin: 6px 0 26px; }
+  .alerts { display: grid; gap: 8px; }
+  .alert { background: rgba(10, 20, 24, .62); border: 1px solid rgba(255, 255, 255, .1); border-radius: 14px; padding: 10px 12px; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; font-size: 12.5px; line-height: 1.35; }
+  .alert .app { width: 30px; height: 30px; }
+  .alert .app svg { width: 30px; height: 30px; display: block; }
+  .alert .head { display: flex; justify-content: space-between; gap: 6px; font-weight: 600; }
+  .alert .head span:last-child { color: #C3D1D4; font-weight: 400; }
+  .alert .stat { color: #FF9A91; font-family: var(--mono); font-size: 11px; letter-spacing: .06em; }
+  @media (max-width: 900px) {
+    .night .top { padding-block: 56px 0; }
+    .night-grid { grid-template-columns: 1fr; gap: 0; padding-top: 20px; }
+    .log { padding-bottom: 36px; }
+    .stage { margin-bottom: -210px; }
+    .device { width: min(250px, 78%); border-radius: 40px; }
+    .clock { font-size: 54px; }
+    .moment { padding-right: 4px; }
   }
-  @keyframes driftA { to { transform: translate(-6vw, 4vw) scale(1.08); } }
-  @keyframes driftB { to { transform: translate(5vw, -3vw) scale(.94); } }
-  @media (max-width: 700px) { .aurora i:nth-child(1) { left: 10%; width: 90vw; height: 90vw; } .aurora i:nth-child(2) { left: 40%; width: 80vw; height: 80vw; } .aurora i:nth-child(3) { left: -20%; width: 80vw; height: 80vw; } }
-  #all-in-one { background: var(--wash); }
-  #security { background: radial-gradient(720px 460px at -5% 10%, color-mix(in srgb, var(--dawn-mint) 55%, transparent), transparent 70%), radial-gradient(560px 380px at 105% 95%, color-mix(in srgb, var(--dawn-lilac) 60%, transparent), transparent 70%); }
-  #buy { background: radial-gradient(640px 440px at 92% 12%, color-mix(in srgb, var(--dawn-sky) 60%, transparent), transparent 70%), radial-gradient(560px 420px at 4% 92%, color-mix(in srgb, var(--dawn-peach) 55%, transparent), transparent 70%); }
-  .suite li { border-radius: 0; }
-  .plan.lead { background: var(--glass); }
 
-  /* sections */
-  section { padding-block: 112px; scroll-margin-top: 64px; }
-  @media (max-width: 640px) { section { padding-block: 76px; } }
-  .head { display: grid; gap: 14px; max-width: 46rem; margin-bottom: 56px; }
-  .head h2 { font-weight: 800; font-size: clamp(34px, 4.8vw, 56px); line-height: 1.02; letter-spacing: -.035em; }
-  .head p { margin: 0; color: var(--muted); font-size: 19px; max-width: 36em; }
+  /* sheet sections: heading in the margin column, content beside it */
+  .sec { border-top: 1px solid var(--line); scroll-margin-top: 60px; }
+  .sec > .wrap { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); gap: 28px 56px; padding-block: 76px; align-items: start; }
+  .sec h2 { font-size: clamp(24px, 2.5vw, 30px); line-height: 1.12; letter-spacing: -.02em; }
+  .sec .side p { color: var(--muted); margin-top: 14px; font-size: 16.5px; }
+  @media (max-width: 900px) { .sec > .wrap { grid-template-columns: 1fr; padding-block: 52px; } }
+  .night + .sec { border-top: 0; }
 
-  .pillars { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 2px solid var(--ink); }
-  @media (max-width: 860px) { .pillars { grid-template-columns: 1fr; } }
-  .pillar { padding: 28px 28px 8px 0; display: grid; gap: 12px; align-content: start; }
-  .pillar + .pillar { padding-left: 28px; border-left: 1px solid var(--line); }
-  @media (max-width: 860px) { .pillar, .pillar + .pillar { padding: 28px 0; border-left: 0; border-bottom: 1px solid var(--line); } }
-  .pillar h3 { font-weight: 700; font-size: 26px; line-height: 1.12; letter-spacing: -.02em; }
-  .pillar p { margin: 0; color: var(--muted); }
+  /* what it covers: set like a directory, two columns of name and one line */
+  .index { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 48px; border-top: 2px solid var(--ink); }
+  .index li { break-inside: avoid; display: grid; grid-template-columns: 9.2em minmax(0, 1fr); gap: 14px; padding: 11px 0; border-bottom: 1px solid var(--line); font-size: 15.5px; }
+  .index b { font-weight: 600; }
+  .index span { color: var(--muted); }
+  @media (max-width: 640px) { .index { columns: 1; } .index li { grid-template-columns: 8.4em minmax(0, 1fr); } }
 
-  .roles { background: var(--surface); border-block: 1px solid var(--line); }
-  .role-list { display: grid; border-top: 1px solid var(--line); }
-  .role { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: 24px; padding: 26px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
-  @media (max-width: 640px) { .role { grid-template-columns: 1fr; gap: 6px; } }
-  .role h3 { font-weight: 700; font-size: 22px; letter-spacing: -.015em; }
-  .role p { margin: 0; color: var(--muted); max-width: 40em; }
+  /* by role */
+  .role-list { margin: 0; border-top: 2px solid var(--ink); }
+  .role { display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr); gap: 4px 24px; padding: 20px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+  .role dt { font-family: var(--display); font-weight: 700; font-size: 21px; letter-spacing: -.015em; }
+  .role dd { margin: 0; color: var(--muted); max-width: 38em; }
+  @media (max-width: 640px) { .role { grid-template-columns: 1fr; } }
 
-  .trust { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 64px; align-items: start; }
-  @media (max-width: 900px) { .trust { grid-template-columns: 1fr; gap: 8px; } }
-  .trust .head { margin-bottom: 0; }
-  .checks { list-style: none; margin: 0; padding: 0; display: grid; }
-  .checks li { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 14px; padding: 18px 0; border-bottom: 1px solid var(--line); }
-  .checks li:first-child { border-top: 1px solid var(--line); }
-  .checks svg { width: 20px; height: 20px; color: var(--signal); margin-top: 4px; }
-  .checks b { display: block; font-weight: 600; }
-  .checks span { color: var(--muted); font-size: 15.5px; }
-  .fine { color: var(--faint); font-size: 14px; margin: 22px 0 0; }
-  .fine a { color: var(--muted); }
+  /* security: who does what */
+  .split { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 0; border-top: 2px solid var(--ink); }
+  .split > div { padding: 18px 0 0; }
+  .split > div + div { padding-left: 28px; margin-left: 28px; border-left: 1px solid var(--line); }
+  .split h3 { font-family: var(--mono); font-weight: 500; font-size: 13px; color: var(--faint); margin-bottom: 6px; }
+  .split ul { list-style: none; margin: 0; padding: 0; }
+  .split li { padding: 13px 0; border-bottom: 1px solid var(--line); }
+  .split li:last-child { border-bottom: 0; }
+  .split b { display: block; font-weight: 600; }
+  .split span { color: var(--muted); font-size: 15.5px; }
+  @media (max-width: 640px) { .split { grid-template-columns: 1fr; } .split > div + div { padding-left: 0; margin-left: 0; border-left: 0; border-top: 2px solid var(--ink); margin-top: 18px; } }
+  .fine { color: var(--muted); font-size: 14.5px; margin-top: 26px; max-width: 46em; }
 
-  /* pricing */
-  .pricing { background: var(--wash); border-block: 1px solid var(--line); }
-  .plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; }
-  .plan { border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 30px; display: flex; flex-direction: column; gap: 6px; background: var(--paper); }
-  .plan.lead { border: 2px solid var(--signal); background: var(--surface); box-shadow: var(--shadow); }
-  .plan h3 { font-size: 21px; font-weight: 700; letter-spacing: -.01em; }
-  .price { font-family: var(--display); font-weight: 800; font-size: 46px; letter-spacing: -.04em; line-height: 1.05; margin-top: 12px; }
+  /* pricing: a price list, not cards */
+  .plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); border-top: 2px solid var(--ink); }
+  .plan { padding: 22px 28px 26px 0; display: flex; flex-direction: column; gap: 4px; }
+  .plan + .plan { padding-left: 28px; border-left: 1px solid var(--line); }
+  .plan h3 { font-family: var(--mono); font-weight: 500; font-size: 13px; color: var(--faint); }
+  .price { font-family: var(--display); font-weight: 800; font-size: 40px; letter-spacing: -.035em; line-height: 1.1; margin-top: 6px; }
+  .price.word { font-size: 30px; }
   .price small { font-family: var(--body); font-size: 15px; font-weight: 400; letter-spacing: 0; color: var(--muted); }
   .per { color: var(--muted); font-size: 15px; }
-  .plan ul { list-style: none; padding: 0; margin: 20px 0 28px; display: grid; gap: 10px; font-size: 15.5px; }
-  .plan li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; }
-  .plan li svg { width: 17px; height: 17px; color: var(--signal); margin-top: 4px; }
-  .plan .btn { margin-top: auto; width: 100%; }
+  .plan ul { list-style: none; padding: 0; margin: 16px 0 24px; font-size: 15.5px; }
+  .plan li { padding: 7px 0; border-top: 1px solid var(--line); }
+  .plan .btn { margin-top: auto; align-self: start; }
+  @media (max-width: 640px) { .plan, .plan + .plan { padding: 22px 0 26px; border-left: 0; } .plan + .plan { border-top: 1px solid var(--line-strong); } }
 
-  /* purchase */
-  .buy { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 64px; align-items: start; }
-  @media (max-width: 900px) { .buy { grid-template-columns: 1fr; gap: 36px; } }
-  .buy .head { margin-bottom: 32px; }
-  .seq { list-style: none; padding: 0; margin: 0; display: grid; gap: 22px; counter-reset: s; }
-  .seq li { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 14px; counter-increment: s; }
-  .seq li::before { content: counter(s); width: 34px; height: 34px; border-radius: 50%; border: 1.5px solid var(--signal); color: var(--signal); display: grid; place-items: center; font-family: var(--mono); font-size: 14px; }
+  /* order */
+  .order > .wrap { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
+  @media (max-width: 900px) { .order > .wrap { grid-template-columns: 1fr; } }
+  .seq { list-style: none; padding: 0; margin: 28px 0 0; border-top: 1px solid var(--line); counter-reset: s; }
+  .seq li { display: grid; grid-template-columns: 2em minmax(0, 1fr); padding: 14px 0; border-bottom: 1px solid var(--line); counter-increment: s; }
+  .seq li::before { content: counter(s); font-family: var(--mono); font-size: 14px; color: var(--signal); padding-top: 2px; }
   .seq b { display: block; font-weight: 600; }
   .seq span { color: var(--muted); font-size: 15.5px; }
-  form { background: var(--glass); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border: 1px solid var(--glass-line); border-radius: var(--radius); padding: 32px; display: grid; gap: 18px; box-shadow: var(--shadow); }
-  @media (max-width: 560px) { form { padding: 20px; } }
+  form { background: var(--surface); border: 1px solid var(--line-strong); padding: 28px; display: grid; gap: 18px; }
+  @media (max-width: 560px) { form { padding: 18px 16px; } }
   .row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   @media (max-width: 560px) { .row2 { grid-template-columns: 1fr; } }
-  label { display: grid; gap: 7px; font-size: 14px; font-weight: 600; min-width: 0; }
-  input, select, textarea { width: 100%; min-height: 48px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--paper); color: var(--ink); font: inherit; font-weight: 400; font-size: 16px; padding: 11px 14px; outline: none; transition: border-color .15s, box-shadow .15s; }
+  label { display: grid; gap: 6px; font-size: 14px; font-weight: 600; min-width: 0; }
+  input, select, textarea { width: 100%; min-height: 48px; border-radius: 3px; border: 1px solid var(--line-strong); background: var(--paper); color: var(--ink); font: inherit; font-weight: 400; font-size: 16px; padding: 11px 12px; }
   textarea { min-height: 96px; resize: vertical; }
-  input:focus, select:focus, textarea:focus { border-color: var(--signal); box-shadow: 0 0 0 4px var(--signal-soft); }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--signal); outline-offset: 1px; border-color: var(--signal); }
+  ::placeholder { color: var(--faint); opacity: 1; }
   [aria-invalid="true"] { border-color: var(--stat) !important; }
   .check { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; font-weight: 400; color: var(--muted); font-size: 14.5px; }
   .check input { width: 20px; height: 20px; min-height: 0; margin: 2px 0 0; accent-color: var(--signal); }
   .hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
-  .estimate { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px 16px; padding: 14px 16px; border-radius: 10px; background: var(--signal-soft); font-size: 15px; }
+  .estimate { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px 16px; padding: 12px 0; border-block: 1px solid var(--line-strong); font-size: 15px; }
   .estimate b { font-family: var(--display); font-size: 22px; letter-spacing: -.01em; }
-  .msg { border-radius: 10px; padding: 12px 14px; font-size: 15px; color: var(--stat); border: 1px solid color-mix(in srgb, var(--stat) 40%, transparent); }
-  .small { font-size: 13.5px; color: var(--faint); margin: 0; }
-  .done { text-align: center; padding: 36px 8px; display: grid; gap: 10px; justify-items: center; }
-  .done .ok { width: 56px; height: 56px; border-radius: 50%; background: var(--signal-soft); color: var(--signal); display: grid; place-items: center; }
-  .done h3 { font-size: 26px; font-weight: 800; letter-spacing: -.02em; }
-  .done p { margin: 0; color: var(--muted); max-width: 30em; }
-  .done code { font-family: var(--mono); color: var(--ink); background: var(--signal-soft); padding: 2px 8px; border-radius: 6px; }
+  .msg { padding: 10px 12px; font-size: 15px; color: var(--stat); border: 1px solid var(--stat); border-radius: 3px; }
+  .small { font-size: 13.5px; color: var(--faint); }
+  form .btn { min-height: 54px; font-size: 16.5px; }
+  .done { display: grid; gap: 10px; padding: 12px 0; }
+  .done h3 { font-size: 26px; letter-spacing: -.02em; }
+  .done p { color: var(--muted); max-width: 30em; }
+  .done code { font-family: var(--mono); color: var(--ink); background: var(--signal-soft); padding: 2px 8px; }
 
-  /* faq */
-  .faq { max-width: 52rem; border-top: 2px solid var(--ink); }
+  /* questions */
+  .faq { border-top: 2px solid var(--ink); }
   details { border-bottom: 1px solid var(--line); }
-  summary { list-style: none; cursor: pointer; padding: 22px 0; font-family: var(--display); font-weight: 700; font-size: 20px; letter-spacing: -.01em; display: flex; justify-content: space-between; gap: 18px; }
+  summary { list-style: none; cursor: pointer; padding: 18px 0; font-weight: 600; font-size: 18px; display: flex; justify-content: space-between; gap: 18px; }
   summary::-webkit-details-marker { display: none; }
-  summary::after { content: "+"; font-family: var(--mono); color: var(--signal); font-weight: 500; transition: transform .2s; }
-  details[open] summary::after { transform: rotate(45deg); }
-  details p { margin: -4px 0 24px; color: var(--muted); max-width: 42em; }
+  summary::after { content: "+"; font-family: var(--mono); color: var(--signal); font-weight: 500; }
+  details[open] summary::after { content: "\2212"; }
+  details p { margin: -4px 0 22px; color: var(--muted); max-width: 42em; }
 
-  .close { background: var(--close-bg); color: var(--on-signal); }
-  .close .wrap { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 28px; }
-  .close h2 { font-weight: 800; font-size: clamp(36px, 5.6vw, 68px); line-height: .98; letter-spacing: -.04em; max-width: 12em; }
-  .close .btn { background: var(--on-signal); color: var(--signal); }
-  .close .btn:hover { opacity: .92; }
-  footer { padding-block: 40px 56px; color: var(--faint); font-size: 14.5px; }
-  footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: center; justify-content: space-between; }
+  footer { border-top: 1px solid var(--line-strong); color: var(--muted); font-size: 14.5px; }
+  footer .wrap { padding-block: 32px 48px; display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: center; justify-content: space-between; }
+  footer .who { display: flex; align-items: center; gap: 12px; }
+  footer .brand { font-size: 16px; color: var(--ink); }
+  footer .brand svg { width: 22px; height: 22px; }
   footer nav { display: flex; flex-wrap: wrap; gap: 8px 22px; }
   footer a { text-decoration: none; }
-  footer a:hover { color: var(--ink); }
-  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .btn { transition: none; } }
+  footer a:hover { color: var(--ink); text-decoration: underline; }
 </style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
-    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></symbol>
     <symbol id="i-mark" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0A6F6A"/><path d="M6 17h5l2.5-6 4 11 2.5-5H26" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </defs>
 </svg>
@@ -311,12 +266,12 @@
   <div class="wrap">
     <a class="brand" href="/home" aria-label="DocTurn home"><svg aria-hidden="true"><use href="#i-mark"/></svg>DocTurn</a>
     <nav class="links" aria-label="Sections">
-      <a href="#night">Product</a>
-      <a href="#all-in-one">All in one</a>
-      <a href="#teams">Teams</a>
+      <a href="#night">One night</a>
+      <a href="#covers">What it covers</a>
+      <a href="#teams">By role</a>
       <a href="#security">Security</a>
       <a href="#pricing">Pricing</a>
-      <a href="#faq">FAQ</a>
+      <a href="#faq">Questions</a>
     </nav>
     <div class="end">
       <a class="btn line sm signin" href="/">Sign in</a>
@@ -326,126 +281,143 @@
 </header>
 
 <main>
-  <section class="hero" style="padding-block:0">
-    <div class="aurora" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <section class="hero">
     <div class="wrap">
-      <h1>The night shift, handled.</h1>
-      <p class="lede"><strong>The all-in-one, HIPAA-compliant messaging platform for acute care hospitals.</strong> DocTurn connects the ER, hospitalists, consultants and directors in one secure place. Fewer pages, faster admissions, and nothing urgent missed.</p>
-      <div class="actions">
-        <a class="btn solid" href="#buy">Purchase or start a pilot</a>
-        <a class="btn line" href="#night">Watch a night unfold</a>
+      <div>
+        <h1>Secure messaging for the hospital at 3&nbsp;a.m.</h1>
+        <p class="lede">DocTurn carries admissions, consults, STAT messages and sign-out between the ER, hospitalists, consultants, nurses and directors. It is HIPAA-compliant, and we sign a Business Associate Agreement before any patient information is entered.</p>
+        <div class="actions">
+          <a class="btn solid" href="#buy">Purchase or start a pilot</a>
+          <a class="textlink" href="#night">See one night shift</a>
+        </div>
       </div>
-      <ul class="assure" aria-label="Highlights">
-        <li><svg><use href="#i-check"/></svg>HIPAA-compliant messaging</li>
-        <li><svg><use href="#i-check"/></svg>BAA signed with every hospital</li>
-        <li><svg><use href="#i-check"/></svg>Built for acute care</li>
-      </ul>
+      <dl class="facts">
+        <div><dt>For</dt><dd>Acute care hospitals</dd></div>
+        <div><dt>Used by</dt><dd>ER physicians, hospitalists, consultants, nurses and staff, directors, IT</dd></div>
+        <div><dt>Runs on</dt><dd>Any modern browser, iPhone, Android</dd></div>
+        <div><dt>Contract</dt><dd>Order form and BAA, signed before go-live</dd></div>
+        <div><dt>Billing</dt><dd>Monthly, per active clinician</dd></div>
+      </dl>
     </div>
-    <div class="monitor" aria-hidden="true">
-      <canvas data-monitor></canvas>
-    </div>
+    <div class="monitor" aria-hidden="true"><canvas data-monitor></canvas></div>
   </section>
 
   <section id="night" class="night">
-    <div class="wrap">
-      <h2>One night on DocTurn.</h2>
-      <p class="night-sub">Four moments from a real shift, and what your team sees on the lock screen. Nothing on it ever names a patient.</p>
+    <div class="wrap top">
+      <h2>One night shift, <span class="mono">19:00&ndash;07:00</span></h2>
+      <p class="night-sub">Four moments, and what the phone shows at each one. The lock screen never names a patient.</p>
+      <div class="ruler" aria-hidden="true" data-ruler>
+        <i class="bar"></i>
+        <i class="tick first" style="left:0"><span>19:00</span></i><i class="tick" style="left:16.667%"><span>21</span></i><i class="tick" style="left:33.333%"><span>23</span></i><i class="tick" style="left:50%"><span>01</span></i><i class="tick" style="left:66.667%"><span>03</span></i><i class="tick" style="left:83.333%"><span>05</span></i><i class="tick last" style="left:100%"><span>07:00</span></i>
+        <i class="mark" style="left:.28%"></i><i class="mark" style="left:38.89%"></i><i class="mark is-stat on" style="left:68.33%"></i><i class="mark" style="left:99.31%"></i>
+      </div>
     </div>
     <div class="wrap night-grid">
-      <div class="story">
-        <div class="tabs" role="tablist" aria-label="Moments in the night" data-tabs></div>
-        <div class="panel" role="tabpanel" data-panel aria-live="polite">
-          <h3 data-panel-title></h3>
-          <p data-panel-text></p>
-        </div>
-      </div>
+      <ol class="log" data-log aria-label="Moments in the night">
+        <li><button class="moment" type="button" data-i="0" aria-pressed="false"><span class="t">19:02</span><span class="n">Sign-out</span><span class="p">The day team's open items reach the night team in one list.</span></button></li>
+        <li><button class="moment" type="button" data-i="1" aria-pressed="false"><span class="t">23:40</span><span class="n">Admission</span><span class="p">The ER sends an admission. It reaches one hospitalist, the load is shared evenly, and the ER can see who has it.</span></button></li>
+        <li><button class="moment is-stat" type="button" data-i="2" aria-pressed="true"><span class="t">03:12</span><span class="n">STAT</span><span class="p">A STAT message asks for an acknowledgement. Unanswered, it alerts again and goes on to the covering physician.</span></button></li>
+        <li><button class="moment" type="button" data-i="3" aria-pressed="false"><span class="t">06:55</span><span class="n">Morning</span><span class="p">The director sees workload, coverage and what is still open before the day team arrives.</span></button></li>
+      </ol>
       <div class="stage">
         <div class="device" data-device data-sky="night">
           <div class="screen">
             <div class="notch"></div>
             <div class="clock" data-clock>3:12</div>
             <div class="date" data-date>Thursday</div>
-            <div class="alerts" data-alerts></div>
+            <div class="alerts" data-alerts aria-live="polite">
+              <div class="alert"><div class="app"><svg aria-hidden="true"><use href="#i-mark"/></svg></div><div><div class="head"><span>DocTurn</span><span>now</span></div><div class="stat">STAT</div>New message. Open DocTurn to read.</div></div>
+              <div class="alert"><div class="app"><svg aria-hidden="true"><use href="#i-mark"/></svg></div><div><div class="head"><span>DocTurn</span><span>3h</span></div>Admission request waiting for you.</div></div>
+            </div>
           </div>
         </div>
       </div>
     </div>
   </section>
 
-  <section id="all-in-one">
+  <section id="covers" class="sec">
     <div class="wrap">
-      <div class="head">
-        <h2>Every conversation in your hospital, all in one.</h2>
-        <p>Paging, texting apps, spreadsheets and whiteboards, replaced by one HIPAA-compliant platform your whole hospital shares.</p>
+      <div class="side">
+        <h2>In place of the pager, the group text, the spreadsheet and the whiteboard.</h2>
+        <p>One HIPAA-compliant system the whole hospital shares.</p>
       </div>
-      <ul class="suite">
-        <li><b>Secure messaging</b><span>Direct, group and patient-linked conversations.</span></li>
-        <li><b>STAT alerts</b><span>Urgent messages that get seen.</span></li>
-        <li><b>Admissions</b><span>From the ER to the right hospitalist.</span></li>
+      <ul class="index">
+        <li><b>Messaging</b><span>Direct, group and patient-linked conversations.</span></li>
+        <li><b>STAT alerts</b><span>Urgent messages that ask for an acknowledgement.</span></li>
+        <li><b>Admissions</b><span>From the ER to a hospitalist.</span></li>
         <li><b>Consults</b><span>To a service or a named physician.</span></li>
-        <li><b>On-call</b><span>Who's covering, for every service.</span></li>
-        <li><b>Patient board</b><span>One shared picture of the service.</span></li>
-        <li><b>Shift hand-off</b><span>Nothing lost between teams.</span></li>
-        <li><b>Directory</b><span>Everyone in your hospital, one tap away.</span></li>
+        <li><b>On-call</b><span>Who is covering, for every service.</span></li>
+        <li><b>Patient board</b><span>One shared list for the service.</span></li>
+        <li><b>Shift hand-off</b><span>Day team to night team, in writing.</span></li>
+        <li><b>Directory</b><span>Everyone in your hospital.</span></li>
         <li><b>Emergency codes</b><span>The whole team called at once.</span></li>
         <li><b>Bed status</b><span>Everyone knows when a bed is ready.</span></li>
-        <li><b>Reports</b><span>The numbers your service runs on.</span></li>
+        <li><b>Reports</b><span>Census, pending admissions and workload.</span></li>
         <li><b>EHR connection</b><span>Works alongside the record you already use.</span></li>
       </ul>
     </div>
   </section>
 
-  <section id="teams" class="roles">
+  <section id="teams" class="sec">
     <div class="wrap">
-      <div class="head">
-        <h2>One tool, five kinds of shift.</h2>
-      </div>
-      <div class="role-list">
-        <div class="role"><h3>ER physicians</h3><p>Send an admission in a few taps and see who has it.</p></div>
-        <div class="role"><h3>Hospitalists</h3><p>A clear queue, a fair share, and messages you can act on from your phone.</p></div>
-        <div class="role"><h3>Consultants</h3><p>Requests that reach you directly, with the context to answer them.</p></div>
-        <div class="role"><h3>Nurses &amp; staff</h3><p>See where every admission stands, without making a single call.</p></div>
-        <div class="role"><h3>Directors &amp; IT</h3><p>Live oversight for the service, plus single sign-on, provisioning and an audit trail for IT.</p></div>
-      </div>
+      <div class="side"><h2>What each role gets.</h2></div>
+      <dl class="role-list">
+        <div class="role"><dt>ER physicians</dt><dd>Send an admission in a few taps and see who has it.</dd></div>
+        <div class="role"><dt>Hospitalists</dt><dd>Your queue and a fair share of the admissions, on your phone.</dd></div>
+        <div class="role"><dt>Consultants</dt><dd>Requests that reach you directly, with the context to answer them.</dd></div>
+        <div class="role"><dt>Nurses &amp; staff</dt><dd>See where each admission stands without phoning around.</dd></div>
+        <div class="role"><dt>Directors</dt><dd>A live view of the service.</dd></div>
+        <div class="role"><dt>IT</dt><dd>Single sign-on, provisioning and an audit trail.</dd></div>
+      </dl>
     </div>
   </section>
 
-  <section id="security">
-    <div class="wrap trust">
-      <div class="head">
-        <h2>HIPAA-compliant by design.</h2>
-        <p>Every control below is enforced on our servers, not just shown on screen.</p>
+  <section id="security" class="sec">
+    <div class="wrap">
+      <div class="side">
+        <h2>HIPAA: what DocTurn does, and what stays with your hospital.</h2>
+        <p>Every control listed is enforced on our servers, not just shown on screen.</p>
       </div>
       <div>
-        <ul class="checks">
-          <li><svg><use href="#i-check"/></svg><div><b>Business Associate Agreement</b><span>Signed with every customer before any real patient information is entered.</span></div></li>
-          <li><svg><use href="#i-check"/></svg><div><b>Complete audit trail</b><span>Every action and every view of patient information is recorded.</span></div></li>
-          <li><svg><use href="#i-check"/></svg><div><b>Enterprise sign-in</b><span>Multi-factor authentication, single sign-on and automatic provisioning.</span></div></li>
-          <li><svg><use href="#i-check"/></svg><div><b>Isolated by hospital</b><span>Each organization's data is separate, and people see only what their role allows.</span></div></li>
-          <li><svg><use href="#i-check"/></svg><div><b>Private on the lock screen</b><span>Notifications carry no patient details. Lost phones can be signed out remotely.</span></div></li>
-        </ul>
+        <div class="split">
+          <div>
+            <h3>DocTurn provides</h3>
+            <ul>
+              <li><b>Business Associate Agreement</b><span>Signed with every customer before any real patient information is entered.</span></li>
+              <li><b>Audit trail</b><span>Every action and every view of patient information is recorded.</span></li>
+              <li><b>Sign-in</b><span>Multi-factor authentication, single sign-on and automatic provisioning.</span></li>
+              <li><b>Separation by hospital</b><span>Each organization's data is separate, and people see only what their role allows.</span></li>
+              <li><b>Lock screen</b><span>Notifications carry no patient details. Lost phones can be signed out remotely.</span></li>
+            </ul>
+          </div>
+          <div>
+            <h3>Your hospital keeps</h3>
+            <ul>
+              <li><b>Policies</b><span>Your own HIPAA policies.</span></li>
+              <li><b>Training</b><span>Training for your own staff.</span></li>
+            </ul>
+          </div>
+        </div>
         <p class="fine">HIPAA compliance is shared: DocTurn provides the safeguards and signs a BAA, and your hospital keeps its own policies and training. There is no government certification for HIPAA. Read our <a href="/privacy">Privacy Policy</a>, <a href="/subprocessors">subprocessors</a> and <a href="/clinical-safety">Clinical Safety Notice</a>.</p>
       </div>
     </div>
   </section>
 
-  <section id="pricing" class="pricing">
+  <section id="pricing" class="sec">
     <div class="wrap">
-      <div class="head">
-        <h2>Pay for the clinicians who use it.</h2>
+      <div class="side">
+        <h2>Priced per active clinician, per month.</h2>
         <p>Every plan includes a signed BAA, onboarding and support.</p>
       </div>
       <div class="plans" data-plans></div>
     </div>
   </section>
 
-  <section id="buy">
-    <div class="wrap buy">
-      <div>
-        <div class="head">
-          <h2>Bring DocTurn to your hospital.</h2>
-          <p>Hospital software needs a contract, so this form starts one. No payment details are taken here.</p>
-        </div>
+  <section id="buy" class="sec order">
+    <div class="wrap">
+      <div class="side">
+        <h2>Order, or start a pilot.</h2>
+        <p>Hospital software needs a contract, so this form starts one. No payment details are taken here.</p>
         <ol class="seq">
           <li><div><b>Send your order request</b><span>About a minute. You get a reference number right away.</span></div></li>
           <li><div><b>Sign the order form and BAA</b><span>We send both by email. Your team reviews them.</span></div></li>
@@ -480,16 +452,14 @@
         <label class="check" for="f-agree"><input id="f-agree" type="checkbox" name="agreeTerms" required><span>I agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Use</a> and <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>. I understand a signed order form and BAA come before go-live.</span></label>
         <p class="small">Business contact details only. Please don't include patient information.</p>
         <div class="msg" data-buy-error role="alert" hidden></div>
-        <button class="btn solid" type="submit" data-buy-submit style="min-height:54px;font-size:16.5px">Send order request</button>
+        <button class="btn solid" type="submit" data-buy-submit>Send order request</button>
       </form>
     </div>
   </section>
 
-  <section id="faq" style="padding-top:0">
+  <section id="faq" class="sec">
     <div class="wrap">
-      <div class="head">
-        <h2>Before you ask.</h2>
-      </div>
+      <div class="side"><h2>Questions.</h2></div>
       <div class="faq">
         <details><summary>Can we try it first?</summary><p>Yes. Choose "Pilot" in the form. A pilot runs for a fixed term with one service under a short evaluation agreement, and can start on test data before any real patient information is used.</p></details>
         <details open><summary>Is DocTurn HIPAA compliant?</summary><p>Yes. DocTurn is built for HIPAA-regulated messaging in acute care: access controls, a complete audit trail, encryption in transit, and lock-screen alerts with no patient details. We sign a Business Associate Agreement with every hospital before any real patient information is entered, and your hospital keeps its own policies and training.</p></details>
@@ -499,18 +469,11 @@
       </div>
     </div>
   </section>
-
-  <section class="close">
-    <div class="wrap">
-      <h2>Give your team its nights back.</h2>
-      <a class="btn" href="#buy">Purchase or start a pilot</a>
-    </div>
-  </section>
 </main>
 
 <footer>
   <div class="wrap">
-    <span><span class="brand" style="display:inline-flex;font-size:16px;color:var(--ink)"><svg aria-hidden="true" style="width:22px;height:22px"><use href="#i-mark"/></svg>DocTurn</span> <span data-year></span></span>
+    <span class="who"><span class="brand"><svg aria-hidden="true"><use href="#i-mark"/></svg>DocTurn</span> <span data-year></span></span>
     <nav aria-label="Legal" data-site-legal>
       <a href="/terms">Terms</a>
       <a href="/privacy">Privacy</a>
@@ -521,7 +484,6 @@
     </nav>
   </div>
 </footer>
-
 <script src="/site/site.js" defer></script>
 </body>
 </html>
