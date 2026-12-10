@@ -14,7 +14,7 @@
  * hospitalist director, who administers the organization. Nothing here can
  * grant a role something the code does not.
  */
-import { ROLES, type Role } from "./schema";
+import { ROLES, type Role } from "./schema.js";
 
 export type CapabilityGroup = "Admissions & patients" | "Communication" | "Reports & compliance" | "Administration" | "Platform";
 
