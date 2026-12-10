@@ -4582,7 +4582,11 @@
     }
     var epoch = authEpoch;
     return get("/api/org/session-policy").then(function (v) {
-      if (epoch !== authEpoch || !v) return null;
+      // A page refresh on Settings asks before the session has been confirmed;
+      // that answer belongs to the earlier identity, so ask again as this one
+      // rather than leave the card reading "loading" for good.
+      if (epoch !== authEpoch) return DT.getState().session ? DT.actions.loadSessionPolicy() : null;
+      if (!v) return null;
       DT.set(function (s) { s.sessionPolicy = v; return s; });
       return v;
     }, function (e) {
