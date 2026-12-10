@@ -14,7 +14,8 @@
  *   S. System health (#16): the card shows the server's numbers — the live
  *      WebSocket count follows a second browser connecting; no constant.
  *   A. AI monitor (#17): no insight before diagnostics; afterwards the server's.
- *   O. Organizations (#19): no Active / Suspended badge anywhere.
+ *   O. Organizations (#19): no invented Active badge; a row says Suspended
+ *      exactly when the server's organization row is suspended.
  *   C. Role colors (#20): labelled this browser's; a change sends nothing and
  *      another browser keeps the defaults.
  *   U. Add user (#1/#21): no developer scope choice; a developer is created in
@@ -179,7 +180,12 @@ async function dashboardTruths(tag, dev) {
   const ai = await page.locator("[data-ai-monitor]").innerText();
   rec(`A${tag}: no fabricated insight before diagnostics (#17)`, !/STJUDE|Twilio|Insight:|expiry rate/.test(ai) && /Not checked yet/.test(ai), ai.slice(0, 80));
   const badges = await page.$$eval("[data-org-row]", (els) => els.map((e) => e.innerText).join(" | "));
-  rec(`O${tag}: no Active / Suspended tenant badge (#19)`, !/\bActive\b|Suspended/.test(badges) && !/Suspended/.test(txt), badges.slice(0, 120));
+  // Suspension is now a real server state (organizations.suspended_at): a row
+  // says Suspended exactly when the server does — and never an invented
+  // "Active" badge. (scripts/dev-orgs-check.mjs drives suspend / reactivate.)
+  const srvSuspended = ((await api("GET", "/api/dev/org-usage")).json.organizations || []).filter((o) => o.suspendedAt).map((o) => o.code).sort();
+  const shownSuspended = (await page.$$eval("[data-org-row]", (els) => els.filter((e) => e.querySelector("[data-org-badge='suspended']")).map((e) => e.getAttribute("data-org-row")))).sort();
+  rec(`O${tag}: no invented Active badge; Suspended only where the server says so (#19)`, !/\bActive\b/.test(badges) && JSON.stringify(shownSuspended) === JSON.stringify(srvSuspended) && (srvSuspended.length > 0 || !/Suspended/.test(txt)), badges.slice(0, 120));
   return { srv, health };
 }
 
@@ -302,7 +308,15 @@ for (const width of [375, 390, 430]) {
   await nav(page, "enterprise", 1200);
   const tabStrip = () => page.$$eval("main button[aria-pressed]", (els) => els.map((e) => e.textContent.trim()));
   const platformTabs = await tabStrip();
-  rec("P: Platform has only Security / Integrations / Compliance (no Rules, Permissions, Platform & mobile) (#5/#7/#8–#11)", JSON.stringify(platformTabs) === JSON.stringify(["Security", "Integrations", "Compliance"]), platformTabs.join(","));
+  // Modules ("apply to all organizations") and Broadcast (a platform notice)
+  // are server-backed operator actions (scripts/dev-security-check.mjs proves
+  // them); the removed mock tabs stay gone.
+  rec("P: Platform has Security / Modules / Broadcast / Integrations / Compliance (no Rules, Permissions, Platform & mobile) (#5/#7/#8–#11)", JSON.stringify(platformTabs) === JSON.stringify(["Security", "Modules", "Broadcast", "Integrations", "Compliance"]), platformTabs.join(","));
+  for (const tab of ["Modules", "Broadcast"]) {
+    await page.locator("main button").filter({ hasText: new RegExp("^" + tab + "$") }).first().click();
+    await sleep(1500);
+    await checkLayout(page, `Platform → ${tab} @390`);
+  }
   let all = "";
   for (const tab of ["Security", "Integrations", "Compliance"]) {
     await page.locator("main button").filter({ hasText: new RegExp("^" + tab + "$") }).first().click();
@@ -317,8 +331,8 @@ for (const width of [375, 390, 430]) {
   const shownIds = await page.$$eval("[data-audit-id]", (els) => els.map((e) => Number(e.getAttribute("data-audit-id"))));
   const serverIds = new Set(server.audit.map((r) => r.id));
   rec("K: every platform-trail row on screen is a server row (#12)", shownIds.length > 0 && shownIds.every((id) => serverIds.has(id)), `shown=${shownIds.length}`);
-  const tileText = await page.locator("main").locator("div[style*='font-size: 28px']").first().innerText();
-  const tile = Number(tileText);
+  // The count line of the operator's audit view carries the server's total.
+  const tile = Number(await page.locator("main [data-audit-total]").first().getAttribute("data-audit-total"));
   rec("K: platform 'Audit events' is the trail's true size (> 100, ≈ server count) — not a page length", tile > 100 && tile <= server.auditCount && server.auditCount - tile <= 5, `tile=${tile} server=${server.auditCount} page=${server.audit.length}`);
   rec("K: no locally fabricated row (no customize_role_color, no 10.2.7.40)", !/customize role color|10\.2\.7\.40/i.test(await mainText(page)));
 
@@ -329,14 +343,16 @@ for (const width of [375, 390, 430]) {
   await page.evaluate((code) => window.DT.actions.selectOrg(code), er.code);
   await nav(page, "settings", 1500);
   const orgTabs = await tabStrip();
-  rec(`P: ${er.code} config has only Rules / Integrations / Compliance (no Permissions) (#7)`, JSON.stringify(orgTabs) === JSON.stringify(["Rules", "Integrations", "Compliance"]), orgTabs.join(","));
+  // Security is the organization's real sign-in controls (session policy,
+  // MFA, password policy, network, SSO, SCIM — each enforced by the server).
+  rec(`P: ${er.code} config has Rules / Security / Integrations / Compliance (no Permissions tab) (#7)`, JSON.stringify(orgTabs) === JSON.stringify(["Rules", "Security", "Integrations", "Compliance"]), orgTabs.join(","));
   const rulesText = await mainText(page);
   const ruleHits = REMOVED.filter((re) => re.test(rulesText)).map(String);
   rec(`P: ${er.code} Rules show none of the removed controls (no Inherited/Custom, On-call only, Active only) (#5/#6)`, ruleHits.length === 0 && !/\bCustom\b|Reset to platform/.test(rulesText), ruleHits.join(", "));
   await page.locator("main button").filter({ hasText: /^Compliance$/ }).first().click();
-  await page.waitForFunction(() => /Showing the latest/.test(document.querySelector("main").innerText), null, { timeout: 15000 }).catch(() => {});
+  await page.waitForFunction(() => { const el = document.querySelector("main [data-audit-total]"); return !!el && el.getAttribute("data-audit-total") !== ""; }, null, { timeout: 15000 }).catch(() => {});
   await sleep(500);
-  const orgTile = Number(await page.locator("main").locator("div[style*='font-size: 28px']").first().innerText());
+  const orgTile = Number(await page.locator("main [data-audit-total]").first().getAttribute("data-audit-total"));
   const overview = (await api("GET", "/api/dev/compliance-overview")).json.find((o) => o.id === er.id);
   rec(`K: ${er.code} 'Audit events' = the server's count (compliance-overview), > 100 (#14)`, orgTile === overview.auditCount && orgTile > 100, `tile=${orgTile} overview=${overview.auditCount}`);
   const orgAll = await mainText(page);

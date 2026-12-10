@@ -8,9 +8,13 @@ import {
 import { appendAudit } from "../audit.js";
 import { requireModule } from "../modules.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
+import { requireCapability } from "../capabilities.js";
 import { notificationDeps } from "../services/notifications.js";
 import { registerFrameResolver } from "../services/bus.js";
 import { storage } from "../storage.js";
+
+/** What a hospital sees as the sender of a platform notice (POST /api/dev/broadcasts). */
+export const PLATFORM_NOTICE_SENDER = "DocTurn";
 
 // Roles that see per-recipient ack tallies on the broadcast list.
 const DIRECTOR_ROLES = new Set<string>(["director", "er_director", "developer"]);
@@ -51,7 +55,8 @@ registerFrameResolver("BROADCAST_CREATED", {
       type: "BROADCAST_CREATED",
       broadcast: {
         ...shown,
-        senderName: sender?.displayName ?? "",
+        // No such user in this organization: a platform notice from the operator.
+        senderName: sender?.displayName ?? PLATFORM_NOTICE_SENDER,
         ackRequired: broadcastRequiresAck(b.severity),
         ackCount,
         total,
@@ -231,6 +236,7 @@ export function registerBroadcastRoutes(app: Express) {
     "/api/broadcasts",
     requireAuth,
     requireRole("director", "er_director", "developer"),
+    requireCapability("broadcast.send"),
     async (req, res) => {
       const me = currentUser(req);
       const parsed = createBroadcastSchema.safeParse(req.body);
@@ -292,7 +298,8 @@ export function registerBroadcastRoutes(app: Express) {
           message: b.message,
           createdAt: b.createdAt,
           senderId: b.senderId,
-          senderName: nameById.get(b.senderId) ?? "",
+          // A sender outside this organization is the operator (a platform notice).
+          senderName: nameById.get(b.senderId) ?? PLATFORM_NOTICE_SENDER,
           audience: b.audience ?? null,
           // Addressed to me: I get the Acknowledge button. A director (or
           // the sender) seeing someone else's broadcast is an observer.

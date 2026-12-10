@@ -336,17 +336,29 @@ describe("the hospital's own view and download", () => {
 });
 
 describe("tenant delete keeps the invoices and drops the seat history", () => {
-  it("invoices are archived to the platform's retained store; snapshots and the contract go", async () => {
+  it("a tenant with an issued or paid invoice cannot be deleted; once voided, the invoice is archived and the rest goes", async () => {
     const { dev } = await onContract(10);
     await seedSnapshots({ "2026-03-02": 12 });
     const inv = (
       await dev.post("/api/dev/billing/invoices").send({ orgId: ctx.seedResult.orgId, periodStart: "2026-03-01", periodEnd: "2026-03-31" }).expect(201)
     ).body.invoice;
     await dev.post(`/api/dev/billing/invoices/${inv.id}/issue`).expect(200);
-    await dev.post(`/api/dev/billing/invoices/${inv.id}/mark-paid`).send({ reference: "cheque 118" }).expect(200);
 
     const orgId = ctx.seedResult.orgId;
-    await dev.delete(`/api/dev/organizations/${orgId}?force=true`).expect(204);
+    const confirmName = (await ctx.storage.getOrganization(orgId))!.name;
+    const del = () => dev.delete(`/api/dev/organizations/${orgId}?force=true`).send({ confirmName });
+
+    // A live financial record holds the tenant (server/routes/dev.ts): the
+    // operator suspends such a tenant instead of deleting it.
+    const refused = await del();
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ error: "org_has_invoices", invoices: 1 });
+    expect(await ctx.storage.getOrganization(orgId)).toBeTruthy();
+    expect(await ctx.storage.listOrgInvoices(orgId, 10)).toHaveLength(1);
+    expect(await ctx.storage.getOrgContract(orgId)).toBeTruthy();
+
+    await dev.post(`/api/dev/billing/invoices/${inv.id}/void`).send({ reason: "raised in error" }).expect(200);
+    await del().expect(204);
 
     expect(await ctx.storage.getOrganization(orgId)).toBeUndefined();
     expect(await ctx.storage.listOrgInvoices(orgId, 10)).toEqual([]);
@@ -356,8 +368,7 @@ describe("tenant delete keeps the invoices and drops the seat history", () => {
     const retained = await ctx.storage.listRetainedInvoices(orgId);
     expect(retained, "a financial record must outlive the tenant").toHaveLength(1);
     expect(retained[0]!.number).toBe(inv.number);
-    expect(retained[0]!.status).toBe("paid");
-    expect(retained[0]!.paidReference).toBe("cheque 118");
+    expect(retained[0]!.status).toBe("void");
     expect(retained[0]!.organizationCode).toBe("ISPN");
   });
 });

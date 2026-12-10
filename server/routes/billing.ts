@@ -1,7 +1,8 @@
-import type { Express } from "express";
-import { billingContactPatchSchema } from "@shared/schema";
+import type { Express, Response } from "express";
+import { billingContactPatchSchema, type BillingInvoice, type OrgContract } from "@shared/schema";
 import { appendAudit } from "../audit.js";
-import { invoiceCsvLines } from "../billing/invoices.js";
+import { INVOICE_HTML_CSP, renderInvoiceHtml } from "../billing/invoice-html.js";
+import { invoiceCsvLines, invoiceTaxCents } from "../billing/invoices.js";
 import { effectivePerSeatCents, resolveContract } from "../billing/contracts.js";
 import { seatEntitlementFor } from "../billing/entitlements.js";
 import { seatUsageFor } from "../billing/seats.js";
@@ -76,6 +77,7 @@ export function registerBillingRoutes(app: Express) {
             note: "Invoices are issued and marked paid by the DocTurn operator by hand. Nothing is charged automatically.",
           },
       prorationNote:
+        "Prices are per account per month. An invoice charges its whole months plus 1/30 of a month for each remaining day. " +
         "A mid-term plan change is prorated on your NEXT invoice. Invoices already issued are never changed.",
     });
   });
@@ -129,22 +131,65 @@ export function registerBillingRoutes(app: Express) {
     const invoice = await storage().getOrgInvoice(me.organizationId, id);
     if (!invoice) return res.status(404).json({ error: "not_found" });
     if (invoice.status === "draft") return res.status(404).json({ error: "not_found" });
+    const format = invoiceDownloadFormat(req.query.format);
+    if (!format) return res.status(400).json({ error: "validation_error" });
     const org = await storage().getOrganization(me.organizationId);
+    const contract = await storage().getOrgContract(me.organizationId);
     await appendAudit({
       organizationId: me.organizationId,
       userId: me.id,
       action: "billing.invoice_download",
       resourceType: "billing_invoice",
       resourceId: invoice.id,
-      details: { number: invoice.number, format: "csv" },
+      details: { number: invoice.number, format },
       riskLevel: "low",
     });
-    res.setHeader("Content-Type", "text/csv; charset=utf-8");
-    res.setHeader("Content-Disposition", `attachment; filename="docturn-invoice-${invoice.number}.csv"`);
-    res.setHeader("Cache-Control", "no-store");
-    for (const line of invoiceCsvLines(invoice, { orgName: org?.name ?? "" })) res.write(line);
-    res.end();
+    sendInvoiceDownload(res, invoice, { orgName: org?.name ?? "", orgCode: org?.code ?? null, contract: contract ?? null }, format);
   });
+}
+
+export type InvoiceDownloadFormat = "csv" | "html";
+
+/** `?format=` — absent means CSV (the original download); anything else is refused. */
+export function invoiceDownloadFormat(raw: unknown): InvoiceDownloadFormat | null {
+  if (raw === undefined || raw === "" || raw === "csv") return "csv";
+  if (raw === "html") return "html";
+  return null;
+}
+
+/**
+ * Write one invoice as a CSV attachment or as the printable HTML page. Shared
+ * by the hospital's download and the operator's, so both get the same file.
+ * The HTML page replaces the app's own Content-Security-Policy with one that
+ * allows nothing but its stylesheet — no script can run on it.
+ */
+export function sendInvoiceDownload(
+  res: Response,
+  invoice: BillingInvoice,
+  ctx: { orgName: string; orgCode: string | null; contract: Pick<OrgContract, "poNumber" | "billingContactName" | "billingContactEmail"> | null },
+  format: InvoiceDownloadFormat,
+) {
+  res.setHeader("Cache-Control", "no-store");
+  if (format === "html") {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Content-Security-Policy", INVOICE_HTML_CSP);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `inline; filename="docturn-invoice-${invoice.number}.html"`);
+    res.end(
+      renderInvoiceHtml(invoice, {
+        orgName: ctx.orgName,
+        orgCode: ctx.orgCode,
+        poNumber: ctx.contract?.poNumber ?? null,
+        billingContactName: ctx.contract?.billingContactName ?? null,
+        billingContactEmail: ctx.contract?.billingContactEmail ?? null,
+      }),
+    );
+    return;
+  }
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="docturn-invoice-${invoice.number}.csv"`);
+  for (const line of invoiceCsvLines(invoice, { orgName: ctx.orgName })) res.write(line);
+  res.end();
 }
 
 /** The contract as the HOSPITAL may see it. No operator-only fields. */
@@ -155,6 +200,11 @@ export function publicContract(c: {
   startDate: string;
   endDate: string | null;
   committedSeats: number;
+  priceOverrideCents?: number | null;
+  rolePriceOverrides?: Record<string, number> | null;
+  trialFree?: boolean;
+  discountBps?: number;
+  taxRateBps?: number;
   poNumber: string | null;
   billingContactName: string | null;
   billingContactEmail: string | null;
@@ -169,6 +219,12 @@ export function publicContract(c: {
     startDate: c.startDate,
     endDate: c.endDate,
     committedSeats: c.committedSeats,
+    /** This hospital's own prices and terms — what its invoices are computed from. */
+    priceOverrideCents: c.priceOverrideCents ?? null,
+    rolePriceOverrides: c.rolePriceOverrides ?? null,
+    trialFree: !!c.trialFree,
+    discountPercent: (c.discountBps ?? 0) / 100,
+    taxRatePercent: (c.taxRateBps ?? 0) / 100,
     poNumber: c.poNumber,
     billingContactName: c.billingContactName,
     billingContactEmail: c.billingContactEmail,
@@ -187,7 +243,15 @@ export function publicInvoice(i: {
   periodStart: string;
   periodEnd: string;
   currency: string;
-  lines: Array<{ description: string; quantity: number; unitCents: number; amountCents: number; citedDates: string[] }>;
+  lines: Array<{
+    description: string;
+    quantity: number;
+    unitCents: number;
+    amountCents: number;
+    citedDates: string[];
+    kind?: string;
+    rateBps?: number;
+  }>;
   subtotalCents: number;
   totalCents: number;
   status: string;
@@ -208,6 +272,8 @@ export function publicInvoice(i: {
     currency: i.currency,
     lines: i.lines,
     subtotalCents: i.subtotalCents,
+    /** The tax line's amount (0 when the contract has no tax rate). */
+    taxCents: invoiceTaxCents(i.lines),
     totalCents: i.totalCents,
     status: i.status,
     issuedAt: i.issuedAt ? i.issuedAt.toISOString() : null,
@@ -230,6 +296,7 @@ export function publicPlan(p: {
   name: string;
   moduleIds: string[];
   perSeatPriceCents: number;
+  rolePrices?: Record<string, number> | null;
   currency: string;
 }) {
   return {
@@ -238,6 +305,8 @@ export function publicPlan(p: {
     name: p.name,
     moduleIds: p.moduleIds,
     perSeatPriceCents: p.perSeatPriceCents,
+    /** role → cents per seat per month; a role not listed pays the plan price. */
+    rolePrices: p.rolePrices ?? {},
     currency: p.currency,
   };
 }

@@ -287,7 +287,7 @@ function OrgDangerZone({ org, onDeleted }) {
   function doDelete() {
     if (!match || status === "deleting") return;
     setStatus("deleting");
-    window.DT.actions.deleteTenant(org)
+    window.DT.actions.deleteTenant(org, typed)
       .then(function () { onDeleted(); })
       .catch(function (e) { setStatus((e && e.message) || "Delete failed."); });
   }

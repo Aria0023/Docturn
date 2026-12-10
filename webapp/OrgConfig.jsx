@@ -15,12 +15,12 @@
      is rolled back with the reason (setOrgRule).
    - Platform → Security → "Sign out all" really ends every other session
      (POST /api/dev/sessions/revoke-all).
-   - Integrations are server-backed (/api/integrations); Compliance shows the
-     server's audit trail, read-only and read fresh when the tab opens — the
-     platform org's (GET /api/audit) or the org's
-     (GET /api/dev/organizations/:id/audit) — with the trail's TRUE size from
-     the server (never the length of a 100-row page, A.CON developer #14) and
-     never a row made up in this browser (#12).
+   - Integrations are server-backed (/api/integrations); Compliance is the
+     operator's audit view (OrgSecurity.jsx OperatorAuditPanel →
+     GET /api/dev/audit): the platform organization's trail or the selected
+     organization's, read fresh, filtered and paged by the server, with the
+     trail's TRUE size (never a page length, A.CON developer #14) and never a
+     row made up in this browser (#12).
    Removed because the server has no such thing (A.CON org-admin #11–#16):
    "enterprise defaults" that orgs inherit (there is no inheritance — new orgs
    get fixed defaults and the auto-clean sweep its own 24 h), per-role
@@ -30,7 +30,15 @@
    the retention setting), the routing-only-on-call / active-only switches the
    router never read, and "Clear logs" (audit trails are kept by the server
    and must not be clearable), and the "Open incidents" tile (nothing records
-   security incidents — A.CON developer #13). */
+   security incidents — A.CON developer #13).
+
+   Since the security pass: an organization picker at the top of Organization
+   config; a Security tab per organization (OrgSecurity.jsx — session policy,
+   MFA, password policy, network restriction, SSO, SCIM, retention, the EHR
+   feed token, sign everyone out); Platform → Modules ("apply to all
+   organizations") and Platform → Broadcast (a notice to every hospital); and
+   the Compliance tab is the operator's audit view — filters, paging, the
+   PHI-access log and CSV export — instead of the latest 40 rows. */
 
 function OCToggle({ on, onChange, label, disabled }) {
   // 44×44 tap target around the 42×24 track.
@@ -78,25 +86,17 @@ const AUTOCLEAN_PLATFORM_DEFAULT_H = 24;
 function OrgConfig({ scope, org }) {
   const isEnt = scope === "*";
   const [tab, setTab] = React.useState(isEnt ? "security" : "rules");
-  // { rows, count } from the server, null while loading, { error } on failure.
-  const [trail, setTrail] = React.useState(null);
   const [signingOut, setSigningOut] = React.useState(false);
   const st = useStore();
   const a = useActions();
   const mobile = useIsMobile();
-  // The server's trail, read when the Compliance tab opens: the platform org's
-  // (operator actions filed there) or this tenant's own.
   const orgId = org && org.id != null ? org.id : null;
+  // Organization config with nothing picked yet (or a stale code): pick the
+  // first hospital, so the page never opens on "undefined".
+  const tenants = (st.orgs || []).filter((o) => !(st.platformOrg && st.platformOrg.id === o.id));
   React.useEffect(() => {
-    if (tab !== "compliance" || !a.loadAuditTrail) return;
-    if (!isEnt && orgId == null) return;
-    let alive = true;
-    setTrail(null);
-    a.loadAuditTrail(isEnt ? null : orgId)
-      .then((d) => { if (alive) setTrail(d); })
-      .catch(() => { if (alive) setTrail({ error: true }); });
-    return () => { alive = false; };
-  }, [tab, scope, orgId]);
+    if (!isEnt && !org && tenants.length) a.selectOrg(tenants[0].code);
+  }, [isEnt, !!org, tenants.length]);
 
   const cfg = (st.orgConfigs || {})[scope] || null;
   const rules = (cfg && cfg.rules) || null;
@@ -128,31 +128,14 @@ function OrgConfig({ scope, org }) {
     : !fresh ? "Checking the server for this organization's current settings…" + (readAtText ? " (shown: as of " + readAtText + ")" : "")
     : "Read from the server at " + readAtText + ". Re-read every minute while this page is open, and after every change.";
 
-  const title = isEnt ? "Platform" : (org ? org.name : scope);
+  const title = isEnt ? "Platform" : (org ? org.name : "Organization config");
   const sub = isEnt
     ? "Operations that span every organization. Each organization's own rules are set on its own page (Organization config); per-organization feature switches are under Feature modules on the Organizations page."
     : "This organization's own settings, as the server holds them. Changes apply to this organization only.";
 
-  // Actor names from the developer's cross-tenant user list when known.
-  const nameOf = {};
-  (st.devUsers || []).forEach((u) => { nameOf[u.id] = u; });
-  const trailOrg = isEnt ? ((st.platformOrg && st.platformOrg.code) || "Platform") : scope;
-  const rows = trail && trail.rows
-    ? trail.rows.map((r) => {
-        const u = r.userId != null ? nameOf[r.userId] : null;
-        return {
-          id: r.id, at: new Date(r.createdAt || 0).getTime(),
-          actor: u ? u.name : (r.userId ? "User " + r.userId : "System"), role: u ? (u.role || "") : "",
-          action: r.action || "", resource: r.resourceType ? (r.resourceType + (r.resourceId != null ? " #" + r.resourceId : "")) : "",
-          org: trailOrg, risk: r.riskLevel || "low",
-        };
-      })
-    : [];
-  const count = trail && typeof trail.count === "number" ? trail.count : null;
-
   const TABS = isEnt
-    ? [["security", "Security", "lock"], ["integrations", "Integrations", "plug"], ["compliance", "Compliance", "shield-check"]]
-    : [["rules", "Rules", "sliders-horizontal"], ["integrations", "Integrations", "plug"], ["compliance", "Compliance", "shield-check"]];
+    ? [["security", "Security", "lock"], ["modules", "Modules", "toggle-right"], ["broadcast", "Broadcast", "megaphone"], ["integrations", "Integrations", "plug"], ["compliance", "Compliance", "shield-check"]]
+    : [["rules", "Rules", "sliders-horizontal"], ["security", "Security", "lock"], ["integrations", "Integrations", "plug"], ["compliance", "Compliance", "shield-check"]];
 
   const signOutAll = () => {
     if (signingOut) return;
@@ -167,15 +150,28 @@ function OrgConfig({ scope, org }) {
           title on phones instead of past the viewport edge */}
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 6, flexWrap: "wrap" }}>
         <span style={{ width: 42, height: 42, borderRadius: "var(--radius-md)", background: isEnt ? "var(--inverse)" : "var(--status-active-bg)", color: isEnt ? "var(--inverse-accent)" : "var(--primary-ink)", fontWeight: 700, fontSize: 15, display: "inline-flex", alignItems: "center", justifyContent: "center", flex: "none" }}>
-          {isEnt ? <Icon name="globe" size={20} /> : (scope || "").slice(0, 2)}
+          {isEnt ? <Icon name="globe" size={20} /> : (org ? org.code : "").slice(0, 2)}
         </span>
         <div style={{ flex: "1 1 180px", minWidth: 0 }}>
           <h2 style={{ fontSize: 19, fontWeight: 800, margin: 0, letterSpacing: "-.01em" }}>{title}</h2>
-          <div style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>{isEnt ? "Every organization" : <span className="ds-mono">{scope}</span>}</div>
+          <div style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>{isEnt ? "Every organization" : <span className="ds-mono">{org ? org.code : ""}</span>}</div>
         </div>
-        {!isEnt && <Button size="sm" icon="log-in" onClick={() => a.manageOrg(scope)}>Manage full portal</Button>}
+        {!isEnt && org && <Button size="sm" icon="log-in" onClick={() => a.manageOrg(scope)}>Manage full portal</Button>}
       </div>
       <div style={{ fontSize: 13, color: "var(--muted-foreground)", lineHeight: 1.5, marginBottom: 16, maxWidth: 720 }}>{sub}</div>
+
+      {/* Organization picker: which hospital this page configures. */}
+      {!isEnt && (
+        <label style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 16, fontSize: 13, fontWeight: 600 }}>
+          <span>Organization</span>
+          <select aria-label="Organization" data-org-picker value={org ? org.code : ""} onChange={(e) => a.selectOrg(e.target.value)}
+            style={{ height: 44, padding: "0 10px", border: "1px solid var(--input)", borderRadius: "var(--radius-md)", fontSize: 16, fontFamily: "inherit", background: "var(--card)", color: "var(--foreground)", minWidth: 220, maxWidth: "100%" }}>
+            {!org && <option value="">Choose an organization…</option>}
+            {tenants.map((o) => <option key={o.code} value={o.code}>{o.name} ({o.code})</option>)}
+          </select>
+          <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>{tenants.length} organization{tenants.length === 1 ? "" : "s"}</span>
+        </label>
+      )}
 
       {/* Tabs — one non-wrapping strip that scrolls sideways within the viewport. */}
       <div style={{ display: "flex", gap: 6, marginBottom: 16, borderBottom: "1px solid var(--border)", flexWrap: "nowrap", overflowX: "auto", overflowY: "hidden", WebkitOverflowScrolling: "touch", maxWidth: "100%" }}>
@@ -236,37 +232,20 @@ function OrgConfig({ scope, org }) {
           : <Card style={{ padding: 18, fontSize: 13, color: "var(--muted-foreground)" }}>Pick an organization first.</Card>
       )}
 
+      {tab === "security" && !isEnt && typeof OrgSecurityPanel === "function" && <OrgSecurityPanel org={org} />}
+      {tab === "modules" && isEnt && typeof PlatformModulesPanel === "function" && <PlatformModulesPanel />}
+      {tab === "broadcast" && isEnt && typeof PlatformBroadcastPanel === "function" && <PlatformBroadcastPanel />}
+
       {tab === "compliance" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div style={{ display: "flex" }}>
-            <StatTile label="Audit events" value={count == null ? "—" : count} icon="scroll-text" tint="slate"
-              sub={count == null ? (trail && trail.error ? "The server didn't answer." : "Loading…") : "All recorded " + (isEnt ? "in the platform organization" : "for this organization") + ", kept by the server"} />
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", lineHeight: 1.45 }}>
+            {isEnt
+              ? "Operator actions filed in the platform organization: cross-tenant lists, sign-ins, sign-out-all, tenant deletions, platform notices. An action on one organization is filed in that organization's own trail (Organization config → Compliance)."
+              : "Everything recorded for this organization, including every developer read and change."}
           </div>
-          <div>
-            <SectionTitle>{isEnt ? "Platform audit trail" : "Audit trail · " + title}</SectionTitle>
-            <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: -6, marginBottom: 10, lineHeight: 1.45 }}>
-              {isEnt
-                ? "Operator actions filed in the platform organization (" + trailOrg + "): cross-tenant lists, sign-ins, sign-out-all, tenant deletions. An action on one organization is filed in that organization's own trail (its Organization config → Compliance)."
-                : "Everything recorded for this organization, including every developer read and change."}
-            </div>
-            <Card style={{ padding: 0, overflow: "hidden" }}>
-              {!trail && <div style={{ padding: 28, textAlign: "center", fontSize: 13, color: "var(--muted-foreground)" }}>Loading the server's audit trail…</div>}
-              {trail && trail.error && <div style={{ padding: 28, textAlign: "center", fontSize: 13, color: "var(--destructive)" }}>The server didn't return the audit trail. Open the tab again to retry.</div>}
-              {trail && !trail.error && rows.length === 0 && <div style={{ padding: 28, textAlign: "center", fontSize: 13, color: "var(--muted-foreground)" }}>No audit activity recorded{isEnt ? "" : " for this organization"} yet.</div>}
-              {rows.slice(0, 40).map((r, i) => (
-                <div key={r.id || i} data-audit-id={r.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "11px 16px", borderTop: i ? "1px solid var(--border)" : "none" }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 99, background: r.risk === "high" ? "var(--status-rejected)" : r.risk === "medium" ? "var(--status-pending)" : "var(--status-neutral)", flex: "none" }} />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 13.5, fontWeight: 600, overflowWrap: "anywhere" }}>{String(r.action || "").replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase())}{r.resource ? " — " + r.resource : ""}</div>
-                    <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>{r.actor || "System"}{r.role ? " · " + r.role : ""}{r.at ? " · " + (window.dtFmt && window.dtFmt.stamp ? window.dtFmt.stamp(r.at) : new Date(r.at).toLocaleString()) : ""}</div>
-                  </div>
-                </div>
-              ))}
-            </Card>
-            <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 8, lineHeight: 1.45 }}>
-              {count != null && rows.length ? "Showing the latest " + Math.min(40, rows.length) + " of " + count + ". " : ""}The audit trail is kept by the server and can't be cleared from here.
-            </div>
-          </div>
+          {typeof OperatorAuditPanel === "function" && (isEnt
+            ? (st.platformOrg ? <OperatorAuditPanel org={st.platformOrg} own /> : <Card style={{ padding: 18, fontSize: 13, color: "var(--muted-foreground)" }}>Loading…</Card>)
+            : <OperatorAuditPanel org={org} />)}
         </div>
       )}
     </PageWrap>

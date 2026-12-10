@@ -2,6 +2,7 @@ import type { Express, Request, Response } from "express";
 import { appendAudit, logPhiAccess } from "../audit.js";
 import { parseId } from "../params.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
+import { requireCapability } from "../capabilities.js";
 import { storage } from "../storage.js";
 import {
   CODE_ROLES,
@@ -129,7 +130,7 @@ export function registerCodeRoutes(app: Express) {
     res.status(204).end();
   });
 
-  app.post("/api/codes/activate", requireAuth, requireRole(...CODE_ROLES), async (req, res) => {
+  app.post("/api/codes/activate", requireAuth, requireRole(...CODE_ROLES), requireCapability("codes.activate"), async (req, res) => {
     const me = currentUser(req);
     const parsed = activateSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "validation_error" });

@@ -211,8 +211,14 @@ DT.actions.addTenant({ name: "Harness Test Hospital", code: "HARN", city: "Testv
 await flush(); await flush();
 const harn = (DT.getState().orgs || []).find((o) => o.code === "HARN");
 rec("addTenant creates org", !!harn);
+// The server requires the organization's own name (type-to-confirm is its
+// rule, not only the dialog's): without it nothing is deleted.
+let noNameErr = "";
+try { await DT.actions.deleteTenant(harn || { code: "HARN" }); } catch (e) { noNameErr = e.message; }
+await flush();
+rec("deleteTenant without the typed name is refused by the server", /name/i.test(noNameErr) && !!(DT.getState().orgs || []).find((o) => o.code === "HARN"), "msg=" + noNameErr);
 let delOk = false, delErr = "";
-try { await DT.actions.deleteTenant(harn || { code: "HARN" }); delOk = true; } catch (e) { delErr = e.message; }
+try { await DT.actions.deleteTenant(harn || { code: "HARN" }, "Harness Test Hospital"); delOk = true; } catch (e) { delErr = e.message; }
 await flush();
 rec("deleteTenant removes empty org", delOk && !(DT.getState().orgs || []).find((o) => o.code === "HARN"), delErr && "threw: " + delErr);
 // force-cascade: a tenant WITH users can be fully deleted from the Danger Zone
@@ -222,7 +228,7 @@ const popul = (DT.getState().orgs || []).find((o) => o.code === "POPUL");
 DT.actions.addUser({ org: "POPUL", role: "hospitalist", name: "Dr. Test Person", email: "test@popul.org", specialty: "General", cap: "10", shift: "rounding" });
 await flush(); await flush();
 let cascadeOk = false, cascadeErr = "";
-try { await DT.actions.deleteTenant(popul || { code: "POPUL" }); cascadeOk = true; } catch (e) { cascadeErr = e.message; }
+try { await DT.actions.deleteTenant(popul || { code: "POPUL" }, "Populated Clinic"); cascadeOk = true; } catch (e) { cascadeErr = e.message; }
 await flush();
 rec("deleteTenant force-cascades a populated tenant", cascadeOk && !(DT.getState().orgs || []).find((o) => o.code === "POPUL"), cascadeErr && "threw: " + cascadeErr);
 // self-protection: the developer cannot delete their own (platform) org
@@ -349,7 +355,7 @@ try { dupRes = await DT.actions.importProviders("AMION", roster); } catch (e) { 
 await flush();
 rec("importProviders skips duplicates on re-sync", dupRes && dupRes.added === 0 && dupRes.skipped === 3, "res=" + JSON.stringify(dupRes));
 // cleanup
-try { await DT.actions.deleteTenant({ code: "AMION" }); } catch (e) { /* ignore */ }
+try { const amionOrg = (DT.getState().orgs || []).find((o) => o.code === "AMION"); await DT.actions.deleteTenant({ code: "AMION" }, amionOrg ? amionOrg.name : ""); } catch (e) { /* ignore */ }
 await flush();
 
 // clinical flow: ER doctor sends -> hospitalist receives -> accept.

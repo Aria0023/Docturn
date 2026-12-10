@@ -10,6 +10,7 @@ import { currentUser, isPrivilegedRole, requireAuth, requireRole } from "../rbac
 import { normalizeUsername } from "../usernames.js";
 import { provisionUser } from "../services/provisioning.js";
 import { storage } from "../storage.js";
+import { targetOrg } from "../org-target.js";
 import {
   connectionSummary,
   DEFAULT_CLAIM,
@@ -368,11 +369,18 @@ export function registerSsoRoutes(app: Express) {
     }
   });
 
+  /* Each card route is also served under /api/dev/org/sso…: the operator's
+   * path, outside the central module gate (which measures the CALLER's
+   * organization — the platform organization for an operator). Both paths run
+   * the same handler; targetOrg({ module }) measures the TARGET organization
+   * and resolves `?orgId=` (developer: any organization; anyone else: 404). */
   /* ── the director's card ───────────────────────────────────────────────── */
-  app.get("/api/org/sso", requireAuth, requireRole(...SSO_ADMIN_ROLES), async (req, res) => {
-    const me = currentUser(req);
-    const loaded = await loadSsoConnection(me.organizationId);
+  app.get(["/api/org/sso", "/api/dev/org/sso"], requireAuth, requireRole(...SSO_ADMIN_ROLES), async (req, res) => {
+    const t = await targetOrg(req, res, { module: SSO_MODULE });
+    if (!t) return;
+    const loaded = await loadSsoConnection(t.org.id);
     res.json({
+      orgId: t.org.id,
       ...connectionSummary(loaded),
       // What the hospital's identity provider must be told.
       redirectUri: redirectUriFor(req),
@@ -383,10 +391,13 @@ export function registerSsoRoutes(app: Express) {
     });
   });
 
-  app.put("/api/org/sso", requireAuth, requireRole(...SSO_ADMIN_ROLES), async (req, res) => {
-    const me = currentUser(req);
+  app.put(["/api/org/sso", "/api/dev/org/sso"], requireAuth, requireRole(...SSO_ADMIN_ROLES), async (req, res) => {
     const parsed = saveSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "validation_error" });
+    const t = await targetOrg(req, res, { module: SSO_MODULE });
+    if (!t) return;
+    const { me } = t;
+    const orgId = t.org.id;
     // Validate the RAW mapping before normalizing: normalizeConfig drops a
     // role SSO may not grant (it is the defensive reader for stored rows),
     // and silently dropping it would leave the director believing they had
@@ -404,7 +415,7 @@ export function registerSsoRoutes(app: Express) {
     if (rawConfig?.defaultRole && !SSO_ASSIGNABLE_ROLES.includes(rawConfig.defaultRole)) {
       return res.status(400).json({ error: "invalid_connection", field: "defaultRole", message: "That default role cannot be granted by single sign-on." });
     }
-    const existing = await loadSsoConnection(me.organizationId);
+    const existing = await loadSsoConnection(orgId);
     const keepSecret = existing.state === "ok" ? existing.clientSecret : "";
     const config = normalizeConfig({
       ...(existing.state === "ok" ? existing.config : normalizeConfig(null)),
@@ -420,13 +431,13 @@ export function registerSsoRoutes(app: Express) {
     };
     const check = validateSsoInput(input, !!keepSecret);
     if (!check.ok) return res.status(400).json({ error: "invalid_connection", field: check.field, message: check.message });
-    await saveSsoConnection(me.organizationId, input, me.id, keepSecret);
+    await saveSsoConnection(orgId, input, me.id, keepSecret);
     await appendAudit({
-      organizationId: me.organizationId,
+      organizationId: orgId,
       userId: me.id,
       action: "sso.connection_saved",
       resourceType: "organization",
-      resourceId: me.organizationId,
+      resourceId: orgId,
       // Ids and flags only — never the secret, never the issuer's query.
       details: {
         secretReplaced: !!parsed.data.clientSecret,
@@ -437,20 +448,23 @@ export function registerSsoRoutes(app: Express) {
       },
       riskLevel: "high",
     });
-    const fresh = await loadSsoConnection(me.organizationId);
+    const fresh = await loadSsoConnection(orgId);
     res.json({ ...connectionSummary(fresh), redirectUri: redirectUriFor(req), assignableRoles: SSO_ASSIGNABLE_ROLES, defaults: { claim: DEFAULT_CLAIM, scopes: DEFAULT_SCOPES } });
   });
 
-  app.delete("/api/org/sso", requireAuth, requireRole(...SSO_ADMIN_ROLES), async (req, res) => {
-    const me = currentUser(req);
-    const removed = await storage().deleteSsoConnection(me.organizationId);
+  app.delete(["/api/org/sso", "/api/dev/org/sso"], requireAuth, requireRole(...SSO_ADMIN_ROLES), async (req, res) => {
+    const t = await targetOrg(req, res, { module: SSO_MODULE });
+    if (!t) return;
+    const { me } = t;
+    const orgId = t.org.id;
+    const removed = await storage().deleteSsoConnection(orgId);
     if (removed) {
       await appendAudit({
-        organizationId: me.organizationId,
+        organizationId: orgId,
         userId: me.id,
         action: "sso.connection_removed",
         resourceType: "organization",
-        resourceId: me.organizationId,
+        resourceId: orgId,
         details: {},
         riskLevel: "high",
       });
@@ -463,9 +477,12 @@ export function registerSsoRoutes(app: Express) {
    * key set for real, and say what came back. No secret is sent (the token
    * endpoint is not called), and nothing is stored.
    */
-  app.post("/api/org/sso/test", requireAuth, requireRole(...SSO_ADMIN_ROLES), async (req, res) => {
-    const me = currentUser(req);
-    const loaded = await loadSsoConnection(me.organizationId);
+  app.post(["/api/org/sso/test", "/api/dev/org/sso/test"], requireAuth, requireRole(...SSO_ADMIN_ROLES), async (req, res) => {
+    const t = await targetOrg(req, res, { module: SSO_MODULE });
+    if (!t) return;
+    const { me } = t;
+    const orgId = t.org.id;
+    const loaded = await loadSsoConnection(orgId);
     if (loaded.state === "none") return res.status(404).json({ error: "not_configured" });
     if (loaded.state === "unreadable") {
       return res.json({ ok: false, reason: loaded.reason, message: loaded.reason === "no_key" ? "The server has no INTEGRATION_KEY, so the stored client secret cannot be read." : "The stored client secret cannot be decrypted with this server's key." });
@@ -478,11 +495,11 @@ export function registerSsoRoutes(app: Express) {
       const keys = keysRes.ok ? ((await keysRes.json()) as { keys?: unknown[] }).keys ?? [] : [];
       const rsa = keys.filter((k) => (k as { kty?: unknown }).kty === "RSA").length;
       await appendAudit({
-        organizationId: me.organizationId,
+        organizationId: orgId,
         userId: me.id,
         action: "sso.connection_tested",
         resourceType: "organization",
-        resourceId: me.organizationId,
+        resourceId: orgId,
         details: { ok: rsa > 0, keys: rsa },
         riskLevel: "low",
       });
@@ -499,11 +516,11 @@ export function registerSsoRoutes(app: Express) {
       const reason = err instanceof OidcError ? err.code : "error";
       const message = err instanceof OidcError ? err.message : "The connection could not be tested.";
       await appendAudit({
-        organizationId: me.organizationId,
+        organizationId: orgId,
         userId: me.id,
         action: "sso.connection_tested",
         resourceType: "organization",
-        resourceId: me.organizationId,
+        resourceId: orgId,
         details: { ok: false, reason },
         riskLevel: "low",
       });

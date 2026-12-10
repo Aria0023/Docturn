@@ -27,7 +27,17 @@
  * id, a timestamp, audited) or a Stripe webhook event id. There is no third
  * source and no mock invoice.
  */
-import { formatCents, type InvoiceStatus } from "@shared/billing";
+import {
+  addDays,
+  bpsToPercentText,
+  formatCents,
+  measurePeriod,
+  percentOfCents,
+  proratedCents,
+  seatPriceForRole,
+  seatRoleLabel,
+  type InvoiceStatus,
+} from "@shared/billing";
 import type { BillingInvoice, BillingPlan, OrgContract, SeatSnapshot } from "@shared/schema";
 import { csvCell, csvLine } from "../compliance/audit-export.js";
 import { effectivePerSeatCents } from "./contracts.js";
@@ -39,11 +49,17 @@ export interface InvoiceLine {
   amountCents: number;
   /** The seat-snapshot dates this line's quantity came from. */
   citedDates: string[];
+  /** Absent (older invoices) = a seat charge. */
+  kind?: "seats" | "trial" | "discount" | "adjustment" | "tax";
+  /** The rate a `discount` / `tax` line was computed at, in basis points. */
+  rateBps?: number;
 }
 
 export interface GeneratedInvoice {
   lines: InvoiceLine[];
+  /** Everything except tax. */
   subtotalCents: number;
+  taxCents: number;
   totalCents: number;
   currency: string;
   /** The peak billable seat count in the period, and when it occurred. */
@@ -60,51 +76,232 @@ export function peakSeatsIn(snapshots: readonly SeatSnapshot[]): { peak: number;
   return { peak, dates: snapshots.filter((s) => s.seatCount === peak).map((s) => s.snapshotDate) };
 }
 
+const isSeatLine = (l: InvoiceLine) => !l.kind || l.kind === "seats" || l.kind === "trial";
+
 /**
- * Build the lines for one period. Two lines at most:
+ * THE ONE PLACE AN INVOICE'S TOTALS ARE COMPUTED — at generation, and again
+ * whenever an adjustment is added to or removed from a draft. The order is
+ * fixed and stated on the invoice:
  *
- *   • the committed accounts the contract says the hospital pays for, and
- *   • any accounts BEYOND the commitment, at the same per-seat price, citing
- *     the day(s) the peak occurred.
+ *   1. seat charges (already prorated);
+ *   2. the contract's percentage DISCOUNT, on the seat charges only;
+ *   3. one-off ADJUSTMENTS (credits are negative), after the discount;
+ *   4. TAX, on the subtotal of 1–3.
  *
- * An over-committed period is therefore a LINE ITEM, never a refusal.
+ * `subtotalCents` is 1–3, `totalCents` adds the tax line. The discount and tax
+ * lines carry their own rate, so a draft recomputes from itself and never
+ * re-reads a contract that may have changed since.
  */
-export function generateInvoiceLines(
-  contract: Pick<OrgContract, "committedSeats" | "priceOverrideCents" | "term">,
-  plan: Pick<BillingPlan, "name" | "perSeatPriceCents" | "currency">,
-  snapshots: readonly SeatSnapshot[],
-): GeneratedInvoice {
-  const unitCents = effectivePerSeatCents(contract, plan);
-  const { peak, dates } = peakSeatsIn(snapshots);
-  const lines: InvoiceLine[] = [];
-  const termWord = contract.term === "annual" ? "annual" : "monthly";
+export function recomputeInvoice(input: readonly InvoiceLine[]): {
+  lines: InvoiceLine[];
+  subtotalCents: number;
+  taxCents: number;
+  totalCents: number;
+} {
+  const seats = input.filter(isSeatLine);
+  const adjustments = input.filter((l) => l.kind === "adjustment");
+  const discountIn = input.find((l) => l.kind === "discount");
+  const taxIn = input.find((l) => l.kind === "tax");
+  const seatCents = seats.reduce((sum, l) => sum + l.amountCents, 0);
+  const lines: InvoiceLine[] = [...seats];
 
-  lines.push({
-    description: `${plan.name} — committed accounts (${termWord})`,
-    quantity: contract.committedSeats,
-    unitCents,
-    amountCents: contract.committedSeats * unitCents,
-    citedDates: [],
-  });
-
-  const overage = Math.max(0, peak - contract.committedSeats);
-  if (overage > 0) {
+  if (discountIn && (discountIn.rateBps ?? 0) > 0) {
+    const off = 0 - percentOfCents(seatCents, discountIn.rateBps!);
     lines.push({
-      description:
-        `Additional accounts above the committed ${contract.committedSeats} ` +
-        `(peak ${peak} on ${dates.join(", ")})`,
-      quantity: overage,
-      unitCents,
-      amountCents: overage * unitCents,
-      citedDates: [...dates],
+      description: `Discount ${bpsToPercentText(discountIn.rateBps!)}% on account charges`,
+      quantity: 1,
+      unitCents: off,
+      amountCents: off,
+      citedDates: [],
+      kind: "discount",
+      rateBps: discountIn.rateBps,
     });
   }
-
+  lines.push(...adjustments);
   const subtotalCents = lines.reduce((sum, l) => sum + l.amountCents, 0);
+
+  let taxCents = 0;
+  if (taxIn && (taxIn.rateBps ?? 0) > 0) {
+    taxCents = percentOfCents(Math.max(0, subtotalCents), taxIn.rateBps!);
+    lines.push({
+      description: `Tax ${bpsToPercentText(taxIn.rateBps!)}% on ${formatCentsPlain(Math.max(0, subtotalCents))}`,
+      quantity: 1,
+      unitCents: taxCents,
+      amountCents: taxCents,
+      citedDates: [],
+      kind: "tax",
+      rateBps: taxIn.rateBps,
+    });
+  }
+  return { lines, subtotalCents, taxCents, totalCents: subtotalCents + taxCents };
+}
+
+/** "1,234.50" — the tax line's base, without a currency symbol. */
+function formatCentsPlain(cents: number): string {
+  return formatCents(cents, "USD").replace("$", "");
+}
+
+/** The tax on an invoice: the sum of its tax lines (0 on an older invoice). */
+export function invoiceTaxCents(lines: readonly { amountCents: number; kind?: string }[]): number {
+  return lines.reduce((sum, l) => sum + (l.kind === "tax" ? l.amountCents : 0), 0);
+}
+
+type ContractForInvoice = Pick<OrgContract, "committedSeats" | "priceOverrideCents" | "term"> &
+  Partial<Pick<OrgContract, "rolePriceOverrides" | "trialFree" | "status" | "endDate" | "discountBps" | "taxRateBps">>;
+type PlanForInvoice = Pick<BillingPlan, "name" | "perSeatPriceCents" | "currency"> &
+  Partial<Pick<BillingPlan, "rolePrices">>;
+type SnapshotForInvoice = Pick<SeatSnapshot, "snapshotDate" | "seatCount"> & Partial<Pick<SeatSnapshot, "breakdown">>;
+
+/**
+ * Build the lines for one period.
+ *
+ * PRICES ARE PER SEAT PER MONTH. With a `period`, every seat line is prorated
+ * by the months it covers (shared/billing.ts `measurePeriod`: whole months
+ * from the period's first day, leftover days at 1/30 of a month each) and the
+ * line says so. Without one — the console's "what is this contract worth"
+ * estimate — the lines are for exactly one month.
+ *
+ * ONE PRICE (no per-role prices in play) — two seat lines at most:
+ *   • the committed accounts the contract says the hospital pays for, and
+ *   • any accounts BEYOND the commitment, at the same price, citing the day(s)
+ *     the peak occurred. An over-committed period is a LINE, never a refusal.
+ *
+ * PER-ROLE PRICES (the plan or the contract prices some role differently) —
+ * the headcount is the peak day's own role breakdown:
+ *   • one line per differently-priced role (a 0 price is a "no charge" line);
+ *   • one line for everybody else at the standard price. If the peak is below
+ *     the commitment, the unused committed accounts are on this line too: a
+ *     commitment is a floor on the head count, at the standard price.
+ *
+ * FREE TRIAL — only when the contract says `trialFree` AND its status is
+ * `trial`: days up to the contract's end date (every day, when it has none)
+ * are a 0 line that says so, and only the days after it are charged.
+ *
+ * Then the discount, and the tax (see `recomputeInvoice`).
+ */
+export function generateInvoiceLines(
+  contract: ContractForInvoice,
+  plan: PlanForInvoice,
+  snapshots: readonly SnapshotForInvoice[],
+  period?: { periodStart: string; periodEnd: string },
+): GeneratedInvoice {
+  const unitCents = effectivePerSeatCents(contract, plan);
+  const { peak, dates } = peakSeatsIn(snapshots as readonly SeatSnapshot[]);
+  const lines: InvoiceLine[] = [];
+  const termWord = contract.term === "annual" ? "annual" : "monthly";
+  const billedSeats = Math.max(contract.committedSeats, peak);
+
+  // What part of the period is charged.
+  let thirtieths = 30;
+  let periodText = "";
+  if (period) {
+    let chargeFrom: string | null = period.periodStart;
+    if (contract.trialFree && contract.status === "trial") {
+      const freeThrough = contract.endDate && contract.endDate < period.periodEnd ? contract.endDate : period.periodEnd;
+      if (freeThrough >= period.periodStart) {
+        lines.push({
+          description:
+            `${plan.name} — free trial, ${period.periodStart} to ${freeThrough}: ` +
+            `${billedSeats} account${billedSeats === 1 ? "" : "s"}, no charge`,
+          quantity: billedSeats,
+          unitCents: 0,
+          amountCents: 0,
+          citedDates: [...dates],
+          kind: "trial",
+        });
+        chargeFrom = freeThrough < period.periodEnd ? addDays(freeThrough, 1) : null;
+      }
+    }
+    if (chargeFrom === null) thirtieths = 0;
+    else {
+      const m = measurePeriod(chargeFrom, period.periodEnd);
+      thirtieths = m.thirtieths;
+      periodText =
+        ` — ${m.text}` + (chargeFrom !== period.periodStart ? ` after the trial (${chargeFrom} to ${period.periodEnd})` : "");
+    }
+  }
+  const priceText = (cents: number) => (period ? ` at ${formatCents(cents, plan.currency)} per account per month` : "");
+  const seatLine = (description: string, quantity: number, unit: number, citedDates: string[]): InvoiceLine => ({
+    description,
+    quantity,
+    unitCents: unit,
+    amountCents: proratedCents(quantity, unit, thirtieths),
+    citedDates,
+    kind: "seats",
+  });
+
+  if (thirtieths > 0) {
+    // Roles priced differently from the standard price, per the peak day.
+    const peakDay = snapshots.find((s) => s.seatCount === peak);
+    const breakdown = (peakDay?.breakdown ?? {}) as Record<string, number>;
+    const priced = new Set([...Object.keys(plan.rolePrices ?? {}), ...Object.keys(contract.rolePriceOverrides ?? {})]);
+    const special = [...priced]
+      .map((role) => ({ role, cents: seatPriceForRole(role, contract, plan), count: Math.max(0, Math.round(breakdown[role] ?? 0)) }))
+      .filter((r) => r.cents !== unitCents)
+      .sort((a, b) => a.role.localeCompare(b.role));
+
+    if (special.length === 0) {
+      lines.push(
+        seatLine(
+          `${plan.name} — committed accounts (${termWord})` + (periodText ? periodText + priceText(unitCents) : ""),
+          contract.committedSeats,
+          unitCents,
+          [],
+        ),
+      );
+      const overage = Math.max(0, peak - contract.committedSeats);
+      if (overage > 0) {
+        lines.push(
+          seatLine(
+            `Additional accounts above the committed ${contract.committedSeats} ` +
+              `(peak ${peak} on ${dates.join(", ")})` +
+              periodText,
+            overage,
+            unitCents,
+            [...dates],
+          ),
+        );
+      }
+    } else {
+      const specialCount = Math.min(peak, special.reduce((sum, r) => sum + r.count, 0));
+      const unused = Math.max(0, contract.committedSeats - peak);
+      const standard = peak - specialCount + unused;
+      const cited = peakDay ? [peakDay.snapshotDate] : [];
+      lines.push(
+        seatLine(
+          `${plan.name} — accounts at the standard price (${termWord})` +
+            (unused > 0 ? `, including ${unused} committed but not in use` : "") +
+            (peakDay ? ` (peak ${peak} on ${peakDay.snapshotDate})` : "") +
+            (periodText ? periodText + priceText(unitCents) : ""),
+          standard,
+          unitCents,
+          cited,
+        ),
+      );
+      for (const r of special) {
+        if (r.count === 0) continue;
+        lines.push(
+          seatLine(
+            `${plan.name} — ${seatRoleLabel(r.role)} accounts` +
+              (r.cents === 0 ? " — no charge" : periodText ? periodText + priceText(r.cents) : ""),
+            r.count,
+            r.cents,
+            cited,
+          ),
+        );
+      }
+    }
+  }
+
+  if ((contract.discountBps ?? 0) > 0) {
+    lines.push({ description: "", quantity: 1, unitCents: 0, amountCents: 0, citedDates: [], kind: "discount", rateBps: contract.discountBps });
+  }
+  if ((contract.taxRateBps ?? 0) > 0) {
+    lines.push({ description: "", quantity: 1, unitCents: 0, amountCents: 0, citedDates: [], kind: "tax", rateBps: contract.taxRateBps });
+  }
+  const computed = recomputeInvoice(lines);
   return {
-    lines,
-    subtotalCents,
-    totalCents: subtotalCents,
+    ...computed,
     currency: plan.currency,
     peakSeats: peak,
     peakDates: dates,

@@ -246,6 +246,8 @@ CREATE TABLE IF NOT EXISTS organizations (
   rotation_mode TEXT NOT NULL DEFAULT 'lowest_census',
   rotation_index INTEGER NOT NULL DEFAULT 0
 );
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMP;
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS suspended_reason TEXT;
 
 CREATE TABLE IF NOT EXISTS users (
   id SERIAL PRIMARY KEY,
@@ -892,6 +894,16 @@ CREATE TABLE IF NOT EXISTS scim_tokens (
 CREATE UNIQUE INDEX IF NOT EXISTS scim_tokens_hash_uniq ON scim_tokens(token_hash);
 CREATE INDEX IF NOT EXISTS scim_tokens_org_idx ON scim_tokens(organization_id);
 
+-- Password reuse history (org password policy): old scrypt hashes only.
+CREATE TABLE IF NOT EXISTS password_history (
+  id SERIAL PRIMARY KEY,
+  organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  password_hash TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS password_history_user_idx ON password_history(user_id, id);
+
 -- Live cookie sessions of one user (E2 session policy): a SHA-256 of the
 -- session id only. Drives max-concurrent eviction and the absolute lifetime.
 CREATE TABLE IF NOT EXISTS user_sessions (
@@ -963,6 +975,7 @@ CREATE TABLE IF NOT EXISTS billing_plans (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS billing_plans_code_uniq ON billing_plans(code);
 ALTER TABLE billing_plans ADD COLUMN IF NOT EXISTS show_on_website BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE billing_plans ADD COLUMN IF NOT EXISTS role_prices JSONB;
 
 -- Order requests from the public website (/home). Business contacts only.
 -- Invitations to the demo: only a hash of each link's token. Mirrors shared/schema.ts.
@@ -1108,6 +1121,7 @@ CREATE TABLE IF NOT EXISTS purchase_requests (
   created_at TIMESTAMP NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+ALTER TABLE purchase_requests ADD COLUMN IF NOT EXISTS converted_org_id INTEGER;
 
 -- ONE contract per hospital — the operator's own record of what was agreed.
 -- Stripe is only the collection rail; this row is the source of truth.
@@ -1133,6 +1147,10 @@ CREATE TABLE IF NOT EXISTS org_contracts (
   updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS org_contracts_org_uniq ON org_contracts(organization_id);
+ALTER TABLE org_contracts ADD COLUMN IF NOT EXISTS role_price_overrides JSONB;
+ALTER TABLE org_contracts ADD COLUMN IF NOT EXISTS trial_free BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE org_contracts ADD COLUMN IF NOT EXISTS discount_bps INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE org_contracts ADD COLUMN IF NOT EXISTS tax_rate_bps INTEGER NOT NULL DEFAULT 0;
 
 -- One invoice. Generated from the contract and the seat snapshots; each line
 -- CITES the snapshot dates it counted (lines[].citedDates). The number is
@@ -1250,6 +1268,12 @@ CREATE INDEX IF NOT EXISTS patient_consults_consultant_idx ON patient_consults(c
 CREATE INDEX IF NOT EXISTS hospitalists_org_idx ON hospitalists(organization_id);
 CREATE INDEX IF NOT EXISTS patients_org_idx ON patients(organization_id);
 CREATE INDEX IF NOT EXISTS audit_logs_org_id_idx ON audit_logs(organization_id, id);
+-- Developer console → per-organization usage (storage.orgUsageSummary): the
+-- last completed sign-in and the messages of the last 30 days, per org,
+-- without scanning either table. The action list mirrors SIGN_IN_AUDIT_ACTIONS.
+CREATE INDEX IF NOT EXISTS audit_logs_signin_idx ON audit_logs(organization_id, created_at)
+  WHERE action IN ('auth.login', 'auth.login_mfa', 'sso.login');
+CREATE INDEX IF NOT EXISTS messages_org_created_idx ON messages(organization_id, created_at);
 CREATE INDEX IF NOT EXISTS phi_access_logs_org_id_idx ON phi_access_logs(organization_id, id);
 
 -- A patient has at most ONE live request (pending or accepted). The service

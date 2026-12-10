@@ -20,7 +20,25 @@ import { getModules, isModuleEnabled } from "./modules.js";
 import { normalizeUsername, usernameKey } from "./usernames.js";
 import { REGISTER_RATE_LIMIT, RATE_LIMIT_RESPONSE, SESSION_POLICY, clientIpKey, getRateLimitState } from "./config.js";
 import { idleMinutesFor, idleWindowMsOf } from "./session-policy.js";
+import {
+  clientIp,
+  mfaScopeFor,
+  networkAllowed,
+  networkGate,
+  passwordExpired,
+  passwordPolicyProblem,
+  rememberPasswordHash,
+} from "./org-security.js";
 import { DatabaseRateLimitStore } from "./rate-limit-store.js";
+import {
+  _resetOrgSuspensionCache,
+  isOrgSuspended,
+  noteOrgSuspension,
+  OrganizationSuspendedError,
+  ORG_SUSPENDED_ERROR,
+  ORG_SUSPENDED_MESSAGE,
+  suspendedOrgEntryPermitted,
+} from "./org-suspension.js";
 
 // promisify() picks the 3-argument overload; we always pass explicit parameters.
 const scryptAsync = promisify(scrypt) as unknown as (
@@ -78,9 +96,12 @@ export async function mfaEnrollmentRequired(user: {
   organizationId: number;
   role: string;
 }): Promise<boolean> {
-  if (!isPrivilegedRole(user.role)) return false;
   const modules = await getModules(user.organizationId);
   if (modules[MFA_REQUIRED_MODULE] !== true) return false;
+  // WHO must enrol while the module is on is the organization's own setting
+  // (server/org-security.ts): privileged roles — the default, and the only
+  // behaviour before the setting existed — or everyone.
+  if (!isPrivilegedRole(user.role) && (await mfaScopeFor(user.organizationId)) !== "everyone") return false;
   const fresh = await storage().getUserById(user.id);
   return !!fresh && !fresh.twoFactorEnabled;
 }
@@ -91,7 +112,10 @@ export function mfaEnrollmentGate(): RequestHandler {
     try {
       const me = req.user as unknown as User | undefined;
       // Unauthenticated requests are the routes' own business (401 there).
-      if (!me || !isPrivilegedRole(me.role)) return next();
+      // Whether a non-privileged role is in scope is the organization's
+      // setting, decided in mfaEnrollmentRequired (cached module + setting
+      // reads; the user row is only re-read when the module is on).
+      if (!me) return next();
       if (isMfaGateExempt(req.path)) return next();
       // E2.1: the identity provider asserted multi-factor authentication for
       // THIS session (id_token amr/acr), so it already has a second factor.
@@ -678,7 +702,19 @@ export function parseSessionPrincipal(raw: unknown): SessionPrincipal | null {
  * password generation that no longer matches (the password was changed or
  * reset after this session was issued).
  */
-export async function resolveSessionUser(raw: unknown): Promise<User | null> {
+export async function resolveSessionUser(
+  raw: unknown,
+  opts: {
+    /**
+     * The session is a developer's BORROWED one (impersonation / managed-org
+     * portal — the caller still validates the developer behind it with
+     * resolveImpersonator). Only such a session resolves in a SUSPENDED
+     * organization (server/org-suspension.ts): the operator can inspect a
+     * tenant they suspended; nobody of the tenant can use it.
+     */
+    borrowed?: boolean;
+  } = {},
+): Promise<User | null> {
   const principal = parseSessionPrincipal(raw);
   if (!principal) return null;
   // Issued before the operator's last "Sign out all": over.
@@ -691,7 +727,15 @@ export async function resolveSessionUser(raw: unknown): Promise<User | null> {
   // holding if the module is switched off afterwards. The row is already
   // loaded, so this costs nothing.
   if (sessionsRevokedForUser(user, principal.iat ?? 0)) return null;
+  // The organization is suspended: its people's sessions are over (HTTP, the
+  // socket upgrade, demo tokens and a pending second factor all pass here).
+  if (!opts.borrowed && (await isOrgSuspended(user.organizationId))) return null;
   return user;
+}
+
+/** Does this session carry a developer's impersonation binding? (validated separately) */
+export function sessionIsBorrowed(session: { impersonatorId?: unknown } | undefined | null): boolean {
+  return typeof session?.impersonatorId === "number";
 }
 
 /** Was this session issued before the user's own "sign out everywhere"? */
@@ -854,6 +898,8 @@ export async function sessionsRevokedAt(): Promise<number> {
 /** Tests: forget the cached epoch (each test file builds a fresh database). */
 export function _resetSessionsRevokedCache(): void {
   sessionsRevokedCache = null;
+  // Same lifetime, same reason: an org id means nothing in the next database.
+  _resetOrgSuspensionCache();
 }
 
 /**
@@ -897,7 +943,9 @@ export type SessionRevocation =
         /** E2: one session past the org's absolute maximum lifetime. */
         | "session_expired"
         /** E2: this person's "sign out everywhere". */
-        | "sign_out_everywhere";
+        | "sign_out_everywhere"
+        /** The operator suspended this person's organization. */
+        | "organization_suspended";
     }
   | {
       /** Every session of every user ("Sign out all"). */
@@ -946,6 +994,51 @@ export function endSessionsOfDeactivatedUser(userId: number): void {
 }
 
 /**
+ * Suspend / reactivate an organization (developer console). Suspending writes
+ * the row, ends every session of every person in the org durably
+ * (users.sessions_revoked_at — a cookie that was live now never returns after
+ * reactivation), records the state for THIS instance at once and closes the
+ * live sockets and demo tokens. Returns the updated org.
+ */
+export async function setOrganizationSuspended(
+  orgId: number,
+  suspended: { reason: string | null } | null,
+) {
+  const at = new Date();
+  const updated = await storage().updateOrganization(orgId, {
+    suspendedAt: suspended ? at : null,
+    suspendedReason: suspended ? suspended.reason : null,
+  });
+  noteOrgSuspension(orgId, !!suspended);
+  if (suspended) {
+    const userIds = await storage().revokeOrgSessions(orgId, at);
+    for (const userId of userIds) revokeSessions({ userId, reason: "organization_suspended" });
+  }
+  return updated;
+}
+
+/** Is this account's organization suspended? What every sign-in path asks AFTER the credential verified. */
+export async function signInRefusedBySuspension(user: { organizationId: number }): Promise<boolean> {
+  return isOrgSuspended(user.organizationId);
+}
+
+/** The one refusal body every sign-in path answers with (403). */
+export const ORG_SUSPENDED_BODY = { error: ORG_SUSPENDED_ERROR, message: ORG_SUSPENDED_MESSAGE } as const;
+
+/** Files a refused sign-in in the org's own trail (ids only). */
+export async function auditSuspendedSignIn(user: { id: number; organizationId: number }, via: string): Promise<void> {
+  await appendAudit({
+    organizationId: user.organizationId,
+    userId: user.id,
+    action: "auth.login_denied_org_suspended",
+    resourceType: "user",
+    resourceId: user.id,
+    details: { via },
+    riskLevel: "medium",
+  });
+}
+
+/**
  * E2 session policy: end the live transports of ONE session (evicted by the
  * maximum-concurrent rule, or past the absolute lifetime), or of every
  * session of a person ("sign out everywhere"). The HTTP side is handled by
@@ -983,11 +1076,16 @@ export async function rotatePassword(
   opts: { mustChangePassword: boolean; keepSessionId?: string; reason: Extract<SessionRevocation, { userId: number }>["reason"] },
 ): Promise<User | undefined> {
   const passwordHash = await hashPassword(newPassword);
+  const before = await storage().getUserById(userId);
   const updated = await storage().updateUser(userId, {
     passwordHash,
     mustChangePassword: opts.mustChangePassword,
     passwordChangedAt: new Date(),
   });
+  // The hash this one replaced, for the organization's "do not reuse" rule
+  // (server/org-security.ts) — whoever replaced it: the person, or an
+  // administrator's reset, so a reset is not a way around the history.
+  if (before && updated) await rememberPasswordHash(before, before.passwordHash);
   revokeSessions({ userId, exceptSessionId: opts.keepSessionId, reason: opts.reason });
   return updated;
 }
@@ -1103,22 +1201,44 @@ export function configurePassport() {
   // impersonation) passes through here, so stamping the generation in ONE place
   // covers them all. A caller that hands in a partial user without the column
   // gets the live value from the row.
-  passport.serializeUser((user, done) => {
-    const u = user as unknown as { id: number; passwordChangedAt?: Date | string | null };
-    // A DB row carries the column (null = never changed); only a partial
-    // object lacks it entirely.
-    if (u.passwordChangedAt !== undefined) return done(null, sessionPrincipalFor(u));
-    storage()
-      .getUserById(u.id)
-      .then((fresh) => done(null, { id: u.id, pg: passwordGeneration(fresh), iat: Date.now() }))
-      .catch((err: Error) => done(err));
+  //
+  // The same chokepoint refuses a session for an account of a SUSPENDED
+  // organization (server/org-suspension.ts) — whatever route asked for it,
+  // single sign-on included — unless the request is the operator's own
+  // audited portal entry. The password / second-factor routes answer the
+  // refusal themselves, earlier and in words; this is the guarantee behind
+  // them.
+  passport.serializeUser((req: Request, user: Express.User, done: (err: unknown, id?: unknown) => void) => {
+    const u = user as unknown as { id: number; organizationId?: number; passwordChangedAt?: Date | string | null };
+    (async () => {
+      const row =
+        u.passwordChangedAt !== undefined && typeof u.organizationId === "number"
+          ? u
+          : await storage().getUserById(u.id);
+      if (
+        row &&
+        typeof row.organizationId === "number" &&
+        !suspendedOrgEntryPermitted(req) &&
+        (await isOrgSuspended(row.organizationId))
+      ) {
+        throw new OrganizationSuspendedError();
+      }
+      // A DB row carries the column (null = never changed); only a partial
+      // object lacks it entirely.
+      return u.passwordChangedAt !== undefined
+        ? sessionPrincipalFor(u)
+        : { id: u.id, pg: passwordGeneration(row), iat: Date.now() };
+    })().then(
+      (principal) => done(null, principal),
+      (err: Error) => done(err),
+    );
   });
 
   // Arity 3: Passport hands in the request, so a borrowed session is checked
   // against the DEVELOPER behind it as well as the account it is signed in as.
   passport.deserializeUser(async (req: Request, raw: unknown, done: (err: unknown, user?: Express.User | false) => void) => {
     try {
-      const user = await resolveSessionUser(raw);
+      const user = await resolveSessionUser(raw, { borrowed: sessionIsBorrowed(req.session) });
       if (!user) {
         // Signed out; a borrowed session's way back to the developer goes with it.
         clearImpersonation(req.session);
@@ -1191,6 +1311,9 @@ export function registerAuthRoutes(app: Express) {
   app.use("/api", appLockGate());
   app.use("/api", mfaEnrollmentGate());
   app.use("/api", passwordChangeGate());
+  // The organization's network allow-list (server/org-security.ts): a
+  // signed-in user outside it is refused on every route but the identity ones.
+  app.use("/api", networkGate());
 
   // Lock this session (A.CON-SHO-7). Idempotent; never moves an existing
   // lock later. `idleMs` (optional) back-dates the lock by how long the client
@@ -1329,6 +1452,13 @@ export function registerAuthRoutes(app: Express) {
           });
         }
         return res.status(201).json({ pending: true });
+      }
+      // The organization's own password policy (server/org-security.ts) is
+      // never weaker than the floor above; a stricter one applies to a
+      // self-chosen password here exactly as it does to a changed one.
+      const policyNo = await passwordPolicyProblem(org.id, parsed.data.password);
+      if (policyNo) {
+        return res.status(400).json({ error: "weak_password", reason: policyNo.problem, message: policyNo.message });
       }
       const pending = (await storage().listPendingRegistrations(org.id)).find(
         (r) => usernameKey(r.username) === usernameKey(username),
@@ -1537,12 +1667,51 @@ export function registerAuthRoutes(app: Express) {
         if (!user) {
           return res.status(401).json({ error: "invalid_credentials" });
         }
+        // The operator suspended this organization: nobody of it signs in.
+        // Said in words, but only AFTER the credential verified — a wrong
+        // password learns nothing about which organizations are suspended.
+        if (await signInRefusedBySuspension(user)) {
+          await auditSuspendedSignIn(user, "password");
+          return res.status(403).json(ORG_SUSPENDED_BODY);
+        }
         // E2.1: the hospital said "DocTurn accounts are our identity
         // provider's". A password then signs NOBODY in for that org — not
         // even a correct one — except a developer (the operator's
         // break-glass, audited at high risk). Checked AFTER the credential
         // so an attacker learns nothing about which orgs require SSO from a
         // wrong password, and audited either way.
+        // The organization's network allow-list (server/org-security.ts):
+        // a correct password from outside it signs nobody in. Checked after
+        // the credential, so a wrong password learns nothing; audited with
+        // the role only (the address is in the PHI-free request log).
+        if (!(await networkAllowed(user.organizationId, req))) {
+          await appendAudit({
+            organizationId: user.organizationId,
+            userId: user.id,
+            action: "auth.login_denied_network",
+            resourceType: "user",
+            resourceId: user.id,
+            details: { role: user.role, ipVersion: clientIp(req).includes(":") ? 6 : 4 },
+            riskLevel: "medium",
+          });
+          return res.status(403).json({ error: "network_not_allowed" });
+        }
+        // Maximum password age (the organization's password policy): an
+        // expired password still signs in, but the account is flagged so the
+        // session is only good for choosing a new one (passwordChangeGate).
+        if (!user.mustChangePassword && (await passwordExpired(user))) {
+          await storage().updateUser(user.id, { mustChangePassword: true });
+          user.mustChangePassword = true;
+          await appendAudit({
+            organizationId: user.organizationId,
+            userId: user.id,
+            action: "auth.password_expired",
+            resourceType: "user",
+            resourceId: user.id,
+            details: {},
+            riskLevel: "low",
+          });
+        }
         if (await passwordSignInRefused(user)) {
           await appendAudit({
             organizationId: user.organizationId,
@@ -1712,6 +1881,12 @@ export function registerAuthRoutes(app: Express) {
       if (!fresh) return res.status(404).json({ error: "not_found" });
       const ok = await verifyPassword(current, fresh.passwordHash);
       if (!ok) return res.status(403).json({ error: "wrong_password" });
+      // The organization's password policy (server/org-security.ts): length,
+      // character classes and — when it remembers previous passwords — reuse.
+      const policyNo = await passwordPolicyProblem(me.organizationId, next, { userId: me.id, verify: verifyPassword });
+      if (policyNo) {
+        return res.status(400).json({ error: "weak_password", reason: policyNo.problem, message: policyNo.message });
+      }
       const wasForced = !!fresh.mustChangePassword;
       // "This session" is the bearer credential when one authenticated the
       // request (it overrides the cookie), otherwise the cookie session.

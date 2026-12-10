@@ -281,6 +281,9 @@ and cents — no PHI by construction. The download is audited.
   `retained_compliance_records` keeps the compliance trail and `dev.org_delete`
   retains its record. `tests/billing-invoices.test.ts` and the `dev-audit`
   atomicity test both assert it.
+* An organization holding an **issued or paid** invoice cannot be deleted at
+  all (409 `org_has_invoices`, even with force): suspend it instead. Only
+  draft and void invoices travel through the archive path above.
 
 ---
 
@@ -489,3 +492,38 @@ To switch the Stripe rail on, the founder must:
    per contract. Turning it on sends real email to a real customer from
    Stripe's domain, with Stripe's branding and a hosted payment page — that is
    a commercial decision, not a technical one.
+
+## Pricing rules the operator console applies (server/billing/invoices.ts)
+
+All money is computed on the server; the console sends a period, a description
+or a signed amount, never a total.
+
+- **A price is per account, per month.** `term` (monthly / annual) is the
+  length of the commitment, not a different price.
+- **Proration.** An invoice period is its whole months, counted from the
+  period's first day (1 Mar–31 Mar = 1; 15 Mar–14 Apr = 1; 1 Jan–31 Dec = 12),
+  plus 1/30 of a month for each remaining day. Each seat line is
+  `accounts × price × (30 × months + days) ÷ 30`, rounded to the cent, and the
+  line text states the measure.
+- **Per-role prices (optional).** A plan may price a role differently
+  (`rolePrices`), and a contract may override that (`rolePriceOverrides`).
+  Most specific wins: contract role price → plan role price → contract price →
+  plan price. `0` = free. When any role is priced differently the invoice is
+  split using the peak day's role breakdown; committed-but-unused accounts are
+  charged at the standard price. With no role prices the invoice is the
+  original committed + additional-accounts lines.
+- **Free trial (optional, off by default).** With `trialFree` on and the
+  contract's status `trial`, days up to the contract's end date are one 0 line
+  that says so; only the days after it are charged.
+- **Discount.** A percentage (0–100, two decimals) off the seat charges.
+- **Adjustments.** One-off credits (negative) or charges on a DRAFT only, after
+  the discount. A credit that would make the invoice negative is refused.
+- **Tax.** A contract-level percentage on the subtotal (seat charges − discount
+  + adjustments), as its own line. `subtotal_cents` excludes it, `total_cents`
+  includes it.
+- **Archived plans** cannot be newly assigned and are not on the public list;
+  hospitals already on one keep it.
+- **Downloads.** `GET /api/dev/billing/invoices/:id/download` (operator, any
+  status) and `GET /api/billing/invoices/:id/download` (the hospital's own,
+  never a draft): CSV, or `?format=html` — a script-free printable page served
+  under `default-src 'none'`; the browser's Print saves it as a PDF.

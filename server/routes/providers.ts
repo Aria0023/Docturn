@@ -5,6 +5,7 @@ import { hashPassword, issueTemporaryPassword } from "../auth.js";
 import { appendAudit } from "../audit.js";
 import { checkSeatAvailability, seatRefusalBody } from "../billing/entitlements.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
+import { requireCapability } from "../capabilities.js";
 import { broadcastRotationChange } from "../services/notifications.js";
 import { storage } from "../storage.js";
 
@@ -122,6 +123,7 @@ export function registerProviderRoutes(app: Express) {
     "/api/director/hospitalists",
     requireAuth,
     requireRole("director", "er_director", "developer"),
+    requireCapability("staff.add"),
     async (req, res) => {
       const me = currentUser(req);
 

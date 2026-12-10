@@ -905,6 +905,500 @@
   };
   // ==== clinical screens — END ===============================================
 
+  // ── track B: billing ──
+  // The operator's billing console, beyond what api-bridge.js already wires:
+  // edit / archive a plan, credits on a draft, downloads, a plan's features,
+  // and turning a website order request into an organization. Every action is
+  // a server write; nothing is computed or remembered here.
+  function billToast(tone, title, msg) { DT.set(function (s) { s.__toast = { tone: tone, title: title, msg: msg }; return s; }); }
+  function billWhy(e, fallback) {
+    if (isNetworkError(e)) return "No connection — nothing was changed.";
+    if (e && e.body && e.body.message) return e.body.message;
+    if (e && e.status === 403) return "Your role cannot do this.";
+    if (e && e.status === 400) return "Check the values — the server refused them and nothing was changed.";
+    if (e && e.status === 409 && e.body && e.body.error === "code_taken") return "That code is already in use.";
+    return fallback || "The server refused it — nothing was changed.";
+  }
+  function billBusy(on) { DT.set(function (s) { s.devBilling = Object.assign({}, s.devBilling || {}, { busy: !!on }); return s; }); }
+  function billWrite(p, title, msg) {
+    billBusy(true);
+    return p.then(function (v) {
+      billToast("accepted", title, msg);
+      return DT.actions.loadDevBilling().then(function () { return v || true; });
+    }, function (e) {
+      billBusy(false);
+      billToast("rejected", "Not saved", billWhy(e));
+      return null;
+    });
+  }
+
+  // The console also lists ARCHIVED plans (so one can be unarchived) and keeps
+  // what the last "turn on features" / "create organization" answered across
+  // the re-read that follows every write.
+  var baseLoadDevBilling = DT.actions.loadDevBilling;
+  DT.actions.loadDevBilling = function () {
+    var keep = DT.getState().devBilling || {};
+    var allPlans = get("/api/dev/billing/plans?archived=true").catch(function () { return null; });
+    return Promise.resolve(baseLoadDevBilling()).then(function (v) {
+      if (!v) return v;
+      return allPlans.then(function (r) {
+        DT.set(function (s) {
+          if (!s.devBilling || !s.devBilling.tenants) return s;
+          s.devBilling = Object.assign({}, s.devBilling, {
+            plans: (r && r.plans) || s.devBilling.plans,
+            featureResults: keep.featureResults || {},
+            conversions: keep.conversions || {},
+          });
+          return s;
+        });
+        return DT.getState().devBilling;
+      });
+    });
+  };
+
+  DT.actions.updateBillingPlan = function (id, patch) {
+    return billWrite(api("PATCH", "/api/dev/billing/plans/" + Number(id), patch), "Plan saved", "Existing invoices are unchanged; the next invoice uses the new values.");
+  };
+  DT.actions.archiveBillingPlan = function (id, archived) {
+    return billWrite(api("PATCH", "/api/dev/billing/plans/" + Number(id), { archived: !!archived }),
+      archived ? "Plan archived" : "Plan restored",
+      archived ? "It can no longer be assigned and is off the website. Hospitals already on it are unaffected." : "It can be assigned again.");
+  };
+  DT.actions.addInvoiceAdjustment = function (id, description, amountCents) {
+    return billWrite(api("POST", "/api/dev/billing/invoices/" + Number(id) + "/adjustments", { description: description, amountCents: amountCents }),
+      amountCents < 0 ? "Credit added" : "Charge added", "The server recomputed the tax and the total.");
+  };
+  DT.actions.removeInvoiceAdjustment = function (id, index) {
+    return billWrite(api("DELETE", "/api/dev/billing/invoices/" + Number(id) + "/adjustments/" + Number(index)),
+      "Line removed", "The server recomputed the tax and the total.");
+  };
+
+  // The printable invoice is a page the SERVER renders (no script on it); it
+  // opens in a new tab and the browser's own Print saves it as a PDF.
+  function openInvoicePage(path) {
+    if (lockActive()) { billToast("rejected", "Locked", "Unlock DocTurn first."); return false; }
+    var w = window.open(path, "_blank", "noopener");
+    if (w === null && typeof document !== "undefined") {
+      // A blocked pop-up: fall back to a plain link click.
+      var link = document.createElement("a"); link.href = path; link.target = "_blank"; link.rel = "noopener";
+      document.body.appendChild(link); link.click(); link.remove();
+    }
+    return true;
+  }
+  DT.actions.printInvoice = function (id) { return openInvoicePage("/api/billing/invoices/" + Number(id) + "/download?format=html"); };
+  DT.actions.printDevInvoice = function (id) { return openInvoicePage("/api/dev/billing/invoices/" + Number(id) + "/download?format=html"); };
+  DT.actions.downloadDevInvoice = function (id) {
+    if (lockActive()) return Promise.reject(lockedError());
+    var headers = {};
+    var token = B.demoToken && B.demoToken();
+    if (token) headers.Authorization = "Bearer " + token;
+    return fetch("/api/dev/billing/invoices/" + Number(id) + "/download", { credentials: "include", headers: headers }).then(function (res) {
+      if (!res.ok) { var e = new Error("download_failed"); e.status = res.status; throw e; }
+      var m = ((res.headers.get("Content-Disposition")) || "").match(/filename="([^"]+)"/);
+      var name = m ? m[1] : "docturn-invoice.csv";
+      return res.text().then(function (text) {
+        var url = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+        var link = document.createElement("a"); link.href = url; link.download = name;
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(function () { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+        billToast("accepted", "Invoice downloaded", name);
+        return { name: name };
+      });
+    }).catch(function (e) {
+      billToast("rejected", "Download failed", billWhy(e, "The server refused the download."));
+      return null;
+    });
+  };
+
+  function featureSummary(r) {
+    var on = (r.enabled || []).length, already = (r.alreadyOn || []).length, skipped = r.skipped || [];
+    return on + " switched on, " + already + " already on" +
+      (skipped.length ? ", " + skipped.length + " NOT switched on: " + skipped.map(function (x) { return x.label; }).join(", ") : "") + ".";
+  }
+  function rememberBilling(key, id, value) {
+    DT.set(function (s) {
+      if (!s.devBilling) return s;
+      var map = Object.assign({}, s.devBilling[key] || {}); map[id] = value;
+      s.devBilling = Object.assign({}, s.devBilling, { [key]: map });
+      return s;
+    });
+  }
+  /** Switch ON every feature the hospital's plan grants (never switches one off). */
+  DT.actions.applyPlanFeatures = function (orgId) {
+    billBusy(true);
+    return api("POST", "/api/dev/billing/contracts/" + Number(orgId) + "/apply-plan-features", {}).then(function (r) {
+      rememberBilling("featureResults", Number(orgId), r);
+      billToast((r.skipped || []).length ? "pending" : "accepted", "Plan features", featureSummary(r));
+      return DT.actions.loadDevBilling().then(function () { return r; });
+    }, function (e) {
+      billBusy(false);
+      billToast("rejected", "Features not changed", billWhy(e));
+      return null;
+    });
+  };
+
+  /**
+   * "Create organization from this request": the organization (with its first
+   * director, when one is given), then its contract, then the request is
+   * marked converted and linked to the organization. Each step is its own
+   * server write and the result says exactly which ones happened — an
+   * organization that was created is always linked, so a retry can never
+   * create it twice.
+   */
+  // The first director's one-time password is handed to the screen that asked
+  // (shown once) and never kept in the store.
+  function withoutSecret(out) { return Object.assign({}, out, { director: out.director ? { username: out.director.username } : null }); }
+  DT.actions.convertPurchaseRequest = function (requestId, form) {
+    billBusy(true);
+    var out = { orgId: null, orgCode: null, orgName: null, director: null, contract: false, contractError: null, features: null };
+    var orgBody = { name: form.name, code: form.code, timezone: form.timezone };
+    if (form.city) orgBody.city = form.city;
+    if (form.state) orgBody.state = form.state;
+    if (form.directorUsername && form.directorName) orgBody.director = { username: form.directorUsername, displayName: form.directorName };
+    return api("POST", "/api/dev/organizations", orgBody).then(function (made) {
+      var org = (made && (made.organization || made.org)) || made;
+      out.orgId = org.id; out.orgCode = org.code; out.orgName = org.name;
+      var dir = made && made.director;
+      if (dir) out.director = { username: dir.username, temporaryPassword: dir.temporaryPassword || null };
+      return api("PUT", "/api/dev/billing/contracts/" + Number(org.id), form.contract).then(function () {
+        out.contract = true;
+        if (!form.applyFeatures) return null;
+        return api("POST", "/api/dev/billing/contracts/" + Number(org.id) + "/apply-plan-features", {}).then(function (r) { out.features = r; }, function () {});
+      }, function (e) { out.contractError = billWhy(e, "The contract was refused."); })
+        .then(function () { return api("PATCH", "/api/dev/purchase-requests/" + Number(requestId), { status: "converted", orgId: org.id }); })
+        .then(function () {
+          billToast(out.contract ? "accepted" : "pending", "Organization " + out.orgCode + " created",
+            out.contract
+              ? "Its contract is saved and the request is linked to it." + (out.features ? " Features: " + featureSummary(out.features) : "")
+              : "The request is linked to it, but the contract was NOT saved: " + out.contractError + " Set it up under Hospitals.");
+          rehydrateSoon();
+          return DT.actions.loadDevBilling().then(function () { rememberBilling("conversions", Number(requestId), withoutSecret(out)); return out; });
+        }, function (e) {
+          billToast("pending", "Organization " + out.orgCode + " created", "But the request could not be linked: " + billWhy(e));
+          return DT.actions.loadDevBilling().then(function () { rememberBilling("conversions", Number(requestId), withoutSecret(out)); return out; });
+        });
+    }, function (e) {
+      billBusy(false);
+      var field = e && e.body && e.body.field;
+      billToast("rejected", "Organization not created",
+        field ? "The server refused the " + (field === "director" ? "first director's details" : field) + ". Nothing was created."
+          : billWhy(e, "The server refused it. Nothing was created."));
+      return null;
+    });
+  };
+  // ── end track B ──
+
+  // ── track C: security & platform ──
+  // The operator console's Security tab, audit view, roles matrix, "apply to
+  // all" and platform notice read and write the server directly: nothing is
+  // kept in the store, so every screen shows what the server answered.
+  // rawApi (not the self-healing api()): a refusal is shown, never "healed".
+  DT.actions.secCall = function (method, path, body) { return rawApi(method, path, body || undefined); };
+  // Why a call was refused, in words (the server's own code first).
+  DT.secWhy = function (e) {
+    if (isNetworkError(e)) return "No connection — nothing was changed.";
+    var b = (e && e.body) || {};
+    var code = b.error || (e && e.message) || "";
+    if (code === "module_disabled") return "That feature module is switched off for this organization. Switch it on first.";
+    if (code === "would_lock_you_out") return "Your own address (" + (b.yourIp || "unknown") + ") is not in that list, so saving it would shut you out. Add your network first.";
+    if (code === "invalid_cidr") return "“" + (b.entry || "") + "” is not a valid address or CIDR block (for example 203.0.113.0/24 or 2001:db8::/32).";
+    if (code === "developer_only") return "Only the DocTurn operator can switch that on or off.";
+    if (code === "not_removable") return "That role cannot lose this permission.";
+    if (code === "capability_removed") return "Your organization has removed that permission from your role.";
+    if (code === "too_many_tokens") return "This organization already has five active tokens. Revoke one first.";
+    if (code === "invalid_connection") return b.message || "The connection details were refused.";
+    if (code === "unknown_organization") return "One of the chosen organizations is not a hospital. Nothing was sent.";
+    if (code === "no_recipients") return "There is no organization to send to.";
+    if (code === "integration_not_ready") return b.reason || "That integration is not configured for this organization.";
+    if (e && e.status === 403) return "Your role can't do that.";
+    if (e && e.status === 404) return "The server has no such organization or setting.";
+    if (e && e.status === 400) return "The server refused those values.";
+    return "The server refused. Nothing was changed.";
+  };
+  // A file from the server, saved by the browser; resolves with its name and
+  // data-row count (one header line for CSV), or rejects with the server's code.
+  DT.actions.secDownload = function (path, fallbackName) {
+    var headers = {};
+    if (B.demoToken && B.demoToken()) headers.Authorization = "Bearer " + B.demoToken();
+    var req = lockActive() ? Promise.reject(lockedError()) : fetch(path, { credentials: "include", headers: headers });
+    return req.then(function (res) {
+      return res.text().then(function (t) {
+        if (!res.ok) {
+          var body = null; try { body = JSON.parse(t); } catch (_) {}
+          var e = new Error((body && body.error) || "export_failed"); e.status = res.status; e.body = body; throw e;
+        }
+        var cd = (res.headers && res.headers.get && res.headers.get("Content-Disposition")) || "";
+        var m = cd.match(/filename="([^"]+)"/);
+        var name = m ? m[1] : fallbackName;
+        var url = URL.createObjectURL(new Blob([t], { type: res.headers.get("Content-Type") || "text/csv" }));
+        var link = document.createElement("a"); link.href = url; link.download = name;
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(function () { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+        var lines = String(t).split(/\r?\n/).filter(function (l) { return l.length > 0; });
+        return { name: name, rows: Math.max(0, lines.length - 1) };
+      });
+    });
+  };
+  // Changing a password: the same call api-bridge.js makes, but a refusal is
+  // explained with the ORGANIZATION's own policy (the server sends the
+  // sentence — length, character classes, reuse), not a fixed "8 characters".
+  DT.actions.changePassword = function (currentPassword, newPassword) {
+    return api("PATCH", "/api/account/password", { currentPassword: currentPassword, newPassword: newPassword })
+      .then(function () {
+        DT.set(function (s) { s.__toast = { tone: "accepted", title: "Password updated", msg: "Use your new password next time you sign in." }; return s; });
+        return { ok: true };
+      })
+      .catch(function (e) {
+        var m = String((e && e.message) || "");
+        var b = (e && e.body) || {};
+        var msg = /weak/.test(m)
+          ? (b.reason === "reused" ? "You have used that password before. " : "") + (b.message || "Use at least 8 characters, and not the demo password.")
+          : /wrong/.test(m) ? "Current password is incorrect." : "Couldn't update password.";
+        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Password not changed", msg: msg }; return s; });
+        return { ok: false, error: msg, code: m };
+      });
+  };
+  // ── end track C ──
+
+  // ── track A: orgs & users ──
+  // Developer console → Organizations & users. Every action here resolves
+  // only on the SERVER's answer and re-reads the lists from it; a refusal is
+  // said in words and changes nothing on screen.
+  var PLATFORM_CODE = "DOCTURN";
+  function devToast(tone, title, msg) {
+    DT.set(function (s) { s.__toast = { tone: tone, title: title, msg: msg }; return s; });
+  }
+  function isDeveloper() { return ((DT.getState().session || {}).role) === "developer"; }
+  // The organization list (same row shape api-bridge.js hydrates) …
+  function reloadOrgs() {
+    return get("/api/dev/organizations").then(function (orgs) {
+      var platform = (orgs || []).find(function (o) { return String(o.code).toUpperCase() === PLATFORM_CODE; }) || null;
+      DT.set(function (s) {
+        s.orgs = (orgs || []).filter(function (o) { return String(o.code).toUpperCase() !== PLATFORM_CODE; }).map(function (o) {
+          return { id: o.id, code: o.code, name: o.name, city: o.city, state: o.state, timezone: o.timezone,
+            users: o.userCount || 0, assignments: typeof o.assignments24h === "number" ? o.assignments24h : null };
+        });
+        s.orgsLoaded = true;
+        s.platformOrg = platform ? { id: platform.id, code: platform.code, name: platform.name } : null;
+        if (s.orgs.length && !s.orgs.some(function (o) { return o.code === s.selectedOrg; })) s.selectedOrg = s.orgs[0].code;
+        return s;
+      });
+    });
+  }
+  // … and what the list does not carry: each organization's suspension state
+  // and usage (GET /api/dev/org-usage — counts and one timestamp, no content).
+  // Kept under its own key so the core list re-read never drops it.
+  function loadOrgAdmin() {
+    if (!isDeveloper()) return Promise.resolve(null);
+    return get("/api/dev/org-usage").then(function (d) {
+      var byId = {};
+      ((d && d.organizations) || []).forEach(function (o) { byId[o.id] = o; });
+      DT.set(function (s) { s.orgAdmin = { loaded: true, windowDays: (d && d.windowDays) || 30, byId: byId, readAt: Date.now() }; return s; });
+      return d;
+    }).catch(function () {
+      DT.set(function (s) { s.orgAdmin = Object.assign({}, s.orgAdmin || { byId: {} }, { loaded: "error" }); return s; });
+      return null;
+    });
+  }
+  DT.actions.loadOrgAdmin = loadOrgAdmin;
+  function reloadDevUsers() {
+    if (!isDeveloper()) return DT.actions.loadAccounts ? DT.actions.loadAccounts() : Promise.resolve();
+    return get("/api/dev/users").then(function (users) {
+      DT.set(function (s) {
+        s.devUsers = (users || []).map(function (u) {
+          return { id: u.id, name: u.name, username: u.username || "", role: u.role, org: u.org, specialty: u.specialty || "", credential: u.credential || "",
+            jobTitle: u.jobTitle || "", disabled: !!u.disabled, mustChangePassword: !!u.mustChangePassword, twoFactorEnabled: !!u.twoFactorEnabled };
+        });
+        s.devUsersLoaded = true;
+        return s;
+      });
+    }).catch(function () {});
+  }
+  function reloadOrgsAndUsers() { return Promise.all([reloadOrgs().catch(function () {}), loadOrgAdmin(), reloadDevUsers()]); }
+
+  var ORG_WHY = {
+    code_taken: "That code is already in use.",
+    platform_org_code_locked: "The platform organization's code can't be changed.",
+    cannot_suspend_platform_org: "The platform organization can't be suspended — it holds the operator accounts.",
+    not_found: "That organization no longer exists.",
+    forbidden: "Only the DocTurn operator can do this.",
+    confirm_name_required: "Type the organization's name to confirm.",
+    confirm_name_mismatch: "The name you typed doesn't match the organization's name.",
+    org_not_empty: "This organization still has users.",
+    org_has_invoices: "This organization has issued or paid invoices, which are financial records. It can't be deleted — suspend it instead.",
+    org_has_linked_records: "The server couldn't remove everything linked to this organization. Nothing was deleted.",
+    cannot_delete_own_org: "You can't delete the organization your own account belongs to.",
+    username_taken: "That username is already taken in the organization.",
+  };
+  var ORG_FIELD = { name: "name (1–160 characters)", code: "code (2–8 letters or digits)", timezone: "time zone", city: "city", state: "state", director: "first director (a name, and a username of 3+ characters without spaces)", reason: "reason (up to 200 characters)" };
+  function orgWhy(e, nothing) {
+    if (isNetworkError(e)) return "No connection — " + nothing;
+    var m = String((e && e.message) || "");
+    if (m === "validation_error") {
+      var f = e && e.body && e.body.field;
+      return "The server didn't accept the " + (ORG_FIELD[f] || "values") + ". " + nothing.charAt(0).toUpperCase() + nothing.slice(1);
+    }
+    return ORG_WHY[m] || ("The server refused (" + (m || "error") + ") — " + nothing);
+  }
+  function orgIdOf(o) {
+    if (o && typeof o.id === "number") return Promise.resolve(o.id);
+    return get("/api/dev/organizations").then(function (l) {
+      var m = (l || []).find(function (x) { return String(x.code).toUpperCase() === String(o && o.code).toUpperCase(); });
+      return m ? m.id : null;
+    });
+  }
+
+  // Suspend / reactivate (POST /api/dev/organizations/:id/suspend|reactivate).
+  // Resolves true once the server changed it; rejects with the reason in words.
+  DT.actions.suspendOrg = function (o, reason) {
+    return api("POST", "/api/dev/organizations/" + Number(o.id) + "/suspend", { reason: String(reason || "").trim() || undefined }).then(function () {
+      devToast("accepted", "Organization suspended", o.name + ": nobody there can sign in, and its open sessions were ended.");
+      return reloadOrgsAndUsers().then(function () { return true; });
+    }, function (e) { throw new Error(orgWhy(e, "nothing was changed.")); });
+  };
+  DT.actions.reactivateOrg = function (o) {
+    return api("POST", "/api/dev/organizations/" + Number(o.id) + "/reactivate", {}).then(function () {
+      devToast("accepted", "Organization reactivated", o.name + ": its people can sign in again.");
+      return reloadOrgsAndUsers().then(function () { return true; });
+    }, function (e) { throw new Error(orgWhy(e, "nothing was changed.")); });
+  };
+  // Edit details (PATCH /api/dev/organizations/:id): only what changed is sent.
+  DT.actions.editOrg = function (o, patch) {
+    return api("PATCH", "/api/dev/organizations/" + Number(o.id), patch).then(function (saved) {
+      devToast("accepted", "Organization saved", (saved && saved.name) || o.name);
+      // The selected org is tracked by code; follow a code change.
+      if (saved && saved.code && saved.code !== o.code) {
+        DT.set(function (s) { if (s.selectedOrg === o.code) s.selectedOrg = saved.code; return s; });
+      }
+      return reloadOrgsAndUsers().then(function () { return true; });
+    }, function (e) { throw new Error(orgWhy(e, "nothing was saved.")); });
+  };
+  // New tenant, optionally WITH its first director (one transaction on the
+  // server). The director's one-time password is shown once, then forgotten.
+  DT.actions.addTenant = function (form) {
+    var body = { name: String(form.name || "").trim(), code: form.code || undefined, city: form.city || undefined, state: form.state || undefined, timezone: form.timezone };
+    var dName = String(form.directorName || "").trim(), dUser = String(form.directorUsername || "").trim().toLowerCase();
+    if (dName || dUser) body.director = { displayName: dName, username: dUser };
+    return api("POST", "/api/dev/organizations", body).then(function (org) {
+      var d = org && org.director;
+      DT.set(function (s) {
+        s.__toast = { tone: "accepted", title: "Organization created", msg: body.name + " provisioned" + (d ? " with its first director." : ".") };
+        if (d) s.__credentialReveal = { title: "First director of " + org.code, name: d.displayName || dName, username: d.username, temporaryPassword: d.temporaryPassword };
+        return s;
+      });
+      return reloadOrgsAndUsers().then(function () { return true; });
+    }).catch(function (e) {
+      devToast("rejected", "Could not create", orgWhy(e, "nothing was created."));
+      return false;
+    });
+  };
+  // Delete: the server requires the organization's own name (type-to-confirm
+  // is its rule, not only the dialog's) and refuses while invoices exist.
+  DT.actions.deleteTenant = function (o, typedName) {
+    if (!o) return Promise.reject(new Error("No organization selected."));
+    return orgIdOf(o).then(function (id) {
+      if (!id) { reloadOrgs().catch(function () {}); throw new Error("That organization isn't on the server any more — the list was re-read."); }
+      return api("DELETE", "/api/dev/organizations/" + id + "?force=true", { confirmName: String(typedName == null ? "" : typedName) });
+    }).then(function () {
+      devToast("rejected", "Organization deleted", o.name + " removed.");
+      return reloadOrgsAndUsers().then(function () { return true; });
+    }, function (e) {
+      var msg = (e && e.status == null && !isNetworkError(e)) ? String(e.message) : orgWhy(e, "nothing was deleted.");
+      devToast("rejected", "Could not delete", msg);
+      throw new Error(msg);
+    });
+  };
+
+  // ---- users ---------------------------------------------------------------
+  function userWhy(e, what) {
+    if (isNetworkError(e)) return "No connection — nothing was changed.";
+    var m = String((e && e.message) || "");
+    if (m === "module_disabled") return "Session policy is switched off for that person's organization (Modules tab), so this isn't available there.";
+    if (m === "cannot_act_on_self") return "You can't " + what + " your own account here.";
+    if (m === "not_found") return "That account no longer exists.";
+    if (m === "username_taken") return ORG_WHY.username_taken;
+    if (m === "user_has_activity") return "This person has activity on record (assignments, messages or audit entries), so the account can't be deleted. Deactivate it instead.";
+    if (m === "user_deactivated") return "Restore this person's access first.";
+    if (m === "validation_error") return "The server didn't accept " + ({ displayName: "the name", username: "the username (3+ characters: letters, digits, . _ @ + -)", credential: "the credential", jobTitle: "the job title (up to 60 characters)" }[(e.body || {}).field] || "those values") + ". Nothing was saved.";
+    if (e && e.status === 402) return (e.body && e.body.message) || "A billing limit refused it — nothing was changed.";
+    return "The server refused (" + (m || "error") + ") — nothing was changed.";
+  }
+  // Edit name / username / credential / job title (PATCH /api/accounts/:id/profile).
+  DT.actions.editUserProfile = function (u, patch) {
+    return api("PATCH", "/api/accounts/" + Number(u.id) + "/profile", patch).then(function (r) {
+      devToast("accepted", r && r.changed === false ? "Nothing to change" : "Profile saved", (r && r.user && r.user.name) || u.name);
+      return reloadDevUsers().then(function () { return true; });
+    }, function (e) { throw new Error(userWhy(e, "edit")); });
+  };
+  // Delete (DELETE /api/dev/users/:id) — from the confirm dialog only.
+  DT.actions.deleteUserConfirmed = function (u) {
+    return api("DELETE", "/api/dev/users/" + Number(u.id)).then(function () {
+      devToast("rejected", "User deleted", u.name + " (" + u.org + ") — the account is gone.");
+      return reloadOrgsAndUsers().then(function () { return true; });
+    }, function (e) { throw new Error(userWhy(e, "delete")); });
+  };
+  // Sign ONE person out everywhere, worded for the operator (the switch that
+  // governs it is the person's organization's, not the operator's).
+  DT.actions.devSignOutUser = function (u) {
+    return api("POST", "/api/accounts/" + Number(u.id) + "/sessions/revoke-all", {}).then(function (v) {
+      var n = (v && v.sessionsEnded) || 0;
+      devToast("accepted", "Signed out everywhere", u.name + (n ? " was signed out of " + n + " session" + (n === 1 ? "" : "s") + "." : " had no session open.") + " The account still works.");
+      return true;
+    }, function (e) { throw new Error(userWhy(e, "sign out")); });
+  };
+  // Add user / provider with a credential and a job title for ANY clinical
+  // role (POST /api/dev/users). Same body as before when both are left empty.
+  var ADD_SHIFT = { rounding: "day", swing: "swing", nocturnist: "night", day: "day", night: "night" };
+  var ADD_WHY = {
+    developer_platform_org_only: "Developer accounts are platform-wide; they are created in the platform organization.",
+    platform_org_operators_only: "Clinical accounts belong to a hospital organization, not the platform.",
+    organization_not_found: "That organization no longer exists.",
+  };
+  DT.actions.addUser = function (form) {
+    var st = DT.getState();
+    var role = form && form.role, isDev = role === "developer";
+    var refuse = function (title, msg) { devToast("rejected", title, msg); return false; };
+    var name = String((form && form.name) || "").trim();
+    var username = String((form && form.username) || "").trim().toLowerCase();
+    var org = isDev ? st.platformOrg : (st.orgs || []).find(function (o) { return o.code === form.org; });
+    if (!org) return Promise.resolve(refuse(isDev ? "Platform not loaded" : "Pick an organization", isDev ? "The organization list hasn't loaded yet — try again in a moment." : "Choose a tenant first."));
+    if (!name || !/^\S{3,}$/.test(username)) return Promise.resolve(refuse("Check the form", "Enter a full name and a username of at least 3 characters, without spaces."));
+    var body = { organizationId: org.id, role: role, displayName: name, username: username };
+    if (role === "hospitalist") {
+      var cap = String(form.cap == null ? "" : form.cap).trim();
+      if (cap) {
+        var n = Number(cap);
+        if (!(Number.isInteger(n) && n >= 1 && n <= 50)) return Promise.resolve(refuse("Check the form", "Patient cap must be a whole number from 1 to 50."));
+        body.patientCap = n;
+      }
+      body.specialty = String(form.specialty || "").trim() || undefined;
+      body.shiftType = ADD_SHIFT[form.shift] || "day";
+    }
+    if (!isDev) {
+      if (form.credential) body.credential = form.credential;
+      var title = String(form.jobTitle || "").trim();
+      if (title) body.jobTitle = title.slice(0, 60);
+    }
+    var where = isDev ? "the platform" : org.code;
+    return api("POST", "/api/dev/users", body).then(function (u) {
+      DT.set(function (s) {
+        s.__credentialReveal = { title: isDev ? "Developer created (all organizations)" : "User created in " + org.code, name: name, username: (u && u.username) || username, temporaryPassword: u && u.temporaryPassword };
+        return s;
+      });
+      reloadOrgsAndUsers();
+      return true;
+    }).catch(function (e) {
+      var m = String((e && e.message) || "");
+      var msg = isNetworkError(e) ? "No connection — no account was created."
+        : m === "username_taken" ? "That username is already taken in " + where + "."
+        : m === "validation_error" ? "Enter a full name and a username of at least 3 characters."
+        : e && e.status === 403 ? "Only the DocTurn operator can create accounts here."
+        : (ADD_WHY[m] || "The server didn't create the account. Try again.");
+      return refuse("Could not create " + (name || "user"), msg);
+    });
+  };
+  // ── end track A ──
+
   // What api-bridge.js calls back into.
   B.features = {
     hydrateModules: hydrateModules, admissionsFailure: admissionsFailure, identityOf: identityOf, mapShifts: mapShifts,

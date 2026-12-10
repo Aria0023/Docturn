@@ -204,8 +204,8 @@ describe("developer org management", () => {
     expect(mercy.userCount).toBeGreaterThan(0);
 
     // Empty org deletes; the seeded org (has users) is blocked.
-    expect((await agent.delete(`/api/dev/organizations/${id}`)).status).toBe(204);
-    const blocked = await agent.delete(`/api/dev/organizations/${mercy.id}`);
+    expect((await agent.delete(`/api/dev/organizations/${id}`).send({ confirmName: "Empty Clinic" })).status).toBe(204);
+    const blocked = await agent.delete(`/api/dev/organizations/${mercy.id}`).send({ confirmName: mercy.name });
     expect(blocked.status).toBe(409);
   });
 

@@ -22,6 +22,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import { isModuleEnabled } from "../modules.js";
+import { isOrgSuspended } from "../org-suspension.js";
 import { storage } from "../storage.js";
 import { SCIM_CONTENT_TYPE, scimError } from "./schemas.js";
 
@@ -92,6 +93,11 @@ export function scimAuth(): RequestHandler {
       }
       const org = await storage().getOrganization(row.organizationId);
       if (!org) return deny(res, 404, "The organization no longer exists.");
+      // The operator suspended the organization: its identity provider can
+      // neither read nor change its workforce (server/org-suspension.ts).
+      if (await isOrgSuspended(row.organizationId)) {
+        return deny(res, 403, "This organization is suspended. Provisioning is refused until it is reactivated.");
+      }
       if (!row.lastUsedAt || Date.now() - row.lastUsedAt.getTime() > TOUCH_AFTER_MS) {
         await storage().touchScimToken(row.organizationId, row.id, new Date());
       }

@@ -14,6 +14,7 @@ import { MODULE_IDS, resolveModules } from "@shared/modules";
 import { storage } from "./storage.js";
 import { currentUser } from "./rbac.js";
 import { isEnterpriseExportRequest } from "./compliance/audit-export.js";
+import { parseId } from "./params.js";
 
 const SETTING_KEY = "modules";
 
@@ -91,7 +92,37 @@ export interface GateRule {
   when?: (req: Request) => boolean;
   /** Status to answer with when the module is off (default 404). */
   status?: number;
+  /**
+   * WHOSE switch decides. Default: the caller's own organization. A rule for
+   * an action the platform operator performs ON a tenant names that tenant
+   * here, so the tenant's module governs it — not the platform org's, which
+   * says nothing about what the tenant bought or switched on (audit finding
+   * F10). Returns null to fall back to the caller's org.
+   */
+  orgOf?: (req: Request, me: { role: string; organizationId: number }) => Promise<number | null> | number | null;
 }
+
+/**
+ * A developer acting on ANOTHER account (/api/accounts/:id/…): that account's
+ * organization. Anyone else — and an id that names nobody, which the route
+ * answers 404 for — stays on the caller's own org.
+ */
+const accountTargetOrg: NonNullable<GateRule["orgOf"]> = async (req, me) => {
+  if (me.role !== "developer") return null;
+  const m = /^\/api\/accounts\/([^/]+)\//.exec(gatePath(req));
+  const id = m ? parseId(m[1]) : null;
+  if (id === null) return null;
+  const target = await storage().getUserById(id);
+  return target ? target.organizationId : null;
+};
+
+/** A developer's cross-tenant audit export (?orgId=): the tenant being exported. */
+const auditExportTargetOrg: NonNullable<GateRule["orgOf"]> = (req, me) => {
+  if (me.role !== "developer") return null;
+  const raw = (req.query as Record<string, unknown> | undefined)?.orgId;
+  if (raw == null || raw === "") return null;
+  return parseId(raw);
+};
 
 const nonRoutinePriority = (req: Request) => {
   const p = (req.body as { priority?: unknown } | undefined)?.priority;
@@ -184,10 +215,10 @@ export const GATE_TABLE: readonly GateRule[] = [
   // `?trail=…&scope=…` CSV is the Compliance screen's Export button for every
   // org and must stay reachable, so the gate applies only when the request
   // carries from / to / format / orgId (isEnterpriseExportRequest). A
-  // developer's cross-tenant export ALSO needs the module on for the target
-  // tenant — this rule can only see the caller's own org, so that second
-  // check lives in the route (server/routes/compliance.ts).
-  { path: /^\/api\/audit\/export$/, module: "enterprise.auditExport", methods: ["GET"], when: enterpriseAuditExport },
+  // developer's cross-tenant export is governed by the TARGET tenant's switch
+  // (orgOf below; the route in server/routes/compliance.ts checks the same
+  // thing again), never by the platform org's.
+  { path: /^\/api\/audit\/export$/, module: "enterprise.auditExport", methods: ["GET"], when: enterpriseAuditExport, orgOf: auditExportTargetOrg },
   // Session policy (server/routes/session-policy.ts): the director's card and
   // "sign out everywhere" (self-service and for another person). The
   // ENFORCEMENT is in two places this table cannot express: the
@@ -197,7 +228,9 @@ export const GATE_TABLE: readonly GateRule[] = [
   // everywhere" keeps holding even if the module is switched off afterwards.
   { path: /^\/api\/org\/session-policy$/, module: "enterprise.sessionPolicy" },
   { path: /^\/api\/account\/sessions\/revoke-all$/, module: "enterprise.sessionPolicy" },
-  { path: /^\/api\/accounts\/[^/]+\/sessions\/revoke-all$/, module: "enterprise.sessionPolicy" },
+  // The operator signing a TENANT's person out is governed by that tenant's
+  // switch (orgOf), a director's by their own org's — the same thing.
+  { path: /^\/api\/accounts\/[^/]+\/sessions\/revoke-all$/, module: "enterprise.sessionPolicy", orgOf: accountTargetOrg },
   // SCIM provisioning (server/routes/scim-tokens.ts): the director's bearer
   // tokens. The SCIM API itself lives at /scim/v2 — OUTSIDE /api, where this
   // middleware never runs — so the module is enforced there by the bearer
@@ -258,7 +291,8 @@ export function moduleGate(table: readonly GateRule[] = GATE_TABLE) {
       if (!rule) return next();
       const me = currentUser(req);
       if (!me || typeof me.organizationId !== "number") return next();
-      if (!(await isModuleEnabled(me.organizationId, rule.module))) {
+      const orgId = (rule.orgOf ? await rule.orgOf(req, me) : null) ?? me.organizationId;
+      if (!(await isModuleEnabled(orgId, rule.module))) {
         return res.status(rule.status ?? 404).json({ error: "module_disabled", module: rule.module });
       }
       next();

@@ -217,7 +217,7 @@ function CmPolicyModal({ meta, doc, error, onClose }) {
   );
 }
 
-function CmControlRow({ control, policy, onDraft, onSave }) {
+function CmControlRow({ control, policy, onDraft, onSave, readOnly }) {
   const [open, setOpen] = React.useState(false);
   const cites = (control.hipaa || []).concat(control.soc2 || []);
   return (
@@ -246,7 +246,7 @@ function CmControlRow({ control, policy, onDraft, onSave }) {
             </div>
           )}
         </div>
-        {control.kind === "manual" && (
+        {control.kind === "manual" && !readOnly && (
           <div style={{ display: "flex", gap: 8, flex: "none", flexWrap: "wrap" }}>
             {/* Only when a starter template actually exists for this control. */}
             {policy && (
@@ -261,7 +261,7 @@ function CmControlRow({ control, policy, onDraft, onSave }) {
           </div>
         )}
       </div>
-      {open && control.kind === "manual" && <CmAttestEditor control={control} onSave={onSave} />}
+      {open && control.kind === "manual" && !readOnly && <CmAttestEditor control={control} onSave={onSave} />}
     </div>
   );
 }
@@ -276,12 +276,24 @@ function ComplianceMonitor() {
   const [policies, setPolicies] = React.useState([]);
   const [draft, setDraft] = React.useState(null); // { controlId, doc, error }
 
+  // The operator may look at ONE hospital's posture instead of the platform
+  // organization's own (GET /api/compliance/status?orgId= — developer only on
+  // the server, read-only, and a row in that hospital's audit trail). "" = the
+  // signed-in organization. Attesting and the evidence pack stay with the
+  // organization itself, so a hospital's view here is read-only.
+  const st = useStore();
+  const isDev = !!(st.session && st.session.role === "developer");
+  const tenants = isDev ? (st.orgs || []).filter(function (o) { return o.id != null && !(st.platformOrg && st.platformOrg.id === o.id); }) : [];
+  const [viewOrg, setViewOrg] = React.useState("");
+  const viewing = viewOrg ? tenants.filter(function (o) { return String(o.id) === String(viewOrg); })[0] || null : null;
+
   const load = React.useCallback(function () {
     setLoading(true);
-    return Promise.resolve(a.loadComplianceStatus())
+    setReport(null);
+    return Promise.resolve(viewOrg ? a.secCall("GET", "/api/compliance/status?orgId=" + viewOrg) : a.loadComplianceStatus())
       .then(function (r) { setReport(r || null); setErr(r ? null : "no_data"); setLoading(false); })
       .catch(function (e) { setErr(String((e && e.message) || "failed")); setLoading(false); });
-  }, []);
+  }, [viewOrg]);
 
   React.useEffect(function () { load(); }, [load]);
 
@@ -348,6 +360,18 @@ function ComplianceMonitor() {
         </div>
       </div>
 
+      {isDev && tenants.length > 0 && (
+        <label style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 14, fontSize: 13, fontWeight: 600 }}>
+          <span>Organization</span>
+          <select aria-label="Organization" data-cm-org-picker value={viewOrg} onChange={function (e) { setViewOrg(e.target.value); }}
+            style={{ height: 44, padding: "0 10px", border: "1px solid var(--input)", borderRadius: "var(--radius-md)", fontSize: 16, fontFamily: "inherit", background: "var(--card)", color: "var(--foreground)", minWidth: 220, maxWidth: "100%" }}>
+            <option value="">{(st.platformOrg && st.platformOrg.name) || "Platform organization"} (yours)</option>
+            {tenants.map(function (o) { return <option key={o.id} value={o.id}>{o.name} ({o.code})</option>; })}
+          </select>
+          {viewing && <span data-cm-viewing={viewing.code} style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>Read-only: {viewing.name}'s own directors attest its manual controls and export its evidence pack.</span>}
+        </label>
+      )}
+
       {err && !report && (
         <Card style={{ padding: 24, textAlign: "center", fontSize: 13, color: "var(--destructive)" }}>
           Couldn't load the compliance status ({err}). <Button size="sm" variant="outline" icon="refresh-cw" onClick={load}>Retry</Button>
@@ -386,7 +410,7 @@ function ComplianceMonitor() {
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <Button size="sm" variant="outline" icon="refresh-cw" onClick={load}>{loading ? "Checking…" : "Refresh"}</Button>
-                <Button size="sm" icon="download" onClick={exportPack}>Export evidence pack</Button>
+                {!viewing && <Button size="sm" icon="download" onClick={exportPack}>Export evidence pack</Button>}
               </div>
             </div>
           </Card>
@@ -403,7 +427,7 @@ function ComplianceMonitor() {
                   </div>
                   {g.rows.map(function (c) {
                     const policy = policies.filter(function (p) { return p.controlId === c.id; })[0] || null;
-                    return <CmControlRow key={c.id} control={c} policy={policy} onDraft={openDraft} onSave={saveAttestation} />;
+                    return <CmControlRow key={c.id} control={c} policy={policy} onDraft={openDraft} onSave={saveAttestation} readOnly={!!viewing} />;
                   })}
                 </Card>
               );

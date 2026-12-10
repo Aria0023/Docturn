@@ -155,6 +155,17 @@ function toDate(v: unknown): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+/** Insert shape for an organization: a new tenant is never born suspended. */
+export type NewOrganization = Omit<Organization, "id" | "suspendedAt" | "suspendedReason"> &
+  Partial<Pick<Organization, "suspendedAt" | "suspendedReason">>;
+
+/**
+ * The audit actions that record a COMPLETED sign-in (password, second factor,
+ * single sign-on). Mirrored by the partial index audit_logs_signin_idx
+ * (server/db.ts) — keep the two lists identical.
+ */
+export const SIGN_IN_AUDIT_ACTIONS = ["auth.login", "auth.login_mfa", "sso.login"] as const;
+
 /** Insert shape for a message; forwarding provenance is optional (NULL = original). */
 export type NewMessage = Omit<
   Message,
@@ -298,9 +309,7 @@ export interface IStorage {
     id: number,
     patch: Partial<Organization>,
   ): Promise<Organization | undefined>;
-  createOrganization(
-    org: Omit<Organization, "id">,
-  ): Promise<Organization>;
+  createOrganization(org: NewOrganization): Promise<Organization>;
 
   // users
   getUser(orgId: number, id: number): Promise<User | undefined>;
@@ -668,9 +677,103 @@ export class DatabaseStorage implements IStorage {
       .returning();
     return row;
   }
-  async createOrganization(org: Omit<Organization, "id">) {
+  async createOrganization(org: NewOrganization) {
     const [row] = await this.db.insert(organizations).values(org).returning();
     return row!;
+  }
+  /**
+   * A new tenant together with its first account (developer console → New
+   * tenant → "first director"), in ONE transaction: a refused account (a
+   * constraint, a crash) leaves no half-provisioned organization behind.
+   */
+  async createOrganizationWithFirstUser(
+    org: NewOrganization,
+    first: { username: string; passwordHash: string; role: User["role"]; displayName: string },
+  ): Promise<{ organization: Organization; user: User }> {
+    return this.db.transaction(async (tx) => {
+      const [organization] = await tx.insert(organizations).values(org).returning();
+      const [user] = await tx
+        .insert(users)
+        .values({
+          organizationId: organization!.id,
+          username: normalizeUsername(first.username),
+          passwordHash: first.passwordHash,
+          role: first.role,
+          displayName: first.displayName,
+          credential: null,
+          phone: null,
+          twoFactorEnabled: false,
+          mustChangePassword: true,
+        })
+        .returning();
+      return { organization: organization!, user: user! };
+    });
+  }
+  /**
+   * End every session of every person in the org, durably: a session issued
+   * before `at` never resolves again (server/auth.ts sessionsRevokedForUser).
+   * Returns the ids, so the caller can close their live sockets.
+   */
+  async revokeOrgSessions(orgId: number, at: Date): Promise<number[]> {
+    const rows = await this.db
+      .update(users)
+      .set({ sessionsRevokedAt: at })
+      .where(eq(users.organizationId, orgId))
+      .returning({ id: users.id });
+    return rows.map((r) => r.id);
+  }
+  /**
+   * Invoices that are part of the operator's books — issued or paid. While
+   * any exists the tenant cannot be deleted (routes/dev.ts); drafts and voided
+   * invoices do not count.
+   */
+  async countFinalInvoices(orgId: number): Promise<number> {
+    const [row] = await this.db
+      .select({ n: sql<number>`count(*)` })
+      .from(billingInvoices)
+      .where(and(eq(billingInvoices.organizationId, orgId), inArray(billingInvoices.status, ["issued", "paid"])));
+    return Number(row?.n ?? 0);
+  }
+  /**
+   * Per-organization usage for the developer console — COUNTS and one
+   * timestamp, never a row or any content. Three grouped queries for the
+   * whole platform: accounts (the users table), messages sent since `since`
+   * (messages_org_created_idx) and the last successful sign-in as the audit
+   * trail records it (audit_logs_signin_idx) — there is no last-login column.
+   */
+  async orgUsageSummary(since: Date): Promise<
+    Array<{ organizationId: number; totalUsers: number; activeUsers: number; messagesSince: number; lastSignInAt: Date | null }>
+  > {
+    const [people, msgs, signIns] = await Promise.all([
+      this.db
+        .select({
+          organizationId: users.organizationId,
+          total: sql<number>`count(*)`,
+          active: sql<number>`count(*) filter (where ${users.disabledAt} is null)`,
+        })
+        .from(users)
+        .groupBy(users.organizationId),
+      this.db
+        .select({ organizationId: messages.organizationId, n: sql<number>`count(*)` })
+        .from(messages)
+        .where(gte(messages.createdAt, since))
+        .groupBy(messages.organizationId),
+      this.db
+        .select({ organizationId: auditLogs.organizationId, last: sql<string | null>`max(${auditLogs.createdAt})` })
+        .from(auditLogs)
+        .where(inArray(auditLogs.action, [...SIGN_IN_AUDIT_ACTIONS]))
+        .groupBy(auditLogs.organizationId),
+    ]);
+    const out = new Map<number, { organizationId: number; totalUsers: number; activeUsers: number; messagesSince: number; lastSignInAt: Date | null }>();
+    const row = (id: number) => {
+      let r = out.get(id);
+      if (!r) out.set(id, (r = { organizationId: id, totalUsers: 0, activeUsers: 0, messagesSince: 0, lastSignInAt: null }));
+      return r;
+    };
+    for (const p of people) Object.assign(row(p.organizationId), { totalUsers: Number(p.total), activeUsers: Number(p.active) });
+    for (const m of msgs) row(m.organizationId).messagesSince = Number(m.n);
+    for (const a of signIns) if (a.organizationId != null) row(a.organizationId).lastSignInAt = toDate(a.last);
+    return [...out.values()];
   }
 
   // ── users ──────────────────────────────────────────────────────────────────
@@ -4026,10 +4129,18 @@ export class DatabaseStorage implements IStorage {
   async listPurchaseRequests(): Promise<PurchaseRequest[]> {
     return this.db.select().from(purchaseRequests).orderBy(desc(purchaseRequests.createdAt), desc(purchaseRequests.id));
   }
-  async setPurchaseRequestStatus(id: number, status: string): Promise<PurchaseRequest | undefined> {
+  async getPurchaseRequest(id: number): Promise<PurchaseRequest | undefined> {
+    const [row] = await this.db.select().from(purchaseRequests).where(eq(purchaseRequests.id, id));
+    return row;
+  }
+  async setPurchaseRequestStatus(
+    id: number,
+    status: string,
+    convertedOrgId?: number,
+  ): Promise<PurchaseRequest | undefined> {
     const [saved] = await this.db
       .update(purchaseRequests)
-      .set({ status, updatedAt: new Date() })
+      .set({ status, updatedAt: new Date(), ...(convertedOrgId != null ? { convertedOrgId } : {}) })
       .where(eq(purchaseRequests.id, id))
       .returning();
     return saved;
@@ -4092,6 +4203,10 @@ export class DatabaseStorage implements IStorage {
           endDate: row.endDate ?? null,
           committedSeats: row.committedSeats,
           priceOverrideCents: row.priceOverrideCents ?? null,
+          rolePriceOverrides: row.rolePriceOverrides ?? null,
+          trialFree: row.trialFree ?? false,
+          discountBps: row.discountBps ?? 0,
+          taxRateBps: row.taxRateBps ?? 0,
           poNumber: row.poNumber ?? null,
           billingContactName: row.billingContactName ?? null,
           billingContactEmail: row.billingContactEmail ?? null,

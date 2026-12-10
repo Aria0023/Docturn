@@ -27,6 +27,8 @@ import { registerDemoGateRoutes } from "../demo-gate.js";
 import { registerMfaRoutes } from "./mfa.js";
 import { registerMobileRoutes } from "./mobile.js";
 import { registerModuleRoutes } from "./modules.js";
+import { registerOrgSecurityRoutes } from "./org-security.js";
+import { registerDevPlatformRoutes } from "./dev-platform.js";
 import { registerOnCallRoutes } from "./oncall.js";
 import { registerAccountRoutes } from "./accounts.js";
 import { registerAdmissionsRoutes } from "./admissions.js";
@@ -107,6 +109,10 @@ export function registerRoutes(app: Express) {
   registerMobileRoutes(app);
   registerAmionRoutes(app);
   registerModuleRoutes(app);
+  // Organization security + role restrictions, and the operator routes that
+  // span organizations (per-org sign-out, audit search, platform notice).
+  registerOrgSecurityRoutes(app);
+  registerDevPlatformRoutes(app);
   registerIntegrationRoutes(app);
   registerOnCallRoutes(app);
   registerAccountRoutes(app);

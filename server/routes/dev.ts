@@ -1,5 +1,14 @@
 import type { Express } from "express";
-import { devCreateUserSchema, toSafeUser, type User } from "@shared/schema";
+import { z } from "zod";
+import {
+  devCreateUserSchema,
+  MAX_DISPLAY_NAME_LENGTH,
+  MAX_USERNAME_LENGTH,
+  SHIFT_TYPE,
+  toSafeUser,
+  USERNAME_PATTERN,
+  type User,
+} from "@shared/schema";
 import {
   auditRevokedImpersonation,
   bearerCredentialOf,
@@ -7,12 +16,17 @@ import {
   clearImpersonation,
   hashPassword,
   isPlatformOrg,
+  isUniqueViolation,
   issueTemporaryPassword,
   mfaEnrollmentRequired,
   resolveImpersonator,
   restampSession,
   revokeAllSessions,
+  setOrganizationSuspended,
 } from "../auth.js";
+import { isOrgSuspended, permitSuspendedOrgEntry } from "../org-suspension.js";
+import { normalizeUsername } from "../usernames.js";
+import { loggableError } from "../log-safe.js";
 import { appendAudit } from "../audit.js";
 import { checkOrgCreationAllowed, checkSeatAvailability } from "../billing/entitlements.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
@@ -81,6 +95,77 @@ async function auditSsoBreakGlass(orgId: number, developerId: number, details: R
     details,
     riskLevel: "high",
   });
+}
+
+/* ── organization details: ONE set of rules for create and edit ──────────────
+ * name 1–160 characters; code 2–8 of A–Z / 0–9 (what codeFromName produces and
+ * what people type at sign-in); a real IANA time zone; city / state short free
+ * text. Control characters are refused everywhere.
+ */
+const NO_CONTROL = /^[^\u0000-\u001f\u007f-\u009f]*$/;
+export const ORG_CODE_RE = /^[A-Z0-9]{2,8}$/;
+
+export function isIanaTimeZone(tz: string): boolean {
+  if (tz !== "UTC" && !/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){1,2}$/.test(tz)) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const orgName = z.string().trim().min(1).max(160).regex(NO_CONTROL);
+const orgCode = z
+  .string()
+  .trim()
+  .transform((v) => v.toUpperCase())
+  .pipe(z.string().regex(ORG_CODE_RE));
+const orgTimezone = z.string().trim().refine(isIanaTimeZone);
+const orgPlace = z.string().trim().max(80).regex(NO_CONTROL);
+const rotationFields = {
+  // The same 1–120 whole minutes a director's PATCH /api/org/config accepts.
+  assignmentTimeoutMin: z.number().int().min(1).max(120).optional(),
+  roundRobinShiftTypes: z.array(z.enum(SHIFT_TYPE)).max(SHIFT_TYPE.length).optional(),
+  rotationMode: z.enum(["sequential", "lowest_census"]).optional(),
+};
+
+const orgPatchSchema = z.object({
+  name: orgName.optional(),
+  code: orgCode.optional(),
+  timezone: orgTimezone.optional(),
+  // "" clears the value.
+  city: orgPlace.nullable().optional(),
+  state: orgPlace.nullable().optional(),
+  ...rotationFields,
+});
+
+const orgCreateSchema = z.object({
+  name: orgName,
+  code: orgCode.optional(),
+  timezone: orgTimezone.optional(),
+  city: orgPlace.nullable().optional(),
+  state: orgPlace.nullable().optional(),
+  ...rotationFields,
+  // The tenant's first account, created WITH it (one transaction): a
+  // director, who then adds everybody else.
+  director: z
+    .object({
+      displayName: z.string().trim().min(1).max(MAX_DISPLAY_NAME_LENGTH).regex(NO_CONTROL),
+      username: z.string().trim().min(3).max(MAX_USERNAME_LENGTH).regex(USERNAME_PATTERN),
+    })
+    .optional(),
+});
+
+const suspendSchema = z.object({
+  // The operator's own note (shown on the Organizations list and filed in the
+  // trail). Free text about the ORGANIZATION — never about a patient.
+  reason: z.string().trim().max(200).regex(NO_CONTROL).optional(),
+});
+
+/** The confirmation a tenant delete must carry: the organization's own name, typed. */
+function confirmNameMatches(given: unknown, name: string): boolean {
+  return typeof given === "string" && given.trim().toLowerCase() === name.trim().toLowerCase();
 }
 
 export function registerDevRoutes(app: Express) {
@@ -194,8 +279,11 @@ export function registerDevRoutes(app: Express) {
     requireRole("developer"),
     async (req, res) => {
       const me = currentUser(req);
-      const b = req.body ?? {};
-      if (!b.name) return res.status(400).json({ error: "validation_error" });
+      const parsed = orgCreateSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ error: "validation_error", field: String(parsed.error.issues[0]?.path[0] ?? "") });
+      }
+      const b = parsed.data;
       // ── BILLING: the SECOND and last place billing can refuse anything ───
       // Creating an ORGANIZATION (docs/BILLING.md). Only the platform operator
       // can, and the operator is not billed, so nothing is refused here today;
@@ -207,32 +295,64 @@ export function registerDevRoutes(app: Express) {
       if (!orgDecision.allowed) {
         return res.status(403).json({ error: orgDecision.reason, message: orgDecision.message });
       }
-      const code = String(b.code || codeFromName(b.name)).toUpperCase();
+      const code = b.code ?? codeFromName(b.name).toUpperCase();
+      // A name that yields no usable code ("A") needs one typed.
+      if (!ORG_CODE_RE.test(code)) return res.status(400).json({ error: "validation_error", field: "code" });
       const existing = await storage().getOrganizationByCode(code);
       if (existing) return res.status(409).json({ error: "code_taken" });
-      const org = await storage().createOrganization({
-        name: String(b.name),
+      const fields = {
+        name: b.name,
         code,
-        city: b.city ?? null,
-        state: b.state ?? null,
-        timezone: b.timezone || "America/New_York",
-        assignmentTimeoutMin: Number(b.assignmentTimeoutMin) || 15,
-        roundRobinShiftTypes: Array.isArray(b.roundRobinShiftTypes)
-          ? b.roundRobinShiftTypes
-          : ["day", "night"],
-        rotationMode: b.rotationMode === "sequential" ? "sequential" : "lowest_census",
+        city: b.city || null,
+        state: b.state || null,
+        timezone: b.timezone ?? "America/New_York",
+        assignmentTimeoutMin: b.assignmentTimeoutMin ?? 15,
+        roundRobinShiftTypes: b.roundRobinShiftTypes ?? ["day", "night"],
+        rotationMode: b.rotationMode ?? ("lowest_census" as const),
         rotationIndex: 0,
-      });
+      };
+      // With a first director: organization AND account in one transaction,
+      // so a refused account never leaves an organization nobody can enter.
+      // The one-time password is returned ONCE, here, and never stored clear.
+      let org;
+      let director: User | null = null;
+      let temporaryPassword: string | null = null;
+      if (b.director) {
+        temporaryPassword = issueTemporaryPassword();
+        const made = await storage().createOrganizationWithFirstUser(fields, {
+          username: normalizeUsername(b.director.username),
+          passwordHash: await hashPassword(temporaryPassword),
+          role: "director",
+          displayName: b.director.displayName,
+        });
+        org = made.organization;
+        director = made.user;
+      } else {
+        org = await storage().createOrganization(fields);
+      }
       await appendAudit({
         organizationId: org.id,
         userId: me.id,
         action: "dev.org_create",
         resourceType: "organization",
         resourceId: org.id,
-        details: { code: org.code, name: org.name },
+        details: { code: org.code, name: org.name, ...(director ? { firstDirectorId: director.id } : {}) },
         riskLevel: "medium",
       });
-      res.status(201).json(org);
+      if (director) {
+        await appendAudit({
+          organizationId: org.id,
+          userId: me.id,
+          action: "dev.user_create",
+          resourceType: "user",
+          resourceId: director.id,
+          details: { role: "director", via: "org_create" },
+          riskLevel: "medium",
+        });
+      }
+      res.status(201).json(
+        director ? { ...org, director: { ...toSafeUser(director), temporaryPassword } } : org,
+      );
     },
   );
 
@@ -256,11 +376,37 @@ export function registerDevRoutes(app: Express) {
       // `force` (Danger Zone, type-to-confirm) cascades users + all tenant data.
       // Without it, deleting a non-empty org is refused.
       const force = req.query.force === "true" || req.body?.force === true;
+      // Type-to-confirm is the SERVER's rule, not only the dialog's: the
+      // request must carry the organization's own name (case-insensitive),
+      // in the body or the query string. Nothing is deleted without it.
+      const confirmName = req.body?.confirmName ?? req.query.confirmName;
+      if (!confirmNameMatches(confirmName, org.name)) {
+        return res.status(400).json({
+          error: confirmName == null || confirmName === "" ? "confirm_name_required" : "confirm_name_mismatch",
+        });
+      }
       const userCount = await storage().countOrgUsers(id);
       if (userCount > 0 && !force) {
         return res
           .status(409)
           .json({ error: "org_not_empty", users: userCount });
+      }
+      // Financial records are not erased with a click: while the tenant has
+      // an ISSUED or PAID invoice it cannot be deleted, forced or not. (A
+      // draft or a voided invoice does not hold it; suspend the tenant
+      // instead to take it off the platform and keep its books.)
+      const finalInvoices = await storage().countFinalInvoices(id);
+      if (finalInvoices > 0) {
+        await appendAudit({
+          organizationId: me.organizationId,
+          userId: me.id,
+          action: "dev.org_delete_failed",
+          resourceType: "organization",
+          resourceId: id,
+          details: { code: org.code, reason: "org_has_invoices", invoices: finalInvoices },
+          riskLevel: "high",
+        });
+        return res.status(409).json({ error: "org_has_invoices", invoices: finalInvoices });
       }
       try {
         // One transaction (storage.deleteOrganization): a failure here means
@@ -328,27 +474,42 @@ export function registerDevRoutes(app: Express) {
     requireRole("developer"),
     async (req, res) => {
       const me = currentUser(req);
-      const id = Number(req.params.id);
-      const b = req.body ?? {};
-      const patch: Record<string, unknown> = {};
-      if (typeof b.name === "string") patch.name = b.name;
-      if (typeof b.code === "string") patch.code = b.code.toUpperCase();
-      if (typeof b.city === "string") patch.city = b.city;
-      if (typeof b.state === "string") patch.state = b.state;
-      if (typeof b.timezone === "string") patch.timezone = b.timezone;
-      // The same 1–120 whole minutes a director's PATCH /api/org/config accepts.
-      if (b.assignmentTimeoutMin !== undefined) {
-        const t = b.assignmentTimeoutMin;
-        if (!(typeof t === "number" && Number.isInteger(t) && t >= 1 && t <= 120)) {
-          return res.status(400).json({ error: "validation_error" });
-        }
-        patch.assignmentTimeoutMin = t;
+      const id = parseId(req.params.id);
+      if (id === null) return res.status(404).json({ error: "not_found" });
+      const org = await storage().getOrganization(id);
+      if (!org) return res.status(404).json({ error: "not_found" });
+      const parsed = orgPatchSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return res.status(400).json({ error: "validation_error", field: String(parsed.error.issues[0]?.path[0] ?? "") });
       }
-      if (Array.isArray(b.roundRobinShiftTypes))
-        patch.roundRobinShiftTypes = b.roundRobinShiftTypes;
-      if (b.rotationMode === "sequential" || b.rotationMode === "lowest_census")
-        patch.rotationMode = b.rotationMode;
-      const updated = await storage().updateOrganization(id, patch);
+      const b = parsed.data;
+      const patch: Partial<typeof org> = {};
+      if (b.name !== undefined) patch.name = b.name;
+      if (b.code !== undefined) patch.code = b.code;
+      if (b.timezone !== undefined) patch.timezone = b.timezone;
+      if (b.city !== undefined) patch.city = b.city || null;
+      if (b.state !== undefined) patch.state = b.state || null;
+      if (b.assignmentTimeoutMin !== undefined) patch.assignmentTimeoutMin = b.assignmentTimeoutMin;
+      if (b.roundRobinShiftTypes !== undefined) patch.roundRobinShiftTypes = b.roundRobinShiftTypes;
+      if (b.rotationMode !== undefined) patch.rotationMode = b.rotationMode;
+      // Nothing this route knows how to change (an empty body, or only
+      // unknown keys): the caller's mistake, not a silent 200.
+      if (Object.keys(patch).length === 0) return res.status(400).json({ error: "validation_error", field: "" });
+      if (patch.code !== undefined && patch.code !== org.code) {
+        // The platform org IS its code (isPlatformOrg, the sign-in default,
+        // the sessions-revoked epoch): it can be renamed, never re-coded.
+        if (isPlatformOrg(org)) return res.status(409).json({ error: "platform_org_code_locked" });
+        const taken = await storage().getOrganizationByCode(patch.code);
+        if (taken && taken.id !== id) return res.status(409).json({ error: "code_taken" });
+      }
+      let updated;
+      try {
+        updated = await storage().updateOrganization(id, patch);
+      } catch (err) {
+        // Two operators picking the same code at once: the unique index decides.
+        if (isUniqueViolation(err)) return res.status(409).json({ error: "code_taken" });
+        throw err;
+      }
       if (!updated) return res.status(404).json({ error: "not_found" });
       await appendAudit({
         organizationId: id,
@@ -356,7 +517,7 @@ export function registerDevRoutes(app: Express) {
         action: "dev.org_update",
         resourceType: "organization",
         resourceId: id,
-        details: patch,
+        details: { ...patch, ...(patch.code !== undefined && patch.code !== org.code ? { previousCode: org.code } : {}) },
         riskLevel: "medium",
       });
       // That tenant's sessions re-read "Next up" (its rotation config moved).
@@ -364,6 +525,103 @@ export function registerDevRoutes(app: Express) {
         broadcastRotationChange(id);
       }
       res.json(updated);
+    },
+  );
+
+  /**
+   * Suspend / reactivate a tenant (server/org-suspension.ts states exactly
+   * what suspension does). Developer only. Never the platform org — that would
+   * lock out every operator, this one included. Filed HIGH in the tenant's own
+   * trail (its director can read why access stopped, once it is back) and in
+   * the platform trail (the operator's record of what they did).
+   */
+  const suspension = (suspend: boolean) =>
+    async (req: import("express").Request, res: import("express").Response) => {
+      const me = currentUser(req);
+      const id = parseId(req.params.id);
+      if (id === null) return res.status(404).json({ error: "not_found" });
+      const org = await storage().getOrganization(id);
+      if (!org) return res.status(404).json({ error: "not_found" });
+      if (isPlatformOrg(org) || id === me.organizationId) {
+        return res.status(409).json({ error: "cannot_suspend_platform_org" });
+      }
+      let reason: string | null = null;
+      if (suspend) {
+        const parsed = suspendSchema.safeParse(req.body ?? {});
+        if (!parsed.success) return res.status(400).json({ error: "validation_error", field: "reason" });
+        reason = parsed.data.reason || null;
+      }
+      const changed = suspend ? !org.suspendedAt : !!org.suspendedAt;
+      const updated = changed ? await setOrganizationSuspended(id, suspend ? { reason } : null) : org;
+      if (!updated) return res.status(404).json({ error: "not_found" });
+      if (changed) {
+        const action = suspend ? "dev.org_suspend" : "dev.org_reactivate";
+        const details = { code: org.code, ...(suspend ? { reason } : { suspendedAt: org.suspendedAt, previousReason: org.suspendedReason }) };
+        for (const organizationId of [id, me.organizationId]) {
+          await appendAudit({
+            organizationId,
+            userId: me.id,
+            action,
+            resourceType: "organization",
+            resourceId: id,
+            details,
+            riskLevel: "high",
+          });
+        }
+      }
+      res.json({
+        ok: true,
+        id,
+        changed,
+        suspended: !!updated.suspendedAt,
+        suspendedAt: updated.suspendedAt,
+        suspendedReason: updated.suspendedReason,
+      });
+    };
+  app.post("/api/dev/organizations/:id/suspend", requireAuth, requireRole("developer"), suspension(true));
+  app.post("/api/dev/organizations/:id/reactivate", requireAuth, requireRole("developer"), suspension(false));
+
+  // Per-organization usage for the Organizations list: accounts (active /
+  // all), the last completed sign-in and messages sent in the last 30 days.
+  // COUNTS and one timestamp per org — never a row, a name or any content —
+  // from three grouped, indexed queries (storage.orgUsageSummary). A
+  // cross-tenant read: filed in the operator's trail like the list itself.
+  app.get(
+    "/api/dev/org-usage",
+    requireAuth,
+    requireRole("developer"),
+    async (req, res) => {
+      const me = currentUser(req);
+      await appendAudit({
+        organizationId: me.organizationId,
+        userId: me.id,
+        action: "dev.org_usage_read",
+        resourceType: "organization",
+        resourceId: null,
+        details: {},
+        riskLevel: "low",
+      });
+      const DAYS = 30;
+      const since = new Date(Date.now() - DAYS * 24 * 60 * 60 * 1000);
+      const [orgs, usage] = await Promise.all([storage().listOrganizations(), storage().orgUsageSummary(since)]);
+      const byOrg = new Map(usage.map((u) => [u.organizationId, u]));
+      res.json({
+        windowDays: DAYS,
+        since: since.toISOString(),
+        organizations: orgs.map((o) => {
+          const u = byOrg.get(o.id);
+          return {
+            id: o.id,
+            code: o.code,
+            suspendedAt: o.suspendedAt,
+            suspendedReason: o.suspendedReason,
+            totalUsers: u?.totalUsers ?? 0,
+            activeUsers: u?.activeUsers ?? 0,
+            lastSignInAt: u?.lastSignInAt ?? null,
+            messagesInWindow: u?.messagesSince ?? 0,
+          };
+        }),
+      });
     },
   );
 
@@ -569,8 +827,11 @@ export function registerDevRoutes(app: Express) {
           username: u.username,
           role: u.role,
           org: orgCode.get(u.organizationId) ?? "—",
+          organizationId: u.organizationId,
           specialty: specByUser.get(u.id) ?? "",
           credential: u.credential,
+          jobTitle: u.jobTitle ?? null,
+          twoFactorEnabled: !!u.twoFactorEnabled,
           disabled: !!u.disabledAt,
           mustChangePassword: !!u.mustChangePassword,
         })),
@@ -584,25 +845,39 @@ export function registerDevRoutes(app: Express) {
     requireRole("developer"),
     async (req, res) => {
       const me = currentUser(req);
-      const id = Number(req.params.id);
+      const id = parseId(req.params.id);
+      if (id === null) return res.status(404).json({ error: "not_found" });
       if (id === me.id) return res.status(409).json({ error: "cannot_delete_self" });
       const target = await storage().getUserById(id);
       if (!target) return res.status(404).json({ error: "not_found" });
+      // The trail says what HAPPENED (audit finding F8): `dev.user_delete`
+      // only once the account is gone; a refused delete — the person authored
+      // assignments or messages, which a foreign key keeps — is filed as
+      // `dev.user_delete_failed`, never as a deletion that did not occur.
+      try {
+        await storage().deleteUser(id);
+      } catch (err) {
+        console.error("[dev] user delete failed", loggableError(err));
+        await appendAudit({
+          organizationId: target.organizationId,
+          userId: me.id,
+          action: "dev.user_delete_failed",
+          resourceType: "user",
+          resourceId: id,
+          details: { username: target.username, role: target.role, reason: "user_has_activity" },
+          riskLevel: "high",
+        });
+        return res.status(409).json({ error: "user_has_activity" });
+      }
       await appendAudit({
         organizationId: target.organizationId,
         userId: me.id,
         action: "dev.user_delete",
         resourceType: "user",
         resourceId: id,
-        details: { username: target.username },
+        details: { username: target.username, role: target.role },
         riskLevel: "high",
       });
-      try {
-        await storage().deleteUser(id);
-      } catch (err) {
-        console.error("[dev] user delete failed", err);
-        return res.status(409).json({ error: "user_has_activity" });
-      }
       res.status(204).end();
     },
   );
@@ -694,6 +969,7 @@ export function registerDevRoutes(app: Express) {
           phone: d.phone ?? null,
           twoFactorEnabled: false,
           mustChangePassword: true,
+          jobTitle: d.jobTitle || null,
         });
 
         if (d.role === "hospitalist") {
@@ -740,13 +1016,16 @@ export function registerDevRoutes(app: Express) {
         action: "dev.impersonate",
         resourceType: "user",
         resourceId: target.id,
-        details: { from: me.id, to: target.id },
+        details: { from: me.id, to: target.id, ...((await isOrgSuspended(target.organizationId)) ? { orgSuspended: true } : {}) },
         riskLevel: "high",
       });
       // E2.1: this tenant's own staff cannot sign in with a password, so this
       // portal IS the operator's break-glass. Filed as such, on top of the
       // dev.impersonate row, so the hospital can see it in their trail.
       await auditSsoBreakGlass(target.organizationId, me.id, { via: "impersonate", as: target.id });
+      // A SUSPENDED tenant can still be entered by the operator — and only by
+      // the operator (server/org-suspension.ts) — to inspect it.
+      permitSuspendedOrgEntry(req);
       const body = await swappedUserBody(target);
       req.login(target as unknown as Express.User, (err) => {
         if (err) return next(err);
@@ -840,15 +1119,17 @@ export function registerDevRoutes(app: Express) {
         action: "dev.manage_org",
         resourceType: "organization",
         resourceId: orgId,
-        details: { as: admin.id, role: admin.role },
+        details: { as: admin.id, role: admin.role, ...(org.suspendedAt ? { orgSuspended: true } : {}) },
         riskLevel: "high",
       });
       await auditSsoBreakGlass(orgId, me.id, { via: "manage-org", as: admin.id });
+      // The operator may inspect a tenant they suspended (server/org-suspension.ts).
+      permitSuspendedOrgEntry(req);
       const body = await swappedUserBody(admin);
       req.login(admin as unknown as Express.User, (err) => {
         if (err) return next(err);
         beginImpersonation(req.session, me); // /api/dev/impersonate/stop returns here (bound to me's password generation)
-        res.json({ ...body, orgCode: org.code, orgName: org.name });
+        res.json({ ...body, orgCode: org.code, orgName: org.name, orgSuspended: !!org.suspendedAt });
       });
     },
   );

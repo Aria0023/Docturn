@@ -444,9 +444,9 @@ describe("F3 — org delete cascades attachments and preserves compliance histor
 
     // Previously 409 org_has_linked_records — message_attachments was never in
     // the cascade, so any tenant that had uploaded a file was undeletable.
-    const del = await dev.delete(
-      "/api/dev/organizations/" + doomed.id + "?force=true",
-    );
+    const del = await dev
+      .delete("/api/dev/organizations/" + doomed.id + "?force=true")
+      .send({ confirmName: (await ctx.storage.getOrganization(doomed.id))!.name });
     expect(del.status).toBe(204);
     expect(await ctx.storage.getOrganization(doomed.id)).toBeUndefined();
     expect(await ctx.storage.getAttachment(doomed.id, att.id)).toBeUndefined();

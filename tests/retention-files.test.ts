@@ -202,7 +202,8 @@ describe("retention: files, orphans, module switch, setting validation", () => {
       organizationId: ctx.seedResult.platformOrgId, key: "blocker", value: 1, type: "number", updatedBy: chenId,
     });
     const { agent: dev } = await login(ctx.app, { orgCode: "DOCTURN", username: "dev" });
-    expect((await dev.delete("/api/dev/organizations/" + orgId + "?force=true")).status).toBe(409);
+    const confirmName = (await ctx.storage.getOrganization(orgId))!.name; // the server requires the typed name
+    expect((await dev.delete("/api/dev/organizations/" + orgId + "?force=true").send({ confirmName })).status).toBe(409);
     expect(await ctx.storage.getAttachment(orgId, sent.attachmentId)).toBeTruthy();
     expect(existsSync(fileOf(sent.ref))).toBe(true);
     expect(existsSync(fileOf(orphanRow!.dataBase64))).toBe(true);
@@ -211,7 +212,7 @@ describe("retention: files, orphans, module switch, setting validation", () => {
     // Blocker gone: the delete commits, and the tenant's ciphertext goes with it
     // (sent AND never-linked uploads).
     await ctx.handle.db.delete(orgSettings).where(eq(orgSettings.key, "blocker"));
-    await dev.delete("/api/dev/organizations/" + orgId + "?force=true").expect(204);
+    await dev.delete("/api/dev/organizations/" + orgId + "?force=true").send({ confirmName }).expect(204);
     expect(await ctx.storage.getOrganization(orgId)).toBeUndefined();
     expect(files()).toHaveLength(0);
   });

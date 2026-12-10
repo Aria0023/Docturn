@@ -217,7 +217,7 @@ describe("schedule #6: the admissions counter survives the auto-clean sweep", ()
     const hosp = await ctx.storage.createHospitalist({ organizationId: orgId, userId: u.id, specialty: "Hospital Medicine", currentPatientCount: 0, patientCap: 12, rotationOrder: 0, working: true, shiftType: "day" } as any);
     const p = await ctx.storage.createPatient({ organizationId: orgId, initials: "LG", roomNumber: "1", issueSummary: "x", specialty: "Cardiology", department: "Emergency", acuity: 3, status: "waiting", erDoctorId: null, assignedHospitalistId: null } as any);
     await ctx.storage.createAssignment({ organizationId: orgId, patientId: p.id, hospitalistId: hosp.id, erDoctorId: null, status: "pending", via: "manual", acceptedByUserId: null, expiresAt: new Date(Date.now() + 60_000) });
-    await dev.delete(`/api/dev/organizations/${orgId}?force=true`).expect(204);
+    await dev.delete(`/api/dev/organizations/${orgId}?force=true`).send({ confirmName: org.name }).expect(204);
     const left = await ctx.handle.db.execute(sql`SELECT count(*)::int AS n FROM admission_events WHERE organization_id = ${orgId}`);
     expect(((left as any).rows ?? left)[0].n).toBe(0);
   });

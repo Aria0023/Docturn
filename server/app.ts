@@ -11,7 +11,13 @@ import session from "express-session";
 import passport from "passport";
 import rateLimit from "express-rate-limit";
 import { actorContextMiddleware } from "./audit.js";
-import { authenticateCredentials, configurePassport } from "./auth.js";
+import {
+  auditSuspendedSignIn,
+  authenticateCredentials,
+  configurePassport,
+  ORG_SUSPENDED_BODY,
+  signInRefusedBySuspension,
+} from "./auth.js";
 import {
   ACCOUNT_RATE_LIMIT,
   AUTH_RATE_LIMIT,
@@ -251,6 +257,11 @@ export function createApp(opts: CreateAppOptions = {}): Express {
           String(password ?? ""),
         );
         if (!user) return res.status(401).json({ error: "invalid_credentials" });
+        // A suspended organization issues no token either (server/org-suspension.ts).
+        if (await signInRefusedBySuspension(user)) {
+          await auditSuspendedSignIn(user, "demo_token");
+          return res.status(403).json(ORG_SUSPENDED_BODY);
+        }
         res.json({ token: issueDemoToken(user), user: toSafeUser(user) });
       } catch {
         res.status(500).json({ error: "demo_login_failed" });
@@ -560,6 +571,10 @@ function errorCode(status: number, type?: string): string {
       return "unsupported_media_type";
     case "request.aborted":
       return "request_aborted";
+    // A session was asked for an account of a suspended organization
+    // (server/auth.ts serializeUser — e.g. a single sign-on callback).
+    case "organization.suspended":
+      return "organization_suspended";
   }
   switch (status) {
     case 400:

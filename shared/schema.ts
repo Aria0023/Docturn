@@ -114,6 +114,12 @@ export const organizations = pgTable("organizations", {
     .notNull()
     .default("lowest_census"),
   rotationIndex: integer("rotation_index").notNull().default(0),
+  // Operator suspension (developer console → Organizations). While set, nobody
+  // in the org can sign in, its sessions do not resolve and its SCIM / ADT
+  // tokens are refused (server/org-suspension.ts). The reason is the
+  // operator's own short note — never PHI.
+  suspendedAt: timestamp("suspended_at"),
+  suspendedReason: text("suspended_reason"),
 });
 
 export const users = pgTable(
@@ -323,6 +329,8 @@ export const messages = pgTable("messages", {
 }, (t) => ({
   // Thread pages are keyset-paginated by id (A.CON-SHO-65); mirrored in server/db.ts.
   conversationPage: index("messages_conversation_id_idx").on(t.conversationId, t.id),
+  // Per-organization usage counts (developer console); mirrored in server/db.ts.
+  orgCreated: index("messages_org_created_idx").on(t.organizationId, t.createdAt),
 }));
 
 /** Provenance stamped on a forwarded message (see messages.forwardedFrom). */
@@ -1115,6 +1123,30 @@ export const scimTokens = pgTable(
 );
 
 /**
+ * Password reuse history (org password policy, server/org-security.ts): the
+ * scrypt hashes a person's password USED to have, newest last, so a policy
+ * with "remember the last N" can refuse one of them. Hashes only — never a
+ * password. Rows go with the user (ON DELETE CASCADE).
+ */
+export const passwordHistory = pgTable(
+  "password_history",
+  {
+    id: serial("id").primaryKey(),
+    organizationId: integer("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    passwordHash: text("password_hash").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => ({
+    byUser: index("password_history_user_idx").on(t.userId, t.id),
+  }),
+);
+
+/**
  * Per-org session policy (module enterprise.sessionPolicy). NULL = the
  * platform default (SESSION_POLICY in server/config.ts). One row per org.
  */
@@ -1278,6 +1310,12 @@ export const billingPlans = pgTable(
     /** Module ids from shared/modules.ts that this plan includes. */
     moduleIds: jsonb("module_ids").$type<string[]>().notNull(),
     perSeatPriceCents: integer("per_seat_price_cents").notNull(),
+    /**
+     * Optional per-ROLE unit prices (role → integer cents per seat per month).
+     * A role that is absent is charged the plan price; 0 means that role's
+     * seats are free. Null / empty = one price for everybody.
+     */
+    rolePrices: jsonb("role_prices").$type<Record<string, number>>(),
     currency: text("currency").notNull().default("USD"),
     /** Listed on the public website's pricing section (/home). Off by default. */
     showOnWebsite: boolean("show_on_website").notNull().default(false),
@@ -1318,6 +1356,17 @@ export const orgContracts = pgTable(
     committedSeats: integer("committed_seats").notNull(),
     /** Overrides the plan's per-seat price for this hospital only. */
     priceOverrideCents: integer("price_override_cents"),
+    /** Per-role prices for this hospital only; wins over the plan's role prices. */
+    rolePriceOverrides: jsonb("role_price_overrides").$type<Record<string, number>>(),
+    /**
+     * While the contract's status is `trial`, days up to its end date are
+     * invoiced at 0. Off by default: a trial is then billed like any period.
+     */
+    trialFree: boolean("trial_free").notNull().default(false),
+    /** Percentage off the seat charges, in basis points (1250 = 12.5%). */
+    discountBps: integer("discount_bps").notNull().default(0),
+    /** Tax added to the invoice subtotal, in basis points (825 = 8.25%). */
+    taxRateBps: integer("tax_rate_bps").notNull().default(0),
     poNumber: text("po_number"),
     billingContactName: text("billing_contact_name"),
     billingContactEmail: text("billing_contact_email"),
@@ -1383,9 +1432,17 @@ export const billingInvoices = pgTable(
           unitCents: number;
           amountCents: number;
           citedDates: string[];
+          /**
+           * What the line is. Absent on older invoices = a seat charge.
+           * `discount` and `tax` carry the rate they were computed at, so a
+           * draft can be recomputed when an adjustment is added.
+           */
+          kind?: "seats" | "trial" | "discount" | "adjustment" | "tax";
+          rateBps?: number;
         }>
       >()
       .notNull(),
+    /** Everything except tax. `total_cents` = subtotal + the tax line. */
     subtotalCents: integer("subtotal_cents").notNull(),
     totalCents: integer("total_cents").notNull(),
     status: text("status", { enum: INVOICE_STATUSES }).notNull().default("draft"),
@@ -1592,6 +1649,8 @@ export const purchaseRequests = pgTable("purchase_requests", {
   term: text("term").notNull(),
   message: text("message"),
   status: text("status").notNull().default("new"),
+  /** The organization the operator created from this request, once converted. */
+  convertedOrgId: integer("converted_org_id"),
   sourceIp: text("source_ip"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -1807,7 +1866,13 @@ export const purchaseRequestCreateSchema = z.object({
   /** Honeypot: a hidden field people never fill. */
   website: z.string().max(200).optional(),
 });
-export const purchaseRequestPatchSchema = z.object({ status: z.enum(PURCHASE_STATUSES) });
+export const purchaseRequestPatchSchema = z
+  .object({
+    status: z.enum(PURCHASE_STATUSES),
+    /** Only with `converted`: the organization created from this request. */
+    orgId: z.number().int().positive().optional(),
+  })
+  .refine((v) => v.orgId == null || v.status === "converted", { message: "orgId only with converted", path: ["orgId"] });
 
 export type BillingPlan = typeof billingPlans.$inferSelect;
 export type InsertBillingPlan = typeof billingPlans.$inferInsert;
@@ -1827,13 +1892,33 @@ export type BillingEvent = typeof billingEvents.$inferSelect;
 const moduleIdSchema = z.string().refine((id) => MODULE_IDS.includes(id), {
   message: "unknown_module",
 });
-const billingDaySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD");
+const billingDaySchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD")
+  // A real calendar day: 2026-02-30 would otherwise slide into March.
+  .refine((d) => {
+    const t = new Date(d + "T00:00:00.000Z");
+    return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === d;
+  }, "not a calendar day");
+/** role → integer cents per seat per month. Billable roles only (never `developer`). */
+const rolePricesSchema = z
+  .record(z.string(), z.number().int().min(0).max(100_000_000))
+  .refine((m) => Object.keys(m).every((r) => r !== "developer" && (ROLES as readonly string[]).includes(r)), {
+    message: "unknown_role",
+  });
+/** A percentage 0–100 with at most two decimals (stored as basis points). */
+const percentSchema = z
+  .number()
+  .min(0)
+  .max(100)
+  .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, { message: "at most two decimals" });
 
 export const billingPlanCreateSchema = z.object({
   code: z.string().min(2).max(60).regex(/^[a-z0-9][a-z0-9._-]*$/, "lower-case code"),
   name: z.string().min(1).max(120),
   moduleIds: z.array(moduleIdSchema).max(MODULE_IDS.length),
   perSeatPriceCents: z.number().int().min(0).max(100_000_000),
+  rolePrices: rolePricesSchema.nullable().optional(),
   currency: z.enum(BILLING_CURRENCIES),
   showOnWebsite: z.boolean().optional(),
 });
@@ -1849,6 +1934,10 @@ export const orgContractPutSchema = z
     endDate: billingDaySchema.nullable().optional(),
     committedSeats: z.number().int().min(0).max(1_000_000),
     priceOverrideCents: z.number().int().min(0).max(100_000_000).nullable().optional(),
+    rolePriceOverrides: rolePricesSchema.nullable().optional(),
+    trialFree: z.boolean().optional(),
+    discountPercent: percentSchema.optional(),
+    taxRatePercent: percentSchema.optional(),
     poNumber: z.string().max(80).nullable().optional(),
     billingContactName: z.string().max(120).nullable().optional(),
     billingContactEmail: z.string().email().max(200).nullable().optional(),
@@ -1868,6 +1957,17 @@ export const invoiceGenerateSchema = z
     periodEnd: billingDaySchema,
   })
   .refine((v) => v.periodEnd >= v.periodStart, { message: "periodEnd must not precede periodStart", path: ["periodEnd"] });
+
+/** A one-off credit (negative) or charge (positive) on a DRAFT invoice. */
+export const invoiceAdjustmentSchema = z.object({
+  description: z.string().trim().min(3).max(200),
+  amountCents: z
+    .number()
+    .int()
+    .min(-100_000_000)
+    .max(100_000_000)
+    .refine((n) => n !== 0, { message: "must not be zero" }),
+});
 
 export const invoiceVoidSchema = z.object({ reason: z.string().min(3).max(300) });
 export const invoicePaidSchema = z.object({ reference: z.string().max(200).nullable().optional() });
@@ -2110,6 +2210,8 @@ export const devCreateUserSchema = z.object({
   username: z.string().min(3),
   phone: z.string().optional(),
   credential: z.enum(CREDENTIAL).optional(),
+  // What the person does, as the hospital words it; grants nothing.
+  jobTitle: z.string().trim().max(60).regex(/^[^\u0000-\u001f\u007f-\u009f]*$/).optional(),
   specialty: z.string().optional(),
   patientCap: z.number().int().min(1).max(50).optional(),
   shiftType: z.enum(SHIFT_TYPE).optional(),

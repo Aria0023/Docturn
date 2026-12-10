@@ -25,6 +25,7 @@ import { storage } from "../storage.js";
  *   POST  /api/public/purchase-request    an order request (no session)
  *   GET   /api/dev/purchase-requests      operator: every request
  *   PATCH /api/dev/purchase-requests/:id  operator: new → contacted → converted / declined
+ *                                         (`converted` may carry the orgId created from it)
  *
  * A hospital cannot click-buy: a purchase needs an order form and a signed
  * BAA. "Purchase" therefore files a real request the operator turns into a
@@ -41,7 +42,11 @@ function siteDir(): string | null {
   return candidates.find((d) => existsSync(join(d, "index.html"))) ?? null;
 }
 
-export function publicPurchaseRequest(r: PurchaseRequest) {
+export function publicPurchaseRequest(
+  r: PurchaseRequest,
+  /** The organization created from this request, when it still exists. */
+  convertedOrg: { id: number; code: string; name: string } | null = null,
+) {
   return {
     id: r.id,
     organizationName: r.organizationName,
@@ -54,6 +59,8 @@ export function publicPurchaseRequest(r: PurchaseRequest) {
     term: r.term,
     message: r.message,
     status: r.status,
+    convertedOrgId: r.convertedOrgId ?? null,
+    convertedOrg: convertedOrg ? { id: convertedOrg.id, code: convertedOrg.code, name: convertedOrg.name } : null,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };
@@ -151,7 +158,10 @@ export function registerWebsiteRoutes(app: Express) {
 
   app.get("/api/dev/purchase-requests", requireAuth, requireRole("developer"), async (_req, res) => {
     const rows = await storage().listPurchaseRequests();
-    res.json({ requests: rows.map(publicPurchaseRequest) });
+    const orgs = new Map((await storage().listOrganizations()).map((o) => [o.id, o]));
+    res.json({
+      requests: rows.map((r) => publicPurchaseRequest(r, r.convertedOrgId ? orgs.get(r.convertedOrgId) ?? null : null)),
+    });
   });
 
   app.patch("/api/dev/purchase-requests/:id", requireAuth, requireRole("developer"), async (req, res) => {
@@ -160,7 +170,23 @@ export function registerWebsiteRoutes(app: Express) {
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "validation_error" });
     const parsed = purchaseRequestPatchSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "validation_error" });
-    const saved = await storage().setPurchaseRequestStatus(id, parsed.data.status);
+    // "Converted" may name the organization the operator created from this
+    // request, so the list links to it. It must be a real hospital — never
+    // the platform's own organization — and a request is linked only once.
+    let org: Awaited<ReturnType<ReturnType<typeof storage>["getOrganization"]>>;
+    if (parsed.data.orgId != null) {
+      const existing = await storage().getPurchaseRequest(id);
+      if (!existing) return res.status(404).json({ error: "not_found" });
+      org = await storage().getOrganization(parsed.data.orgId);
+      if (!org || org.code === PLATFORM_ORG_CODE) return res.status(400).json({ error: "unknown_organization" });
+      if (existing.convertedOrgId != null && existing.convertedOrgId !== org.id) {
+        return res.status(409).json({
+          error: "already_converted",
+          message: "This request is already linked to an organization. Nothing was changed.",
+        });
+      }
+    }
+    const saved = await storage().setPurchaseRequestStatus(id, parsed.data.status, org?.id);
     if (!saved) return res.status(404).json({ error: "not_found" });
     await appendAudit({
       organizationId: me.organizationId,
@@ -168,9 +194,10 @@ export function registerWebsiteRoutes(app: Express) {
       action: "website.purchase_request_status",
       resourceType: "purchase_request",
       resourceId: id,
-      details: { status: saved.status },
-      riskLevel: "low",
+      details: { status: saved.status, ...(org ? { orgId: org.id } : {}) },
+      riskLevel: org ? "medium" : "low",
     });
-    res.json({ request: publicPurchaseRequest(saved) });
+    const linked = saved.convertedOrgId ? await storage().getOrganization(saved.convertedOrgId) : undefined;
+    res.json({ request: publicPurchaseRequest(saved, linked ?? null) });
   });
 }

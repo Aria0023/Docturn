@@ -1,6 +1,8 @@
 import type { Express, Request, Response } from "express";
-import type { Role, User } from "@shared/schema";
-import { endSessionsOfDeactivatedUser, issueTemporaryPassword, rotatePassword } from "../auth.js";
+import { z } from "zod";
+import { CREDENTIAL, MAX_DISPLAY_NAME_LENGTH, MAX_USERNAME_LENGTH, USERNAME_PATTERN, type Role, type User } from "@shared/schema";
+import { endSessionsOfDeactivatedUser, issueTemporaryPassword, isUniqueViolation, rotatePassword } from "../auth.js";
+import { normalizeUsername } from "../usernames.js";
 import { appendAudit } from "../audit.js";
 import { checkSeatAvailability, seatRefusalBody } from "../billing/entitlements.js";
 import { isBillableSeatRole } from "@shared/billing";
@@ -75,6 +77,28 @@ function publicRow(
     jobTitle: u.jobTitle ?? null,
     disabled: !!u.disabledAt,
     mustChangePassword: !!u.mustChangePassword,
+  };
+}
+
+const NO_CONTROL = /^[^\u0000-\u001f\u007f-\u009f]*$/;
+/** What PATCH /api/accounts/:id/profile accepts. "" / null clears credential and job title. */
+const profilePatchSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(MAX_DISPLAY_NAME_LENGTH).regex(NO_CONTROL),
+    // The same shape self-registration accepts (shared/schema.ts).
+    username: z.string().trim().min(3).max(MAX_USERNAME_LENGTH).regex(USERNAME_PATTERN),
+    credential: z.union([z.enum(CREDENTIAL), z.literal(""), z.null()]),
+    jobTitle: z.union([z.string().trim().max(60).regex(NO_CONTROL), z.null()]),
+  })
+  .partial();
+
+function publicProfile(u: User) {
+  return {
+    id: u.id,
+    name: u.displayName,
+    username: u.username,
+    credential: u.credential ?? null,
+    jobTitle: u.jobTitle ?? null,
   };
 }
 
@@ -319,6 +343,70 @@ export function registerAccountRoutes(app: Express) {
       riskLevel: "low",
     });
     res.json({ ok: true, id: target.id, jobTitle: jobTitle || null });
+  });
+
+  /**
+   * Edit a person's profile: display name, username, credential, job title.
+   * The hospitalist DIRECTOR's (own org) or the operator's (any org) — the
+   * same two who may change a role; an ER director keeps the job-title route.
+   * None of it grants anything: the role is not touched here. The username
+   * stays unique within the organization (case-insensitively, exactly as at
+   * creation) → 409 `username_taken`. A username is what the person types at
+   * sign-in and what an identity provider matches on, so a change is filed at
+   * medium risk with the old and the new one; their sessions are not ended
+   * (a session is bound to the account, not to its username).
+   */
+  app.patch("/api/accounts/:id/profile", requireAuth, requireRole("director", "developer"), async (req, res) => {
+    const me = currentUser(req);
+    const target = await reachableTarget(req, res);
+    if (!target) return;
+    const parsed = profilePatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: "validation_error", field: String(parsed.error.issues[0]?.path[0] ?? "") });
+    }
+    const b = parsed.data;
+    const patch: Partial<User> = {};
+    if (b.displayName !== undefined && b.displayName !== target.displayName) patch.displayName = b.displayName;
+    if (b.username !== undefined) {
+      const username = normalizeUsername(b.username);
+      if (username !== target.username) patch.username = username;
+    }
+    if (b.credential !== undefined && (b.credential || null) !== (target.credential ?? null)) {
+      patch.credential = b.credential || null;
+    }
+    if (b.jobTitle !== undefined && (b.jobTitle || null) !== (target.jobTitle ?? null)) patch.jobTitle = b.jobTitle || null;
+    // Nothing known to change (empty body or only unknown keys) is the
+    // caller's mistake; the same values again is simply "unchanged".
+    if (Object.keys(b).length === 0) return res.status(400).json({ error: "validation_error", field: "" });
+    if (Object.keys(patch).length === 0) {
+      return res.json({ ok: true, id: target.id, changed: false, user: publicProfile(target) });
+    }
+    if (patch.username !== undefined) {
+      const dup = await storage().getUserByUsername(target.organizationId, patch.username);
+      if (dup && dup.id !== target.id) return res.status(409).json({ error: "username_taken" });
+    }
+    let updated: User | undefined;
+    try {
+      updated = await storage().updateUser(target.id, patch);
+    } catch (err) {
+      // Two administrators picking the same username at once: the unique index decides.
+      if (isUniqueViolation(err)) return res.status(409).json({ error: "username_taken" });
+      throw err;
+    }
+    if (!updated) return res.status(404).json({ error: "not_found" });
+    await appendAudit({
+      organizationId: target.organizationId,
+      userId: me.id,
+      action: "account.profile_update",
+      resourceType: "user",
+      resourceId: target.id,
+      details: {
+        fields: Object.keys(patch).sort(),
+        ...(patch.username !== undefined ? { previousUsername: target.username, username: patch.username } : {}),
+      },
+      riskLevel: patch.username !== undefined ? "medium" : "low",
+    });
+    res.json({ ok: true, id: target.id, changed: true, user: publicProfile(updated) });
   });
 
   // Administrative MFA reset for a locked-out clinician (lost phone, no backup

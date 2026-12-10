@@ -3,6 +3,7 @@ import { isModuleEnabled } from "../modules.js";
 import type { Express, Request, Response } from "express";
 import { appendAudit, logPhiAccess } from "../audit.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
+import { requireCapability } from "../capabilities.js";
 import { storage } from "../storage.js";
 import { epicConfigFor } from "../services/schedule-sources/epic-fhir.js";
 import {
@@ -235,7 +236,7 @@ export function registerReportingRoutes(app: Express) {
     }
   };
   app.post("/api/reporting/run", requireAuth, requireRole(...ROLES), run("json"));
-  app.post("/api/reporting/export", requireAuth, requireRole(...ROLES), run("csv"));
+  app.post("/api/reporting/export", requireAuth, requireRole(...ROLES), requireCapability("reports.export"), run("csv"));
 
   // The patient lists the hospital's connected Epic app can see (titles only).
   app.get("/api/reporting/ehr/lists", requireAuth, requireRole(...ROLES), async (req, res) => {

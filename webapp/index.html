@@ -240,6 +240,8 @@
 <script type="text/babel" src="/PatientBoard.jsx"></script>
 <script type="text/babel" src="/DeveloperDashboard.jsx"></script>
 <script type="text/babel" data-lazy src="/OrgConfig.jsx"></script>
+<script type="text/babel" data-lazy src="/OrgSecurity.jsx"></script>
+<script type="text/babel" data-lazy src="/DevPermissions.jsx"></script>
 <script type="text/babel" data-lazy src="/ComplianceOverview.jsx"></script>
 <script type="text/babel" data-lazy src="/SupportDirectory.jsx"></script>
 <script type="text/babel" src="/Compliance.jsx"></script>
@@ -384,6 +386,8 @@ const NAV = {
     { id: "demo-access", label: "Demo access", icon: "lock-keyhole" },
     { id: "settings",   label: "Organization config", icon: "sliders-horizontal" },
     { id: "users",      label: "Users by org", icon: "life-buoy" },
+    // Generated from the server's capability table (GET /api/permissions).
+    { id: "permissions", label: "Roles & permissions", icon: "key-round" },
     { id: "compliance", label: "Compliance", icon: "shield-check" },
     { id: "compliance-monitor", label: "Compliance monitor", icon: "shield-check" },
     { id: "appearance", label: "Appearance",      icon: "palette" },
@@ -937,7 +941,10 @@ function App() {
   else if (nav === "compliance" && role === "developer") screen = <ComplianceOverview onOpenOrg={(code) => { a.selectOrg(code); a.setNav("settings"); }} />;
   else if (nav === "compliance") screen = <Compliance audit={st.audit} phiLog={st.phiLog} auditCount={st.auditCount} phiCount={st.phiAccessCount} scope={st.auditScope || (role === "director" || role === "er_director" ? "org" : "mine")} error={st.auditError} onLoad={a.loadComplianceTrail} onExport={a.exportAuditTrail} />;
   else if (nav === "users") screen = <SupportDirectory users={st.devUsers} organizations={st.orgs} roleColors={st.roleColors} onImpersonate={a.impersonate} />;
-  else if (nav === "roles") screen = <RoleManagement />;
+  // Directors: the role list, then the server's permission matrix for their
+  // own organization (a hospitalist director may narrow it; an ER director reads it).
+  else if (nav === "roles") screen = (role === "director" || role === "er_director") ? <React.Fragment><RoleManagement /><DevPermissions /></React.Fragment> : <RoleManagement />;
+  else if (nav === "permissions" && (role === "developer" || role === "director")) screen = <DevPermissions />;
   else if (nav === "consult") screen = <ConsultServices />;
   else if (nav === "oncall") screen = <OnCallBoard />;
   else if (nav === "approvals") screen = <RegistrationApprovals registrations={st.registrations || []} onApprove={a.approveRegistration} onDeny={a.denyRegistration} onRefresh={a.refreshRegistrations} />;

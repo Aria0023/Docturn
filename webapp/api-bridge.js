@@ -2303,6 +2303,8 @@
         // nobody in. Say that, not "wrong password" — the password may well
         // have been right (the server checks it first, then refuses).
         : why === "sso_required" ? "Your organization signs in through its own single sign-on. Use the \u201cSign in with\u2026\u201d button above."
+        : why === "organization_suspended" ? "This organization's access to DocTurn is suspended. Contact your DocTurn administrator."
+        : why === "network_not_allowed" ? "Your organization only allows sign-in from its own network. Connect to it and try again."
         : e && e.status === 429 ? "Too many sign-in attempts. Wait a few minutes and try again."
         : "Wrong organization code, username or password.";
       if (role === "developer" && synthetic && why !== "insecure_transport" && why !== "sso_required") msg += " " + devAccountHint();

@@ -383,7 +383,9 @@ for (const width of [375, 390, 430]) {
   const dev = await open(BASE, 390, "DOCTURN", "dev");
   await nav(dev.page, "enterprise", 1200);
   const tabs = await dev.page.$$eval("button[aria-pressed]", (els) => els.map((e) => e.textContent.trim()));
-  rec("G: Platform tabs are Security / Integrations / Compliance only", JSON.stringify(tabs) === '["Security","Integrations","Compliance"]', JSON.stringify(tabs));
+  // Modules ("apply to all organizations") and Broadcast (a platform notice)
+  // are server-backed operator actions, proven by scripts/dev-security-check.mjs.
+  rec("G: Platform tabs are Security / Modules / Broadcast / Integrations / Compliance only", JSON.stringify(tabs) === '["Security","Modules","Broadcast","Integrations","Compliance"]', JSON.stringify(tabs));
   const allText = [];
   for (const t of ["Security", "Integrations", "Compliance"]) { await clickText(dev.page, "button[aria-pressed]", new RegExp("^" + t + "$")); await sleep(900); allText.push(await text(dev.page)); }
   const joined = allText.join("\n");

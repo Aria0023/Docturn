@@ -1,7 +1,9 @@
 import express, { type Express } from "express";
 import { appendAudit } from "../audit.js";
 import { isModuleEnabled } from "../modules.js";
-import { currentUser, requireAuth, requireRole } from "../rbac.js";
+import { isOrgSuspended } from "../org-suspension.js";
+import { targetOrg } from "../org-target.js";
+import { requireAuth, requireRole } from "../rbac.js";
 import { broadcastAssignmentChange } from "../services/notifications.js";
 import { storage } from "../storage.js";
 import {
@@ -30,30 +32,43 @@ import {
  */
 export function registerAdtRoutes(app: Express) {
   const managers = requireRole("director", "developer");
+  // `?orgId=` (server/org-target.ts): a developer manages a hospital's token
+  // on its behalf — measured against THAT hospital's module, audited in its
+  // trail. /api/dev/ehr/adt-token is the operator's path, outside the central
+  // module gate (which measures the caller's own organization).
+  const TOKEN_PATHS = ["/api/ehr/adt/token", "/api/dev/ehr/adt-token"];
 
-  app.get("/api/ehr/adt/token", requireAuth, managers, async (req, res) => {
-    const s = await readAdtState(storage(), currentUser(req).organizationId);
-    res.json({ connected: !!s.tokenHash, createdAt: s.createdAt, lastMessageAt: s.lastMessageAt, lastEvent: s.lastEvent, received: s.received, rejected: s.rejected });
+  app.get(TOKEN_PATHS, requireAuth, managers, async (req, res) => {
+    const t = await targetOrg(req, res, { module: ADT_MODULE });
+    if (!t) return;
+    const s = await readAdtState(storage(), t.org.id);
+    res.json({ orgId: t.org.id, connected: !!s.tokenHash, createdAt: s.createdAt, lastMessageAt: s.lastMessageAt, lastEvent: s.lastEvent, received: s.received, rejected: s.rejected });
   });
 
-  app.post("/api/ehr/adt/token", requireAuth, managers, async (req, res) => {
-    const me = currentUser(req);
-    const replaced = !!(await readAdtState(storage(), me.organizationId)).tokenHash;
-    const token = await issueAdtToken(storage(), me.organizationId, me.id);
+  app.post(TOKEN_PATHS, requireAuth, managers, async (req, res) => {
+    const t = await targetOrg(req, res, { module: ADT_MODULE });
+    if (!t) return;
+    const { me } = t;
+    const orgId = t.org.id;
+    const replaced = !!(await readAdtState(storage(), orgId)).tokenHash;
+    const token = await issueAdtToken(storage(), orgId, me.id);
     await appendAudit({
-      organizationId: me.organizationId, userId: me.id, action: "ehr.adt_token_issue", resourceType: "organization",
-      resourceId: me.organizationId, details: { replaced }, riskLevel: "high",
+      organizationId: orgId, userId: me.id, action: "ehr.adt_token_issue", resourceType: "organization",
+      resourceId: orgId, details: { replaced, ...(t.cross ? { byOperator: true } : {}) }, riskLevel: "high",
     });
     res.setHeader("Cache-Control", "no-store");
     res.status(201).json({ token });
   });
 
-  app.delete("/api/ehr/adt/token", requireAuth, managers, async (req, res) => {
-    const me = currentUser(req);
-    await revokeAdtToken(storage(), me.organizationId, me.id);
+  app.delete(TOKEN_PATHS, requireAuth, managers, async (req, res) => {
+    const t = await targetOrg(req, res, { module: ADT_MODULE });
+    if (!t) return;
+    const { me } = t;
+    const orgId = t.org.id;
+    await revokeAdtToken(storage(), orgId, me.id);
     await appendAudit({
-      organizationId: me.organizationId, userId: me.id, action: "ehr.adt_token_revoke", resourceType: "organization",
-      resourceId: me.organizationId, details: {}, riskLevel: "high",
+      organizationId: orgId, userId: me.id, action: "ehr.adt_token_revoke", resourceType: "organization",
+      resourceId: orgId, details: t.cross ? { byOperator: true } : {}, riskLevel: "high",
     });
     res.status(204).end();
   });
@@ -66,6 +81,9 @@ export function registerAdtRoutes(app: Express) {
     const orgId = m ? await orgForAdtToken(storage(), m[1]!) : null;
     // Unknown token and switched-off module look the same from outside.
     if (orgId == null || !(await isModuleEnabled(orgId, ADT_MODULE))) return hl7("AR", 401, "not authorized");
+    // A suspended organization's feed is refused (server/org-suspension.ts):
+    // nothing is applied and nothing is counted until it is reactivated.
+    if (await isOrgSuspended(orgId)) return hl7("AR", 403, "organization suspended");
     // Every message in the body is applied, in order. All of them are read
     // first, so a body with one unreadable message changes nothing.
     const identityOn = await isModuleEnabled(orgId, "patients.identity");

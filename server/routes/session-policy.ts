@@ -11,6 +11,7 @@ import {
   storedSessionPolicy,
 } from "../session-policy.js";
 import { storage } from "../storage.js";
+import { targetOrg } from "../org-target.js";
 
 /**
  * The director's session-policy card and "sign out everywhere"
@@ -18,7 +19,23 @@ import { storage } from "../storage.js";
  * off). The enforcement itself is server/session-policy.ts (every `/api`
  * request and the WebSocket upgrade) and server/auth.ts
  * (`resolveSessionUser`, for the per-user epoch).
+ *
+ * The three card routes take `?orgId=` (server/org-target.ts): a developer
+ * may set a hospital's policy on its behalf — the module is then measured
+ * against THAT hospital and the audit row lands in its trail naming the
+ * operator; anyone else naming another organization gets 404.
  */
+const MODULE = "enterprise.sessionPolicy";
+/**
+ * The card is served on two paths. The central module gate (server/modules.ts
+ * GATE_TABLE) measures /api/org/session-policy against the CALLER's
+ * organization — for the operator that is the platform organization, which
+ * says nothing about the hospital being configured. /api/dev/org/… is the
+ * operator's path: outside that table, so the only module check is the one
+ * each handler makes against the TARGET (targetOrg { module }), which both
+ * paths run.
+ */
+const CARD_PATHS = ["/api/org/session-policy", "/api/dev/org/session-policy"];
 
 const POLICY_ROLES = ["director", "developer"] as const;
 
@@ -57,10 +74,12 @@ export function registerSessionPolicyRoutes(app: Express) {
   // The card: what is stored, what is in force, and the bounds it may choose
   // inside — all from the server, so the card can never offer a value the
   // server would clamp.
-  app.get("/api/org/session-policy", requireAuth, requireRole(...POLICY_ROLES), async (req, res) => {
-    const me = currentUser(req);
-    const stored = await storedSessionPolicy(me.organizationId);
+  app.get(CARD_PATHS, requireAuth, requireRole(...POLICY_ROLES), async (req, res) => {
+    const t = await targetOrg(req, res, { module: MODULE });
+    if (!t) return;
+    const stored = await storedSessionPolicy(t.org.id);
     res.json({
+      orgId: t.org.id,
       stored: !!stored,
       policy: stored ?? { idleMinutes: null, maxConcurrent: null, absoluteHours: null },
       effective: effectiveFrom(stored),
@@ -68,54 +87,60 @@ export function registerSessionPolicyRoutes(app: Express) {
     });
   });
 
-  app.put("/api/org/session-policy", requireAuth, requireRole(...POLICY_ROLES), async (req, res) => {
-    const me = currentUser(req);
+  app.put(CARD_PATHS, requireAuth, requireRole(...POLICY_ROLES), async (req, res) => {
     const parsed = sessionPolicySchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "validation_error" });
-    const current = await storedSessionPolicy(me.organizationId);
+    const t = await targetOrg(req, res, { module: MODULE });
+    if (!t) return;
+    const { me } = t;
+    const orgId = t.org.id;
+    const current = await storedSessionPolicy(orgId);
     const next = {
       idleMinutes: parsed.data.idleMinutes !== undefined ? parsed.data.idleMinutes : current?.idleMinutes ?? null,
       maxConcurrent: parsed.data.maxConcurrent !== undefined ? parsed.data.maxConcurrent : current?.maxConcurrent ?? null,
       absoluteHours: parsed.data.absoluteHours !== undefined ? parsed.data.absoluteHours : current?.absoluteHours ?? null,
     };
     await storage().upsertOrgSessionPolicy({
-      organizationId: me.organizationId,
+      organizationId: orgId,
       idleMinutes: next.idleMinutes,
       maxConcurrent: next.maxConcurrent,
       absoluteHours: next.absoluteHours,
       updatedBy: me.id,
     });
-    invalidateSessionPolicy(me.organizationId);
+    invalidateSessionPolicy(orgId);
     await appendAudit({
-      organizationId: me.organizationId,
+      organizationId: orgId,
       userId: me.id,
       action: "org.session_policy_set",
       resourceType: "organization",
-      resourceId: me.organizationId,
-      details: { ...next },
+      resourceId: orgId,
+      details: { ...next, ...(t.cross ? { byOperator: true } : {}) },
       riskLevel: "medium",
     });
-    res.json({ stored: true, policy: next, effective: effectiveFrom(next), limits: SESSION_POLICY_BOUNDS });
+    res.json({ orgId, stored: true, policy: next, effective: effectiveFrom(next), limits: SESSION_POLICY_BOUNDS });
   });
 
   // Back to the platform default (today's 15-minute idle timeout, no session
   // cap, no absolute maximum).
-  app.delete("/api/org/session-policy", requireAuth, requireRole(...POLICY_ROLES), async (req, res) => {
-    const me = currentUser(req);
-    const existed = await storage().deleteOrgSessionPolicy(me.organizationId);
-    invalidateSessionPolicy(me.organizationId);
+  app.delete(CARD_PATHS, requireAuth, requireRole(...POLICY_ROLES), async (req, res) => {
+    const t = await targetOrg(req, res, { module: MODULE });
+    if (!t) return;
+    const { me } = t;
+    const orgId = t.org.id;
+    const existed = await storage().deleteOrgSessionPolicy(orgId);
+    invalidateSessionPolicy(orgId);
     if (existed) {
       await appendAudit({
-        organizationId: me.organizationId,
+        organizationId: orgId,
         userId: me.id,
         action: "org.session_policy_cleared",
         resourceType: "organization",
-        resourceId: me.organizationId,
-        details: {},
+        resourceId: orgId,
+        details: t.cross ? { byOperator: true } : {},
         riskLevel: "medium",
       });
     }
-    res.json({ stored: false, policy: { idleMinutes: null, maxConcurrent: null, absoluteHours: null }, effective: effectiveFrom(null), limits: SESSION_POLICY_BOUNDS });
+    res.json({ orgId, stored: false, policy: { idleMinutes: null, maxConcurrent: null, absoluteHours: null }, effective: effectiveFrom(null), limits: SESSION_POLICY_BOUNDS });
   });
 
   // Self-service: "sign out everywhere else". THIS session continues — it is

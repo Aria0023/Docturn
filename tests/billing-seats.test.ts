@@ -175,7 +175,7 @@ describe("seat snapshots", () => {
     expect(await ctx.storage.listSeatSnapshots(doomed.id, 10)).toHaveLength(1);
 
     const { agent: dev } = await login(ctx.app, { orgCode: "DOCTURN", username: "dev" });
-    await dev.delete(`/api/dev/organizations/${doomed.id}?force=true`).expect(204);
+    await dev.delete(`/api/dev/organizations/${doomed.id}?force=true`).send({ confirmName: doomed.name }).expect(204);
 
     expect(await ctx.storage.getOrganization(doomed.id)).toBeUndefined();
     expect(await ctx.storage.listSeatSnapshots(doomed.id, 10)).toEqual([]);

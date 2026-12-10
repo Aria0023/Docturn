@@ -14,8 +14,10 @@ import {
   parseSessionPrincipal,
   resolveImpersonator,
   resolveSessionUser,
+  sessionIsBorrowed,
 } from "../auth.js";
 import { applySessionPolicy, sidHashOf, type SessionEndReason } from "../session-policy.js";
+import { upgradeNetworkAllowed } from "../org-security.js";
 
 /**
  * WebSocket server mounted at /ws. On connect it runs the SAME express-session
@@ -66,6 +68,7 @@ const REVOCATION_CLOSE_REASON: Record<string, string> = {
   session_evicted: "session_evicted",
   session_expired: "session_expired",
   sign_out_everywhere: "signed_out_everywhere",
+  organization_suspended: "organization_suspended",
 };
 
 /** RFC 6455 "Service Restart": the server is going away; reconnect later. */
@@ -432,7 +435,10 @@ export class WsHub implements WsFanout {
           // Passport's deserializeUser, so the realtime feed can never outlive
           // the HTTP session (deactivation, password change/reset)…
           const principal = parseSessionPrincipal(r.session?.passport?.user);
-          const user = await resolveSessionUser(r.session?.passport?.user);
+          // (A borrowed session alone resolves in a suspended organization.)
+          const user = await resolveSessionUser(r.session?.passport?.user, {
+            borrowed: sessionIsBorrowed(r.session),
+          });
           if (!user) return resolve(null);
           // …including, for a borrowed session, the developer behind it.
           const imp = await resolveImpersonator(r.session, principal?.iat ?? 0);
@@ -449,6 +455,10 @@ export class WsHub implements WsFanout {
             borrowed: imp.state === "ok",
           });
           if (decision.endedBecause) return resolve({ ended: decision.endedBecause });
+          // The organization's network allow-list (server/org-security.ts)
+          // applies to the socket as it does to every HTTP request; the
+          // operator's borrowed session is exempt there and here.
+          if (imp.state !== "ok" && !(await upgradeNetworkAllowed(user.organizationId, req))) return resolve(null);
           resolve({
             userId: user.id,
             organizationId: user.organizationId,

@@ -500,7 +500,7 @@ describe("A.CON-SHO-39 — high-risk audit rows always carry an organization", (
     const devId = ctx.seedResult.userIds.dev!;
     const { org } = await makeDoomedTenant();
 
-    await dev.delete("/api/dev/organizations/" + org.id + "?force=true").expect(204);
+    await dev.delete("/api/dev/organizations/" + org.id + "?force=true").send({ confirmName: org.name }).expect(204);
 
     // Readable where the operator's own trail lives…
     const row = (await audit(platformId)).find((a) => a.action === "dev.org_delete");
@@ -563,7 +563,7 @@ describe("A.CON-SHO-32 — tenant delete is atomic and complete", () => {
       method: "GET",
     });
 
-    await dev.delete("/api/dev/organizations/" + org.id + "?force=true").expect(204);
+    await dev.delete("/api/dev/organizations/" + org.id + "?force=true").send({ confirmName: org.name }).expect(204);
 
     expect(await ctx.storage.getOrganization(org.id)).toBeUndefined();
     expect(await ctx.handle.db.select().from(users).where(eq(users.organizationId, org.id))).toHaveLength(0);
@@ -613,7 +613,7 @@ describe("A.CON-SHO-32 — tenant delete is atomic and complete", () => {
       organizationId: ctx.seedResult.orgId, key: "blocker", value: 1, type: "number", updatedBy: user.id,
     });
 
-    const res = await dev.delete("/api/dev/organizations/" + org.id + "?force=true");
+    const res = await dev.delete("/api/dev/organizations/" + org.id + "?force=true").send({ confirmName: org.name });
     expect(res.status).toBe(409);
     expect(res.body.error).toBe("org_has_linked_records");
 
@@ -640,7 +640,7 @@ describe("A.CON-SHO-32 — tenant delete is atomic and complete", () => {
     // Once the blocker is gone the same delete succeeds — the org was never
     // left in an undeletable half-state.
     await ctx.handle.db.delete(orgSettings).where(eq(orgSettings.key, "blocker"));
-    await dev.delete("/api/dev/organizations/" + org.id + "?force=true").expect(204);
+    await dev.delete("/api/dev/organizations/" + org.id + "?force=true").send({ confirmName: org.name }).expect(204);
     expect(await ctx.storage.getOrganization(org.id)).toBeUndefined();
     expect(await ctx.storage.countRetainedComplianceRecords(org.id)).toBeGreaterThanOrEqual(2);
   });
@@ -675,7 +675,7 @@ describe("A.CON-SHO-32 — tenant delete is atomic and complete", () => {
       (await ctx.handle.db.select().from(pinUnlockFailures).where(inArray(pinUnlockFailures.userId, ids))).length;
     expect(await count()).toBe(7);
 
-    await dev.delete("/api/dev/organizations/" + org.id + "?force=true").expect(204);
+    await dev.delete("/api/dev/organizations/" + org.id + "?force=true").send({ confirmName: org.name }).expect(204);
 
     expect(await ctx.storage.getOrganization(org.id)).toBeUndefined();
     expect(await count()).toBe(0);
@@ -705,7 +705,7 @@ describe("A.CON-SHO-32 — tenant delete is atomic and complete", () => {
       (await ctx.handle.db.select().from(userThemePrefs).where(eq(userThemePrefs.userId, user.id))).length;
     expect(await count()).toBe(5);
 
-    await dev.delete("/api/dev/organizations/" + org.id + "?force=true").expect(204);
+    await dev.delete("/api/dev/organizations/" + org.id + "?force=true").send({ confirmName: org.name }).expect(204);
 
     expect(await ctx.storage.getOrganization(org.id)).toBeUndefined();
     expect(await ctx.storage.getUserById(user.id)).toBeUndefined();

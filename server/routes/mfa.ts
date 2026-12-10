@@ -2,7 +2,15 @@ import type { Express, Request, Response } from "express";
 import { completeLoginSchema, mfaVerifySchema, toSafeUser } from "@shared/schema";
 import type { User } from "@shared/schema";
 import { appendAudit } from "../audit.js";
-import { clearPendingMfa, resolvePendingMfa, verifyPassword, type PendingMfa } from "../auth.js";
+import {
+  auditSuspendedSignIn,
+  clearPendingMfa,
+  ORG_SUSPENDED_BODY,
+  resolvePendingMfa,
+  signInRefusedBySuspension,
+  verifyPassword,
+  type PendingMfa,
+} from "../auth.js";
 import { currentUser, requireAuth } from "../rbac.js";
 import {
   beginEnrollment,
@@ -140,6 +148,12 @@ export function registerMfaRoutes(app: Express) {
   // carrier able to deliver (production, no credentials) this fails closed.
   app.post("/api/2fa/request-sms", async (req, res) => {
     const pending = await resolvePendingMfa(req.session);
+    // The organization was suspended between the password step and this one:
+    // the pending login is void (resolveSessionUser), and the answer says why.
+    if (pending.state === "revoked" && pending.user && !pending.user.disabledAt && (await signInRefusedBySuspension(pending.user))) {
+      await auditSuspendedSignIn(pending.user, "second_factor");
+      return res.status(403).json(ORG_SUSPENDED_BODY);
+    }
     if (pending.state === "revoked") await auditRevokedPending(pending);
     if (pending.state !== "ok") return res.status(401).json({ error: "no_pending_login" });
     const result = await sendSmsOtp(pending.user.id);
@@ -157,6 +171,12 @@ export function registerMfaRoutes(app: Express) {
     // is checked, so no TOTP/SMS/backup code is spent on it and a login begun
     // with the old password can never become a session.
     const pending = await resolvePendingMfa(req.session);
+    // The organization was suspended between the password step and this one:
+    // the pending login is void (resolveSessionUser), and the answer says why.
+    if (pending.state === "revoked" && pending.user && !pending.user.disabledAt && (await signInRefusedBySuspension(pending.user))) {
+      await auditSuspendedSignIn(pending.user, "second_factor");
+      return res.status(403).json(ORG_SUSPENDED_BODY);
+    }
     if (pending.state === "revoked") await auditRevokedPending(pending);
     if (pending.state !== "ok") return res.status(401).json({ error: "no_pending_login" });
     const parsed = completeLoginSchema.safeParse(req.body);

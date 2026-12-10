@@ -11,9 +11,15 @@
      last 5 minutes of real requests, live WebSocket connections, database
      round trip (and pool use on Postgres). "—" until it answers.
    - AI monitor: says nothing until "Run AI diagnostics" asks the server.
-   - Organizations carry no Active/Suspended badge (the server has no
-     suspension). Developer accounts are platform-wide (cross-tenant root) —
-     there is no single-organization developer, so none is offered.
+   - Organizations show the server's suspension state (organizations.
+     suspended_at) and usage counts (GET /api/dev/org-usage); Suspend /
+     Reactivate, Edit and Delete all resolve on the server's answer. Developer
+     accounts are platform-wide (cross-tenant root) — there is no
+     single-organization developer, so none is offered.
+   - A person's row opens one "Manage" dialog — profile, role, access, sign
+     out everywhere, password / two-factor reset — and Delete asks first,
+     naming the person and their organization. Each is a server route
+     (/api/accounts/:id/…, DELETE /api/dev/users/:id), audited there.
    - Add user sends the typed username (no e-mail is stored); New tenant's time
      zone is labelled as this browser's default, never a "detected location".
    - Role colors are this browser's preference and say so.
@@ -127,13 +133,279 @@ function RoleColorEditor({ roleColors, onSetRoleColor }) {
   );
 }
 
+// ---- Organization & user management dialogs --------------------------------
+// Every button here calls ONE server route and waits for its answer; the
+// lists are re-read from the server afterwards (api-bridge-features.js,
+// "track A"). A refusal is shown in the dialog, in the server's terms.
+const CREDENTIAL_OPTIONS = [{ value: "", label: "None" }].concat(["MD", "DO", "NP", "PA", "RN"].map((c) => ({ value: c, label: c })));
+const CHANGEABLE_ROLES = DEV_ROLES.filter((r) => r[0] !== "developer");
+
+function DialogError({ text }) {
+  if (!text) return null;
+  return (
+    <div data-dialog-error role="alert" style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "10px 12px", borderRadius: "var(--radius-md)", background: "var(--status-rejected-bg)", border: "1px solid var(--destructive)", color: "var(--destructive)", fontSize: 12.5, lineHeight: 1.45 }}>
+      <Icon name="alert-triangle" size={15} style={{ marginTop: 1, flex: "none" }} /><span>{text}</span>
+    </div>
+  );
+}
+
+function fmtWhen(v) {
+  if (!v) return null;
+  const t = typeof v === "number" ? v : Date.parse(v);
+  if (!isFinite(t)) return null;
+  try { return new Date(t).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); } catch (e) { return new Date(t).toISOString(); }
+}
+
+// Edit an organization's details. Only what changed is sent; the server
+// validates (name, code, IANA time zone) and answers code_taken etc. in words.
+function EditOrgModal({ org, onClose }) {
+  const [f, setF] = React.useState({ name: org.name || "", code: org.code || "", timezone: org.timezone || "America/New_York", city: org.city || "", state: org.state || "" });
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState(null);
+  const set = (k, v) => { setErr(null); setF((x) => Object.assign({}, x, { [k]: v })); };
+  const patch = {};
+  if (f.name.trim() !== (org.name || "")) patch.name = f.name.trim();
+  if (f.code.trim().toUpperCase() !== (org.code || "")) patch.code = f.code.trim().toUpperCase();
+  if (f.timezone !== org.timezone) patch.timezone = f.timezone;
+  if (f.city.trim() !== (org.city || "")) patch.city = f.city.trim();
+  if (f.state.trim() !== (org.state || "")) patch.state = f.state.trim();
+  const dirty = Object.keys(patch).length > 0;
+  const save = () => {
+    if (busy || !dirty) return;
+    setBusy(true); setErr(null);
+    window.DT.actions.editOrg(org, patch).then(() => onClose(), (e) => { setBusy(false); setErr((e && e.message) || "Not saved."); });
+  };
+  return (
+    <Modal title="Edit organization" subtitle={org.name + " (" + org.code + ")"} icon="pencil" width={500} onClose={onClose}
+      children={
+        <div data-edit-org={org.code} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div data-edit-org-name><Field label="Name" icon="building-2" value={f.name} onChange={(v) => set("name", v)} /></div>
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <div data-edit-org-code style={{ width: 150 }}><Field label="Code" icon="hash" value={f.code} onChange={(v) => set("code", v.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8))}
+              autoCapitalize="characters" autoCorrect="off" spellCheck={false} help="2–8 letters or digits" /></div>
+            <div data-edit-org-tz style={{ flex: "1 1 200px", minWidth: 0 }}>
+              <DSelect label="Time zone" icon="globe" value={f.timezone} onChange={(v) => set("timezone", v)} options={tzSelectOptions(f.timezone)} />
+            </div>
+          </div>
+          {patch.code !== undefined && (
+            <div data-edit-org-code-note style={{ fontSize: 12.5, color: "var(--status-pending)", lineHeight: 1.45 }}>
+              People type the organization code when they sign in. After this change they must use <b className="ds-mono">{patch.code || "…"}</b>; <span className="ds-mono">{org.code}</span> stops working.
+            </div>
+          )}
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <div data-edit-org-city style={{ flex: "2 1 180px", minWidth: 0 }}><Field label="City" icon="map-pin" value={f.city} onChange={(v) => set("city", v)} placeholder="Optional" /></div>
+            <div data-edit-org-state style={{ flex: "1 1 90px", minWidth: 0 }}><Field label="State" value={f.state} onChange={(v) => set("state", v)} placeholder="Optional" /></div>
+          </div>
+          <DialogError text={err} />
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+            <Button size="sm" icon="check" onClick={save} disabled={!dirty || busy}
+              style={{ opacity: dirty && !busy ? 1 : 0.5 }}>{busy ? "Saving…" : "Save changes"}</Button>
+          </div>
+        </div>
+      } />
+  );
+}
+
+// Suspend (with a reason) or reactivate. Says exactly what the server does.
+function SuspendOrgModal({ org, suspended, onClose }) {
+  const [reason, setReason] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState(null);
+  const go = () => {
+    if (busy) return;
+    setBusy(true); setErr(null);
+    const p = suspended ? window.DT.actions.reactivateOrg(org) : window.DT.actions.suspendOrg(org, reason);
+    p.then(() => onClose(), (e) => { setBusy(false); setErr((e && e.message) || "Nothing was changed."); });
+  };
+  return (
+    <Modal title={suspended ? "Reactivate organization" : "Suspend organization"} subtitle={org.name + " (" + org.code + ")"} icon={suspended ? "play" : "pause"} width={480} onClose={onClose}
+      children={
+        <div data-suspend-org={org.code} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {suspended ? (
+            <div style={{ fontSize: 13, lineHeight: 1.55 }}>
+              People in <b>{org.name}</b> will be able to sign in again, and its SCIM and EHR feed tokens will be accepted again. Nobody is signed back in automatically — sessions that were open when it was suspended stay ended.
+              {org.suspendedReason ? <div style={{ marginTop: 8, color: "var(--muted-foreground)" }}>Suspended{fmtWhen(org.suspendedAt) ? " " + fmtWhen(org.suspendedAt) : ""} — “{org.suspendedReason}”</div> : null}
+            </div>
+          ) : (
+            <React.Fragment>
+              <div style={{ background: "var(--status-pending-bg)", border: "1px solid var(--status-pending)", borderRadius: "var(--radius-md)", padding: 13, fontSize: 12.5, lineHeight: 1.55 }}>
+                Suspending <b>{org.name}</b> takes effect immediately:
+                <ul style={{ margin: "6px 0 0 18px", padding: 0 }}>
+                  <li>everyone there is signed out and nobody can sign in (password, single sign-on or second factor);</li>
+                  <li>its SCIM provisioning and EHR (ADT) feed tokens are refused;</li>
+                  <li>nothing is deleted — reactivating restores access;</li>
+                  <li>you can still open it with <b>Manage</b> to inspect it.</li>
+                </ul>
+              </div>
+              <div data-suspend-reason>
+                <Field label="Reason" icon="message-square" value={reason} onChange={(v) => { setErr(null); setReason(v.slice(0, 200)); }} placeholder="e.g. Contract ended 30 June"
+                  help="Recorded in the audit trail and shown on this list. About the organization only — never patient information." />
+              </div>
+            </React.Fragment>
+          )}
+          <DialogError text={err} />
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+            <Button size="sm" icon={suspended ? "play" : "pause"} onClick={go} disabled={busy}
+              style={suspended ? undefined : { background: "var(--destructive)", borderColor: "var(--destructive)" }}>
+              {busy ? "Working…" : suspended ? "Reactivate organization" : "Suspend organization"}
+            </Button>
+          </div>
+        </div>
+      } />
+  );
+}
+
+// Delete a person — only ever from here: the dialog names the person and the
+// organization, and the server refuses an account that has activity on record.
+function DeleteUserModal({ user, orgName, onClose, onDeleted }) {
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState(null);
+  const go = () => {
+    if (busy) return;
+    setBusy(true); setErr(null);
+    window.DT.actions.deleteUserConfirmed(user).then(() => { if (onDeleted) onDeleted(); onClose(); }, (e) => { setBusy(false); setErr((e && e.message) || "Not deleted."); });
+  };
+  const where = user.role === "developer" ? "the platform (all organizations)" : (orgName || user.org) + " (" + user.org + ")";
+  return (
+    <Modal title="Delete user" subtitle="This cannot be undone." icon="alert-triangle" width={460} onClose={onClose}
+      children={
+        <div data-delete-user={user.username || user.name} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div data-delete-user-text style={{ background: "var(--status-rejected-bg)", border: "1px solid var(--destructive)", borderRadius: "var(--radius-md)", padding: 13, fontSize: 13, lineHeight: 1.55 }}>
+            Permanently delete <b>{user.name}</b>{user.username ? <span> (<span className="ds-mono">{user.username}</span>)</span> : null} from <b>{where}</b>?
+            <div style={{ marginTop: 6, fontSize: 12.5, color: "var(--muted-foreground)" }}>To remove someone's access but keep their record, use <b>Deactivate</b> instead. An account with assignments, messages or audit entries can't be deleted.</div>
+          </div>
+          <DialogError text={err} />
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+            <Button size="sm" icon="trash-2" onClick={go} disabled={busy} style={{ background: "var(--destructive)", borderColor: "var(--destructive)" }}>{busy ? "Deleting…" : "Delete " + user.name}</Button>
+          </div>
+        </div>
+      } />
+  );
+}
+
+// One person: profile, role, access. `user` is re-read from the store by id so
+// the dialog shows the server's state after each action.
+function UserManageModal({ userId, organizations = [], onClose }) {
+  const st = useStore();
+  const user = (st.devUsers || []).find((u) => u.id === userId);
+  const a = window.DT.actions;
+  const [f, setF] = React.useState(null);
+  const [role, setRole] = React.useState(null);
+  const [busy, setBusy] = React.useState(null);
+  const [err, setErr] = React.useState(null);
+  const [confirmDelete, setConfirmDelete] = React.useState(false);
+  const [note, setNote] = React.useState(null);
+  React.useEffect(() => {
+    if (user) { setF({ name: user.name || "", username: user.username || "", credential: user.credential || "", jobTitle: user.jobTitle || "" }); setRole(user.role); }
+  }, [user && user.name, user && user.username, user && user.credential, user && user.jobTitle, user && user.role]);
+  if (!user || !f) return null;
+  const isDev = user.role === "developer";
+  const orgName = (organizations.find((o) => o.code === user.org) || {}).name || user.org;
+  const set = (k, v) => { setErr(null); setF((x) => Object.assign({}, x, { [k]: v })); };
+  const patch = {};
+  if (f.name.trim() !== (user.name || "")) patch.displayName = f.name.trim();
+  if (f.username.trim() !== (user.username || "")) patch.username = f.username.trim();
+  if ((f.credential || "") !== (user.credential || "")) patch.credential = f.credential || "";
+  if (f.jobTitle.trim() !== (user.jobTitle || "")) patch.jobTitle = f.jobTitle.trim();
+  const dirty = Object.keys(patch).length > 0;
+  // One action at a time; each waits for the server and reports a refusal here.
+  const run = (key, fn) => {
+    if (busy) return;
+    setBusy(key); setErr(null); setNote(null);
+    Promise.resolve().then(fn).then(() => {
+      setBusy(null);
+      // Every action reports its outcome as a toast, which sits behind this
+      // dialog: repeat the server's outcome here, where it can be read.
+      const t = window.DT.getState().__toast;
+      if (t && t.tone === "rejected") setErr([t.title, t.msg].filter(Boolean).join(" — "));
+      else if (t) setNote([t.title, t.msg].filter(Boolean).join(" — "));
+    }, (e) => { setBusy(null); setErr((e && e.message) || "The server refused — nothing was changed."); });
+  };
+  const section = { borderTop: "1px solid var(--border)", paddingTop: 14, display: "flex", flexDirection: "column", gap: 10 };
+  const h = { fontSize: 11.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--muted-foreground)" };
+  if (confirmDelete) return <DeleteUserModal user={user} orgName={orgName} onClose={() => setConfirmDelete(false)} onDeleted={onClose} />;
+  return (
+    <Modal title="Manage user" subtitle={user.name + " · " + (isDev ? "Developer (all organizations)" : orgName + " (" + user.org + ")")} icon="user-cog" width={540} onClose={onClose}
+      children={
+        <div data-manage-user={user.username || user.name} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div data-manage-state style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            {user.disabled ? <Badge status="rejected">Deactivated</Badge> : <Badge status="accepted">Active</Badge>}
+            {user.mustChangePassword && <Badge status="pending">One-time password not yet used</Badge>}
+            {user.twoFactorEnabled && <Badge variant="outline">Two-factor on</Badge>}
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={h}>Profile</div>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+              <div data-manage-name style={{ flex: "1 1 180px", minWidth: 0 }}><Field label="Full name" icon="user" value={f.name} onChange={(v) => set("name", v)} /></div>
+              <div data-manage-username style={{ flex: "1 1 180px", minWidth: 0 }}><Field label="Username" icon="at-sign" value={f.username} onChange={(v) => set("username", v)}
+                autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" help="What they sign in with." /></div>
+            </div>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
+              <div data-manage-credential style={{ width: 150 }}><DSelect label="Credential" value={f.credential} onChange={(v) => set("credential", v)} options={CREDENTIAL_OPTIONS} /></div>
+              <div data-manage-jobtitle style={{ flex: "1 1 180px", minWidth: 0 }}><Field label="Job title" icon="briefcase" value={f.jobTitle} onChange={(v) => set("jobTitle", v.slice(0, 60))} placeholder="e.g. Charge nurse, ED" /></div>
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <Button size="sm" icon="check" disabled={!dirty || !!busy} style={{ opacity: dirty && !busy ? 1 : 0.5 }}
+                onClick={() => run("profile", () => a.editUserProfile(user, patch))}>{busy === "profile" ? "Saving…" : "Save profile"}</Button>
+            </div>
+          </div>
+
+          {!isDev && (
+            <div style={section}>
+              <div style={h}>Role</div>
+              <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
+                <div data-manage-role style={{ flex: "1 1 200px", minWidth: 0 }}><DSelect icon="shield-half" value={role} onChange={(v) => { setErr(null); setRole(v); }} options={CHANGEABLE_ROLES.map(([id, label]) => ({ value: id, label }))} /></div>
+                <Button size="sm" variant="outline" disabled={role === user.role || !!busy || user.disabled} style={{ minHeight: 44, opacity: role !== user.role && !busy && !user.disabled ? 1 : 0.5 }}
+                  onClick={() => run("role", () => a.changeUserRole(user.id, role, user.name).then((ok) => { if (ok === false) setRole(user.role); }))}>{busy === "role" ? "Changing…" : "Change role"}</Button>
+              </div>
+              <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>{user.disabled ? "Restore this person's access before changing their role." : "Their open sessions end and they sign in again in the new role."}</div>
+            </div>
+          )}
+
+          <div style={section}>
+            <div style={h}>Access</div>
+            <div data-manage-actions style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {user.disabled
+                ? <Button size="sm" variant="outline" icon="user-check" disabled={!!busy} onClick={() => run("reactivate", () => a.reactivateUser(user.id))}>{busy === "reactivate" ? "Restoring…" : "Reactivate"}</Button>
+                : <Button size="sm" variant="outline" icon="user-x" disabled={!!busy} onClick={() => run("deactivate", () => a.deactivateUser(user.id))}>{busy === "deactivate" ? "Removing…" : "Deactivate"}</Button>}
+              <Button size="sm" variant="outline" icon="key-round" disabled={!!busy} onClick={() => run("reset", () => a.resetUserPassword(user.id, user.name))}>{busy === "reset" ? "Resetting…" : "Reset password"}</Button>
+              <Button size="sm" variant="outline" icon="smartphone" disabled={!!busy} onClick={() => run("mfa", () => a.resetUserMfa(user.id, user.name))}>{busy === "mfa" ? "Resetting…" : "Reset two-factor"}</Button>
+              <Button size="sm" variant="outline" icon="log-out" disabled={!!busy} onClick={() => run("signout", () => a.devSignOutUser(user))}>{busy === "signout" ? "Signing out…" : "Sign out everywhere"}</Button>
+            </div>
+            <div style={{ fontSize: 12, color: "var(--muted-foreground)", lineHeight: 1.45 }}>Reset password shows a one-time password once. Deactivate removes access at once and keeps the record.</div>
+          </div>
+
+          <DialogError text={err} />
+          {note && !err && (
+            <div data-manage-note role="status" style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: "10px 12px", borderRadius: "var(--radius-md)", background: "var(--status-accepted-bg)", fontSize: 12.5, lineHeight: 1.45 }}>
+              <Icon name="check" size={15} color="var(--status-accepted)" style={{ marginTop: 1, flex: "none" }} /><span>{note}</span>
+            </div>
+          )}
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, borderTop: "1px solid var(--border)", paddingTop: 14, flexWrap: "wrap" }}>
+            <Button size="sm" variant="ghost" icon="trash-2" style={{ color: "var(--destructive)" }} disabled={!!busy} onClick={() => setConfirmDelete(true)}>Delete user…</Button>
+            <Button size="sm" variant="outline" onClick={onClose}>Done</Button>
+          </div>
+        </div>
+      } />
+  );
+}
+
 function AddUserPanel({ organizations, devUsers = [], devUsersLoaded = true, roleColors, onAddUser, onRemoveUser, onImpersonate }) {
   const [open, setOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [orgFilter, setOrgFilter] = React.useState("ALL");
   const [roleFilter, setRoleFilter] = React.useState("ALL");
   const [collapsed, setCollapsed] = React.useState({});
-  const [form, setForm] = React.useState({ org: (organizations[0] || {}).code || "", role: "hospitalist", name: "", username: "", specialty: "Hospital Medicine", cap: "15", shift: "day" });
+  const [form, setForm] = React.useState({ org: (organizations[0] || {}).code || "", role: "hospitalist", name: "", username: "", credential: "", jobTitle: "", specialty: "Hospital Medicine", cap: "15", shift: "day" });
+  const [manageId, setManageId] = React.useState(null);  // user id open in "Manage user"
+  const [delUser, setDelUser] = React.useState(null);    // user pending the delete confirmation
+  // The signed-in operator's own account is managed from their own settings
+  // (the server refuses acting on yourself here).
+  const myId = ((useStore().me) || {}).id;
   // Phones: user rows are two lines (identity, then role chip + actions) and
   // the filter/form rows wrap instead of overflowing the 362px content width.
   const mobile = useIsMobile();
@@ -153,7 +425,7 @@ function AddUserPanel({ organizations, devUsers = [], devUsersLoaded = true, rol
     setBusy(true);
     Promise.resolve(onAddUser(form)).then((ok) => {
       setBusy(false);
-      if (ok) { setForm((f) => Object.assign({}, f, { name: "", username: "" })); setOpen(false); }
+      if (ok) { setForm((f) => Object.assign({}, f, { name: "", username: "", jobTitle: "" })); setOpen(false); }
     }, () => setBusy(false));
   };
 
@@ -172,20 +444,25 @@ function AddUserPanel({ organizations, devUsers = [], devUsersLoaded = true, rol
         {onImpersonate && u.role !== "developer" && <button onClick={() => onImpersonate(u)} title={"Open " + u.name + "'s portal (root access)"}
           onMouseEnter={(e) => e.currentTarget.style.color = "var(--primary-ink)"} onMouseLeave={(e) => e.currentTarget.style.color = "var(--muted-foreground)"}
           style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: mobile ? "0 12px" : "5px 10px", minHeight: mobile ? 44 : undefined, borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "var(--card)", cursor: "pointer", color: "var(--muted-foreground)", fontSize: 11.5, fontWeight: 600, fontFamily: "var(--font-sans)", flex: "none" }}><Icon name="log-in" size={13} />Open portal</button>}
-        {onRemoveUser && <button onClick={() => onRemoveUser(u.id)} title="Remove user"
+        {u.id !== myId && <button data-user-manage onClick={() => setManageId(u.id)} title={"Manage " + u.name + " — profile, role, access"}
+          onMouseEnter={(e) => e.currentTarget.style.color = "var(--primary-ink)"} onMouseLeave={(e) => e.currentTarget.style.color = "var(--muted-foreground)"}
+          style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: mobile ? "0 12px" : "5px 10px", minHeight: mobile ? 44 : undefined, borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "var(--card)", cursor: "pointer", color: "var(--muted-foreground)", fontSize: 11.5, fontWeight: 600, fontFamily: "var(--font-sans)", flex: "none" }}><Icon name="user-cog" size={13} />Manage</button>}
+        {/* Delete always asks first, naming the person and the organization. */}
+        {u.id !== myId && <button data-user-delete onClick={() => setDelUser(u)} title={"Delete " + u.name + "…"} aria-label={"Delete " + u.name}
           onMouseEnter={(e) => e.currentTarget.style.color = "var(--destructive)"} onMouseLeave={(e) => e.currentTarget.style.color = "var(--muted-foreground)"}
           style={{ width: mobile ? 44 : 28, height: mobile ? 44 : 28, marginLeft: mobile ? "auto" : undefined, borderRadius: "var(--radius-md)", border: "none", background: "transparent", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted-foreground)", flex: "none" }}><Icon name="trash-2" size={15} /></button>}
       </React.Fragment>
     );
     return (
-    <div data-user-row={u.username || u.name} style={{ display: "flex", alignItems: "center", gap: 13, flexWrap: "wrap", padding: "11px 16px", borderTop: last ? "none" : "1px solid var(--border)" }}>
+    <div data-user-row={u.username || u.name} data-user-disabled={u.disabled ? "true" : "false"} style={{ display: "flex", alignItems: "center", gap: 13, flexWrap: "wrap", padding: "11px 16px", borderTop: last ? "none" : "1px solid var(--border)" }}>
       <Avatar initials={userInitials(u.name)} size={34} tint="blue" />
-      <div style={{ flex: "1 1 0", minWidth: 0 }}>
-        <div style={{ fontSize: 13.5, fontWeight: 600 }}>{u.name}</div>
+      <div style={{ flex: "1 1 0", minWidth: 0, opacity: u.disabled ? 0.6 : 1 }}>
+        <div style={{ fontSize: 13.5, fontWeight: 600 }}>{u.name}{u.credential ? <span data-user-credential style={{ fontSize: 11, color: "var(--muted-foreground)", marginLeft: 6 }}>{u.credential}</span> : null}</div>
         <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
-          {u.specialty ? u.specialty + " · " : ""}<span className="ds-mono">{u.org}</span>{u.username ? <span> · <span className="ds-mono">{u.username}</span></span> : null}
+          {u.jobTitle ? <span data-user-jobtitle>{u.jobTitle} · </span> : null}{u.specialty ? u.specialty + " · " : ""}<span className="ds-mono">{u.org}</span>{u.username ? <span> · <span className="ds-mono">{u.username}</span></span> : null}
         </div>
       </div>
+      {u.disabled && <span data-user-state="deactivated"><Badge status="rejected">Deactivated</Badge></span>}
       {mobile
         ? <div style={{ flexBasis: "100%", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>{controls}</div>
         : controls}
@@ -241,6 +518,14 @@ function AddUserPanel({ organizations, devUsers = [], devUsersLoaded = true, rol
               autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off"
               help="What they sign in with (3+ characters). A one-time password is shown once after creating." /></div>
           </div>
+
+          {!isDev && (
+            <div style={{ display: "flex", gap: 14, marginBottom: 14, flexWrap: "wrap", alignItems: "flex-start" }}>
+              <div data-add-credential style={{ width: 150 }}><DSelect label="Credential" value={form.credential} onChange={(v) => set("credential", v)} options={CREDENTIAL_OPTIONS} /></div>
+              <div data-add-jobtitle style={{ flex: "1 1 200px", minWidth: 0 }}><Field label="Job title" icon="briefcase" value={form.jobTitle} onChange={(v) => set("jobTitle", v.slice(0, 60))} placeholder="Optional — e.g. Charge nurse, ED"
+                help="Shown beside their name; it grants nothing." /></div>
+            </div>
+          )}
 
           {isClinical && (
             <div style={{ display: "flex", gap: 14, marginBottom: 16, alignItems: "flex-end", flexWrap: "wrap" }}>
@@ -347,6 +632,8 @@ function AddUserPanel({ organizations, devUsers = [], devUsersLoaded = true, rol
           <Card style={{ padding: 28, textAlign: "center", fontSize: 13, color: "var(--muted-foreground)" }}>No users match these filters.</Card>
         )}
       </div>
+      {manageId != null && <UserManageModal userId={manageId} organizations={organizations} onClose={() => setManageId(null)} />}
+      {delUser && <DeleteUserModal user={delUser} orgName={orgName(delUser.org)} onClose={() => setDelUser(null)} />}
     </div>
   );
 }
@@ -669,7 +956,8 @@ function DeleteOrgModal({ org, onClose, onConfirm }) {
   function doDelete() {
     if (!match || status === "deleting") return;
     setStatus("deleting");
-    Promise.resolve(onConfirm(org))
+    // The typed name travels to the server, which checks it again.
+    Promise.resolve(onConfirm(org, typed))
       .then(function () { onClose(); })
       .catch(function (e) { setStatus((e && e.message) || "Delete failed."); });
   }
@@ -678,7 +966,7 @@ function DeleteOrgModal({ org, onClose, onConfirm }) {
       children={
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div style={{ background: "var(--status-rejected-bg)", border: "1px solid var(--destructive)", borderRadius: "var(--radius-md)", padding: 13, fontSize: 12.5, lineHeight: 1.5, color: "var(--foreground)" }}>
-            This permanently deletes every user, patient, message and assignment in <b>{org.name}</b> (<span className="ds-mono">{org.code}</span>). It cannot be undone.
+            This permanently deletes every user, patient, message and assignment in <b>{org.name}</b> (<span className="ds-mono">{org.code}</span>). It cannot be undone. An organization with issued or paid invoices can't be deleted — suspend it instead.
           </div>
           <div>
             <label style={{ display: "block", fontSize: 13, fontWeight: 500, marginBottom: 6 }}>Type the organization name to confirm</label>
@@ -707,10 +995,16 @@ function DeveloperDashboard({ organizations, devUsers, roleColors, diagnostics, 
   const [newTenant, setNewTenant] = React.useState(false);
   const [creating, setCreating] = React.useState(false);
   const [delOrg, setDelOrg] = React.useState(null); // org pending type-to-confirm delete
+  const [editOrg, setEditOrg] = React.useState(null);       // org open in "Edit organization"
+  const [suspendOrg, setSuspendOrg] = React.useState(null); // org pending suspend / reactivate
+  // Suspension state + usage counts (GET /api/dev/org-usage), re-read when
+  // the console opens and after every change made here.
+  const orgAdmin = st.orgAdmin || null;
+  React.useEffect(() => { if (window.DT && window.DT.actions.loadOrgAdmin) window.DT.actions.loadOrgAdmin(); }, []);
   const browserTz = React.useMemo(browserTimeZone, []);
   // tzSource: "browser" (this device's default), "lookup" (the hospital
   // lookup's), "manual" (picked). city/state only ever come from the lookup.
-  const blankTenant = () => ({ name: "", code: "", timezone: browserTz, tzSource: "browser", city: null, state: null });
+  const blankTenant = () => ({ name: "", code: "", timezone: browserTz, tzSource: "browser", city: null, state: null, directorName: "", directorUsername: "" });
   const [tform, setTform] = React.useState(blankTenant);
   const orgsLoaded = st.orgsLoaded;
   const health = st.platformHealth;
@@ -783,11 +1077,22 @@ function DeveloperDashboard({ organizations, devUsers, roleColors, diagnostics, 
               <div data-orgs-state style={{ padding: 24, textAlign: "center", fontSize: 13, color: "var(--muted-foreground)" }}>{organizations.length ? "No organization matches." : "No organizations yet — create the first tenant."}</div>
             )}
             {orgs.map((o, i) => {
+              // The server's suspension state and usage for this org; null
+              // until GET /api/dev/org-usage has answered.
+              const info = orgAdmin && orgAdmin.byId ? orgAdmin.byId[o.id] || null : null;
+              const suspended = !!(info && info.suspendedAt);
+              const full = Object.assign({}, o, info ? { suspendedAt: info.suspendedAt, suspendedReason: info.suspendedReason } : {});
               const actions = (
                 <React.Fragment>
                   {/* Config = per-org rules; Manage = enter the org's full portal */}
                   <Button size="sm" variant="outline" icon="sliders-horizontal" onClick={() => onSelectOrg && onSelectOrg(o)}>Config</Button>
                   <Button size="sm" icon="log-in" onClick={() => onManageOrg && onManageOrg(o)}>Manage</Button>
+                  <span data-org-edit><Button size="sm" variant="outline" icon="pencil" title={"Edit " + o.name} onClick={() => setEditOrg(o)}>Edit</Button></span>
+                  {info && o.code.toUpperCase() !== myOrgCode && (
+                    <span data-org-suspend-toggle={suspended ? "reactivate" : "suspend"}>
+                      <Button size="sm" variant="outline" icon={suspended ? "play" : "pause"} onClick={() => setSuspendOrg(full)}>{suspended ? "Reactivate" : "Suspend"}</Button>
+                    </span>
+                  )}
                   {onDeleteTenant && o.code.toUpperCase() !== myOrgCode && (
                     <Button size="sm" variant="ghost" icon="trash-2" title={"Delete " + o.name}
                       style={{ color: "var(--destructive)", marginLeft: mobile ? "auto" : undefined }} onClick={() => setDelOrg(o)} />
@@ -795,7 +1100,7 @@ function DeveloperDashboard({ organizations, devUsers, roleColors, diagnostics, 
                 </React.Fragment>
               );
               return (
-              <div key={o.code} data-org-row={o.code}
+              <div key={o.code} data-org-row={o.code} data-org-suspended={info ? String(suspended) : "unknown"}
                 onMouseEnter={(e) => e.currentTarget.style.background = "var(--secondary)"}
                 onMouseLeave={(e) => e.currentTarget.style.background = "transparent"}
                 style={{ display: "flex", alignItems: "center", gap: 13, flexWrap: "wrap", padding: "13px 16px", borderTop: i ? "1px solid var(--border)" : "none", transition: "background .12s" }}>
@@ -803,10 +1108,26 @@ function DeveloperDashboard({ organizations, devUsers, roleColors, diagnostics, 
                   {o.code.slice(0, 2)}
                 </span>
                 <div style={{ flex: "1 1 140px", minWidth: 0 }}>
-                  <div style={{ fontSize: 14, fontWeight: 600 }}>{o.name}</div>
-                  <div style={{ fontSize: 12, color: "var(--muted-foreground)", display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <span className="ds-mono">{o.code}</span><span>·</span><span>{[o.city, o.state].filter(Boolean).join(", ") || o.timezone}</span>
+                  <div style={{ fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span data-org-name>{o.name}</span>
+                    {suspended && <span data-org-badge="suspended" title={info.suspendedReason || undefined}><Badge status="rejected" icon="pause">Suspended</Badge></span>}
                   </div>
+                  <div style={{ fontSize: 12, color: "var(--muted-foreground)", display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <span className="ds-mono">{o.code}</span><span>·</span><span data-org-place>{[o.city, o.state].filter(Boolean).join(", ") || o.timezone}</span>
+                  </div>
+                  {suspended && (
+                    <div data-org-suspended-note style={{ fontSize: 12, color: "var(--destructive)", marginTop: 2 }}>
+                      Suspended{fmtWhen(info.suspendedAt) ? " " + fmtWhen(info.suspendedAt) : ""}{info.suspendedReason ? " — " + info.suspendedReason : ""}
+                    </div>
+                  )}
+                  {/* Usage: counts and one timestamp from the server — no content. */}
+                  {info && (
+                    <div data-org-usage style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 2, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <span data-usage-active={info.activeUsers}>{info.activeUsers} active of {info.totalUsers} account{info.totalUsers === 1 ? "" : "s"}</span><span>·</span>
+                      <span data-usage-signin={info.lastSignInAt || ""}>{info.lastSignInAt ? "last sign-in " + fmtWhen(info.lastSignInAt) : "no sign-in on record"}</span><span>·</span>
+                      <span data-usage-messages={info.messagesInWindow}>{info.messagesInWindow} message{info.messagesInWindow === 1 ? "" : "s"} in {orgAdmin.windowDays} days</span>
+                    </div>
+                  )}
                 </div>
                 <div style={{ textAlign: "right", marginRight: 4 }}>
                   <div style={{ fontSize: 13, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{o.users}</div>
@@ -853,6 +1174,8 @@ function DeveloperDashboard({ organizations, devUsers, roleColors, diagnostics, 
 
       {/* System logs now live in the consolidated Compliance menu */}
       {delOrg && <DeleteOrgModal org={delOrg} onClose={() => setDelOrg(null)} onConfirm={onDeleteTenant} />}
+      {editOrg && <EditOrgModal org={editOrg} onClose={() => setEditOrg(null)} />}
+      {suspendOrg && <SuspendOrgModal org={suspendOrg} suspended={!!suspendOrg.suspendedAt} onClose={() => setSuspendOrg(null)} />}
       {newTenant && (
         <Modal title="New organization" subtitle="Provision a new hospital tenant. Data is isolated by organizationId." icon="building-2" onClose={() => setNewTenant(false)}
           children={
@@ -867,7 +1190,7 @@ function DeveloperDashboard({ organizations, devUsers, roleColors, diagnostics, 
                 </div>
               )}
               <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-                <div style={{ width: 150 }}><Field label="Short code" icon="hash" value={tform.code} onChange={(v) => setTform({ ...tform, code: v.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 6) })} placeholder="RIVER" help="A–Z, ≤6" /></div>
+                <div style={{ width: 150 }}><Field label="Short code" icon="hash" value={tform.code} onChange={(v) => setTform({ ...tform, code: v.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8) })} placeholder="RIVER" help="A–Z, 0–9 · 2–8" /></div>
                 <div style={{ flex: "1 1 200px", minWidth: 0 }}>
                   <DSelect label="Time zone" icon="globe" value={tform.timezone} onChange={(v) => setTform({ ...tform, timezone: v, tzSource: "manual" })} options={tzSelectOptions(tform.timezone)} />
                   <div data-tz-source style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 5 }}>
@@ -877,11 +1200,23 @@ function DeveloperDashboard({ organizations, devUsers, roleColors, diagnostics, 
                   </div>
                 </div>
               </div>
+              {/* Optional: the tenant's first account, created with it in one step. */}
+              <div data-tenant-director style={{ borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 2 }}>First director <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>— optional</span></div>
+                <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginBottom: 10, lineHeight: 1.45 }}>Created together with the organization. Their one-time password is shown once, right after; they add everyone else.</div>
+                <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+                  <div data-director-name style={{ flex: "1 1 170px", minWidth: 0 }}><Field label="Full name" icon="user" value={tform.directorName} onChange={(v) => setTform({ ...tform, directorName: v })} placeholder="Dr. Jane Smith" /></div>
+                  <div data-director-username style={{ flex: "1 1 170px", minWidth: 0 }}><Field label="Username" icon="at-sign" value={tform.directorUsername} onChange={(v) => setTform({ ...tform, directorUsername: v })} placeholder="jane.smith"
+                    autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" /></div>
+                </div>
+              </div>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
                 <Button variant="outline" size="sm" onClick={() => setNewTenant(false)}>Cancel</Button>
                 <Button size="sm" icon="check" onClick={() => {
                   if (creating) return;
                   if (!tform.name.trim()) { window.DT.actions.toast({ tone: "rejected", title: "Name required", msg: "Enter a hospital name." }); return; }
+                  const dn = tform.directorName.trim(), du = tform.directorUsername.trim();
+                  if ((dn || du) && !(dn && /^\S{3,}$/.test(du))) { window.DT.actions.toast({ tone: "rejected", title: "First director", msg: "Enter both a full name and a username of at least 3 characters without spaces — or leave both empty." }); return; }
                   setCreating(true);
                   // Closes only once the server created the tenant.
                   Promise.resolve(onAddTenant(tform)).then((ok) => { setCreating(false); if (ok !== false) { setTform(blankTenant()); setNewTenant(false); } }, () => setCreating(false));
@@ -894,4 +1229,4 @@ function DeveloperDashboard({ organizations, devUsers, roleColors, diagnostics, 
   );
 }
 
-Object.assign(window, { DeveloperDashboard });
+Object.assign(window, { DeveloperDashboard, UserManageModal, DeleteUserModal });

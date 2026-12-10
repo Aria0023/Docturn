@@ -22,7 +22,9 @@ import {
   listPolicyTemplates,
   renderPolicy,
 } from "../compliance/policies.js";
+import { targetOrg } from "../org-target.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
+import { capabilityRemoved, requireCapability } from "../capabilities.js";
 import { storage } from "../storage.js";
 
 /** Roles allowed to see compliance posture, matching /api/reports/ops. */
@@ -146,6 +148,10 @@ async function streamEnterpriseExport(req: Request, res: Response) {
   if (!parsed.ok) return res.status(400).json({ error: "validation_error" });
   if (!(COMPLIANCE_ROLES as readonly string[]).includes(me.role)) {
     return res.status(403).json({ error: "forbidden" });
+  }
+  // The organization may have removed "export the audit trail" from this role.
+  if (await capabilityRemoved(me, "audit.export")) {
+    return res.status(403).json({ error: "capability_removed", capability: "audit.export" });
   }
   // Another tenant is the developer's privilege alone.
   const crossTenant = parsed.orgId != null && parsed.orgId !== me.organizationId;
@@ -282,6 +288,11 @@ export function registerComplianceRoutes(app: Express) {
     if (scope === "org" && !(COMPLIANCE_ROLES as readonly string[]).includes(me.role)) {
       return res.status(403).json({ error: "forbidden" });
     }
+    // The organization may have removed "export the audit trail" from this
+    // role; a person's OWN rows (scope=mine) stay exportable.
+    if (scope === "org" && (await capabilityRemoved(me, "audit.export"))) {
+      return res.status(403).json({ error: "capability_removed", capability: "audit.export" });
+    }
     const userId = scope === "mine" ? me.id : undefined;
     const org = await storage().getOrganization(me.organizationId);
     if (!org) return res.status(404).json({ error: "not_found" });
@@ -339,9 +350,23 @@ export function registerComplianceRoutes(app: Express) {
     requireAuth,
     requireRole(...COMPLIANCE_ROLES),
     async (req, res) => {
-      const me = currentUser(req);
-      const org = await storage().getOrganization(me.organizationId);
-      if (!org) return res.status(404).json({ error: "not_found" });
+      // `?orgId=`: the operator may read a hospital's posture
+      // (server/org-target.ts; anyone else naming another organization gets
+      // 404). Read-only, and a row in that hospital's trail.
+      const t = await targetOrg(req, res);
+      if (!t) return;
+      const { me, org } = t;
+      if (t.cross) {
+        await appendAudit({
+          organizationId: org.id,
+          userId: me.id,
+          action: "dev.compliance_status_read",
+          resourceType: "organization",
+          resourceId: org.id,
+          details: { orgId: org.id },
+          riskLevel: "low",
+        });
+      }
       const report = await buildComplianceReport(storage(), org);
       res.json(report);
     },
@@ -465,6 +490,7 @@ export function registerComplianceRoutes(app: Express) {
     "/api/compliance/evidence",
     requireAuth,
     requireRole(...COMPLIANCE_ROLES),
+    requireCapability("compliance.evidence"),
     async (req, res) => {
       const me = currentUser(req);
       const org = await storage().getOrganization(me.organizationId);

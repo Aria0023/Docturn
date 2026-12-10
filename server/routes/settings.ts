@@ -10,6 +10,7 @@ import {
   summarizeRetention,
 } from "../services/retention.js";
 import { storage } from "../storage.js";
+import { targetOrg } from "../org-target.js";
 
 /**
  * Org settings a director may write through PATCH /api/settings/org, each with
@@ -90,9 +91,15 @@ export function registerSettingsRoutes(app: Express) {
     requireAuth,
     requireRole("director", "developer"),
     async (req, res) => {
-      const me = currentUser(req);
       const parsed = orgSettingSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "validation_error" });
+      // `?orgId=`: a developer may set a hospital's setting on its behalf
+      // (server/org-target.ts) — same validation, same module rule measured
+      // against THAT hospital, audited in its trail naming the operator.
+      const t = await targetOrg(req, res);
+      if (!t) return;
+      const { me } = t;
+      const orgId = t.org.id;
       const schema = ORG_SETTING_SCHEMAS[parsed.data.key];
       if (!schema) return res.status(400).json({ error: "unknown_setting", key: parsed.data.key });
       const value = schema.safeParse(parsed.data.value);
@@ -104,21 +111,21 @@ export function registerSettingsRoutes(app: Express) {
       // Refused exactly like every other switched-off feature. Clearing the
       // window (0) claims nothing and stops a later re-enable from purging by
       // surprise, so it stays allowed.
-      if (isRetention && value.data !== 0 && !(await isModuleEnabled(me.organizationId, "ops.retention"))) {
+      if (isRetention && value.data !== 0 && !(await isModuleEnabled(orgId, "ops.retention"))) {
         return res.status(404).json({ error: "module_disabled", module: "ops.retention" });
       }
       await storage().setOrgSetting(
-        me.organizationId,
+        orgId,
         parsed.data.key,
         value.data,
         me.id,
       );
       // What the sweep will now do — the caller's toast is the server's word.
       const retention = isRetention
-        ? summarizeRetention(await getRetentionStatus(me.organizationId))
+        ? summarizeRetention(await getRetentionStatus(orgId))
         : undefined;
       await appendAudit({
-        organizationId: me.organizationId,
+        organizationId: orgId,
         userId: me.id,
         action: "settings.org_update",
         resourceType: "org_settings",
@@ -127,7 +134,7 @@ export function registerSettingsRoutes(app: Express) {
         // (a setting, never clinical content) is part of the record.
         details: retention
           ? { key: parsed.data.key, value: retention.days, enforced: retention.enforced, belowRecommendedFloor: retention.belowRecommendedFloor }
-          : { key: parsed.data.key },
+          : { key: parsed.data.key, ...(t.cross ? { byOperator: true } : {}) },
         riskLevel: retention?.belowRecommendedFloor ? "medium" : "low",
       });
       res.json(retention ? { ok: true, retention } : { ok: true });

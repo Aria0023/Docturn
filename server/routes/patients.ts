@@ -5,6 +5,7 @@ import { logPhiAccess } from "../audit.js";
 import { appendAudit } from "../audit.js";
 import { parseId } from "../params.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
+import { requireCapability } from "../capabilities.js";
 import { extractorForOrg, MockAIExtractor, OpenAIExtractor } from "../services/ai-intake.js";
 import { broadcastAssignmentChange, broadcastRotationChange } from "../services/notifications.js";
 import { AssignmentError, endRoutingForDischarge, undoDischarge } from "../services/assignments.js";
@@ -230,7 +231,7 @@ export function registerPatientRoutes(app: Express) {
   // provider's census, with the record kept until auto-clean. The provider
   // whose patient it is, or a director / ER director. Where the EHR feed is
   // connected the EHR's own discharge does the same thing.
-  app.post("/api/patients/:id/discharge", requireAuth, requireRole("hospitalist", "director", "er_director"), async (req, res) => {
+  app.post("/api/patients/:id/discharge", requireAuth, requireRole("hospitalist", "director", "er_director"), requireCapability("patient.discharge"), async (req, res) => {
     const me = currentUser(req);
     const id = parseId(req.params.id);
     if (id === null) return res.status(404).json({ error: "not_found" });
@@ -273,7 +274,7 @@ export function registerPatientRoutes(app: Express) {
     res.json({ patients: rows });
   });
 
-  app.post("/api/patients/:id/undo-discharge", requireAuth, requireRole("hospitalist", "director", "er_director"), async (req, res) => {
+  app.post("/api/patients/:id/undo-discharge", requireAuth, requireRole("hospitalist", "director", "er_director"), requireCapability("patient.discharge"), async (req, res) => {
     const me = currentUser(req);
     const id = parseId(req.params.id);
     if (id === null) return res.status(404).json({ error: "not_found" });
@@ -300,6 +301,7 @@ export function registerPatientRoutes(app: Express) {
     "/api/maintenance/purge",
     requireAuth,
     requireRole("director", "er_director", "developer"),
+    requireCapability("patient.purge"),
     async (req, res) => {
       const me = currentUser(req);
       const hours = Number((req.body ?? {}).olderThanHours);
