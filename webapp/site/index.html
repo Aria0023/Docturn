@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>DocTurn: secure messaging for acute care hospitals</title>
-<meta name="description" content="HIPAA-compliant messaging for acute care hospitals: admissions, consults, STAT alerts, sign-out and on-call between the ER, hospitalists, consultants, nurses and directors.">
-<meta name="theme-color" content="#F7F9F7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0B1315" media="(prefers-color-scheme: dark)">
+<meta name="description" content="HIPAA-compliant messaging for acute care hospitals: admissions, consults, STAT alerts, hand-off and on-call between the ER, hospitalists, consultants, nurses and directors.">
+<meta name="theme-color" content="#0A6F6A" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0A6F6A" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/icons/icon-192.png">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="preload" href="/site/fonts/schibsted-grotesk-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -18,54 +18,66 @@
   @font-face { font-family: "Instrument Sans"; src: url(/site/fonts/instrument-sans-latin-600-normal.woff2) format("woff2"); font-weight: 600; font-display: swap; }
   @font-face { font-family: "JetBrains Mono"; src: url(/site/fonts/jetbrains-mono-latin-500-normal.woff2) format("woff2"); font-weight: 500; font-display: swap; }
 
-  /* Layout: a sign-out sheet. Heading in a left margin column, content beside it, ruled lines, 24-hour times.
-     One loud place: the dark night-shift band with its 19:00-07:00 ruler. Flat colour everywhere else. */
+  /* C1 "teal top". The brand teal is the colour of the page: a solid teal band holds the nav and the headline,
+     a tint of the same teal alternates with paper below, one section sits on deep teal.
+     One warm counter-colour (amber) has two jobs only: the main button on the band, and the STAT marker. Flat colour throughout. */
   :root {
-    --paper: #F7F9F7; --surface: #FFFFFF; --ink: #10202B; --muted: #4A5B66; --faint: #5E6E77;
-    --line: rgba(16, 32, 43, .14); --line-strong: rgba(16, 32, 43, .32);
-    --signal: #0B7A72; --signal-hover: #08665F; --on-signal: #FFFFFF; --signal-soft: rgba(11, 122, 114, .09);
-    --stat: #BF2318; --grid: rgba(11, 122, 114, .07); --grid-major: rgba(11, 122, 114, .16);
-    --strip: #FFFFFF;
+    --paper: #F7F9F7; --tint: #D9EEEA; --surface: #FFFFFF; --ink: #10202B; --muted: #3F525C; --faint: #4C5F68;
+    --line: rgba(16, 32, 43, .16); --line-strong: rgba(16, 32, 43, .34);
+    --band: #0A6F6A; --on-band: #FFFFFF; --band-muted: #DDF1EE; --band-line: rgba(255, 255, 255, .24);
+    --deep: #06373C;
+    --signal: #0A6F6A; --signal-hover: #085B57; --on-signal: #FFFFFF; --signal-soft: rgba(10, 111, 106, .12);
+    --rule: #0A6F6A; --label: #0A625D;
+    --accent: #F6B53C; --accent-hover: #FFC960; --on-accent: #1C1400;
+    --stat: #B3261A;
+    --ph-body: #04090B; --ph-edge: rgba(255, 255, 255, .3); --ph-screen: #0E1B20; --ph-card: #1A2C33; --ph-card-line: rgba(255, 255, 255, .1);
     --display: "Schibsted Grotesk", "Helvetica Neue", Arial, sans-serif;
     --body: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
     --max: 1160px; --rail: 300px; color-scheme: light;
   }
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-    --paper: #0B1315; --surface: #111C1F; --ink: #E4ECEE; --muted: #A3B3BA; --faint: #8B9CA4;
-    --line: rgba(228, 236, 238, .15); --line-strong: rgba(228, 236, 238, .34);
-    --signal: #3BC2B6; --signal-hover: #5ED3C8; --on-signal: #062321; --signal-soft: rgba(59, 194, 182, .11);
-    --stat: #FF7A6E; --grid: rgba(59, 194, 182, .07); --grid-major: rgba(59, 194, 182, .16);
-    --strip: #0E181B; color-scheme: dark;
+    --paper: #07181B; --tint: #0D2C30; --surface: #081C20; --ink: #E6F0F0; --muted: #AEC2C4; --faint: #9AB0B3;
+    --line: rgba(230, 240, 240, .16); --line-strong: rgba(230, 240, 240, .36);
+    --deep: #0B5155;
+    --signal: #3BC2B6; --signal-hover: #62D3C8; --on-signal: #04211F; --signal-soft: rgba(59, 194, 182, .14);
+    --rule: #3BC2B6; --label: #6AD3C9;
+    --stat: #FF8A7E;
+    --ph-body: #020506; --ph-screen: #101F24; --ph-card: #1D3239;
+    color-scheme: dark;
   } }
   :root[data-theme="dark"] {
-    --paper: #0B1315; --surface: #111C1F; --ink: #E4ECEE; --muted: #A3B3BA; --faint: #8B9CA4;
-    --line: rgba(228, 236, 238, .15); --line-strong: rgba(228, 236, 238, .34);
-    --signal: #3BC2B6; --signal-hover: #5ED3C8; --on-signal: #062321; --signal-soft: rgba(59, 194, 182, .11);
-    --stat: #FF7A6E; --grid: rgba(59, 194, 182, .07); --grid-major: rgba(59, 194, 182, .16);
-    --strip: #0E181B; color-scheme: dark;
+    --paper: #07181B; --tint: #0D2C30; --surface: #081C20; --ink: #E6F0F0; --muted: #AEC2C4; --faint: #9AB0B3;
+    --line: rgba(230, 240, 240, .16); --line-strong: rgba(230, 240, 240, .36);
+    --deep: #0B5155;
+    --signal: #3BC2B6; --signal-hover: #62D3C8; --on-signal: #04211F; --signal-soft: rgba(59, 194, 182, .14);
+    --rule: #3BC2B6; --label: #6AD3C9;
+    --stat: #FF8A7E;
+    --ph-body: #020506; --ph-screen: #101F24; --ph-card: #1D3239;
+    color-scheme: dark;
   }
 
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   html { -webkit-text-size-adjust: 100%; }
   body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--body); font-size: 17px; line-height: 1.55; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
-  body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 60; background: var(--paper); }
   a { color: inherit; }
   :focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; }
+  .nav :focus-visible, .hero :focus-visible, .deep :focus-visible { outline-color: #FFFFFF; }
   .wrap { max-width: var(--max); margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
   h1, h2, h3 { font-family: var(--display); font-weight: 700; text-wrap: balance; margin: 0; }
   p { margin: 0; }
-  .mono { font-family: var(--mono); font-weight: 500; font-variant-numeric: tabular-nums; }
+  .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-  /* nav */
-  .nav { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 50; background: var(--paper); border-bottom: 1px solid var(--line); }
+
+  /* nav: part of the teal band, and stays teal down the page */
+  .nav { position: sticky; top: 0; z-index: 50; background: var(--band); color: var(--on-band); border-bottom: 1px solid var(--band-line); }
   .nav .wrap { display: flex; align-items: center; gap: 32px; height: 60px; }
   .brand { display: flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 800; font-size: 19px; letter-spacing: -.02em; text-decoration: none; }
   .brand svg { width: 26px; height: 26px; }
-  .links { display: flex; gap: 24px; font-size: 15px; color: var(--muted); }
+  .links { display: flex; gap: 24px; font-size: 15px; color: var(--band-muted); }
   .links a { text-decoration: none; }
-  .links a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
+  .links a:hover { color: var(--on-band); text-decoration: underline; text-underline-offset: 4px; }
   .nav .end { margin-left: auto; display: flex; gap: 8px; align-items: center; }
   .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 46px; padding: 0 20px; border-radius: 4px; font-family: var(--body); font-weight: 600; font-size: 15.5px; text-decoration: none; border: 1px solid transparent; cursor: pointer; white-space: nowrap; }
   .btn.solid { background: var(--signal); color: var(--on-signal); }
@@ -73,130 +85,121 @@
   .btn.line { border-color: var(--line-strong); color: var(--ink); background: transparent; }
   .btn.line:hover { border-color: var(--ink); }
   .btn.sm { min-height: 40px; padding: 0 14px; font-size: 14.5px; }
+  .nav .btn.line { border-color: rgba(255, 255, 255, .6); color: var(--on-band); }
+  .nav .btn.line:hover { border-color: #FFFFFF; }
+  .nav .btn.solid { background: #FFFFFF; color: #0A5F5B; }
+  .nav .btn.solid:hover { background: var(--band-muted); }
   @media (max-width: 900px) { .links { display: none; } }
   @media (max-width: 460px) { .nav .signin { display: none; } }
 
-  /* hero: headline, then the facts set like the banner at the top of a sign-out sheet */
-  .hero .wrap { padding-block: 72px 56px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, .75fr); gap: 40px 64px; align-items: end; }
-  .hero h1 { font-size: clamp(38px, 6vw, 76px); line-height: 1; letter-spacing: -.035em; }
-  .lede { font-size: clamp(17px, 1.6vw, 19.5px); color: var(--muted); max-width: 34em; margin-top: 24px; }
-  .actions { display: flex; gap: 12px 24px; flex-wrap: wrap; align-items: center; margin-top: 28px; }
+  /* hero: solid teal. Headline on the left, the phone on the right, cut off where the band ends */
+  .hero { background: var(--band); color: var(--on-band); }
+  .hero .wrap { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); gap: 0 56px; align-items: stretch; }
+  .hero .text { padding-block: 84px 92px; }
+  .hero h1 { font-weight: 800; font-size: clamp(38px, 5.6vw, 70px); line-height: 1.02; letter-spacing: -.035em; }
+  .lede { font-size: clamp(17px, 1.6vw, 19.5px); color: var(--band-muted); max-width: 33em; margin-top: 26px; }
+  .actions { display: flex; gap: 12px 24px; flex-wrap: wrap; align-items: center; margin-top: 30px; }
+  .hero .btn.solid { background: var(--accent); color: var(--on-accent); min-height: 50px; padding: 0 24px; }
+  .hero .btn.solid:hover { background: var(--accent-hover); }
   .textlink { font-weight: 600; font-size: 15.5px; text-underline-offset: 4px; }
-  .facts { margin: 0; border-top: 2px solid var(--ink); font-size: 14.5px; }
-  .facts div { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); }
-  .facts dt { font-family: var(--mono); font-size: 12.5px; color: var(--faint); padding-top: 2px; }
-  .facts dd { margin: 0; }
-  @media (max-width: 900px) { .hero .wrap { grid-template-columns: 1fr; padding-block: 44px 36px; } }
-
-  /* rhythm strip: the monitor trace on its own paper, edge to edge */
-  .monitor { height: 124px; border-block: 1px solid var(--line); background-color: var(--strip);
-    background-image: linear-gradient(var(--grid-major) 1px, transparent 1px), linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
-      linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-    background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px; background-position: -1px 11px; }
-  .monitor canvas { display: block; width: 100%; height: 100%; }
-  @media (max-width: 640px) { .monitor { height: 92px; } }
-
-  /* one night: a deliberately dark band in both themes */
-  .night { --n-bg: #0A1A20; --n-ink: #E7F1F2; --n-muted: #A4B8BD; --n-line: rgba(231, 241, 242, .18); --n-signal: #45D0C3; --n-stat: #FF8A80;
-    background: var(--n-bg); color: var(--n-ink); overflow: hidden; }
-  .night .top { padding-block: 84px 0; }
-  .night h2 { font-weight: 800; font-size: clamp(34px, 5.4vw, 68px); line-height: 1; letter-spacing: -.035em; }
-  .night h2 .mono { font-size: .78em; letter-spacing: -.04em; color: var(--n-signal); white-space: nowrap; }
-  .night-sub { color: var(--n-muted); font-size: 18px; margin-top: 16px; max-width: 34em; }
-
-  .ruler { position: relative; margin-top: 44px; height: 46px; }
-  .ruler .bar { position: absolute; left: 0; right: 0; top: 10px; height: 1px; background: var(--n-line); }
-  .ruler .tick { position: absolute; top: 4px; width: 1px; height: 13px; background: rgba(231, 241, 242, .4); }
-  .ruler .tick span { position: absolute; top: 20px; left: 0; transform: translateX(-50%); font-family: var(--mono); font-size: 11.5px; color: var(--n-muted); }
-  .ruler i { font-style: normal; }
-  .ruler .tick.first span { transform: none; }
-  .ruler .tick.last span { left: auto; right: 0; transform: none; }
-  .ruler .mark { position: absolute; top: 4px; box-sizing: border-box; width: 13px; height: 13px; margin-left: -6px; border-radius: 50%; border: 2px solid var(--n-signal); background: var(--n-bg); }
-  .ruler .mark.on { background: var(--n-signal); }
-  .ruler .mark.is-stat { border-color: var(--n-stat); }
-  .ruler .mark.is-stat.on { background: var(--n-stat); }
-
-  .night-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); gap: 64px; align-items: start; padding-top: 28px; }
-  .log { list-style: none; margin: 0; padding: 0 0 88px; border-top: 1px solid var(--n-line); }
-  .moment { width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--n-line); border-left: 3px solid transparent; color: var(--n-muted); font: inherit; cursor: pointer;
-    display: grid; grid-template-columns: 4.6em minmax(0, 1fr); gap: 4px 18px; padding: 18px 12px 20px 14px; }
-  .moment .t { font-family: var(--mono); font-size: 15px; padding-top: 3px; font-variant-numeric: tabular-nums; }
-  .moment .n { font-family: var(--display); font-weight: 700; font-size: 21px; letter-spacing: -.015em; color: var(--n-ink); }
-  .moment .p { grid-column: 2; font-size: 16px; max-width: 34em; }
-  .moment:hover { background: rgba(255, 255, 255, .04); }
-  .moment[aria-pressed="true"] { border-left-color: var(--n-signal); background: rgba(69, 208, 195, .08); color: var(--n-ink); }
-  .moment[aria-pressed="true"] .t { color: var(--n-signal); }
-  .moment.is-stat[aria-pressed="true"] { border-left-color: var(--n-stat); }
-  .moment.is-stat[aria-pressed="true"] .t { color: var(--n-stat); }
-  .night :focus-visible { outline-color: var(--n-signal); }
-
-  /* the phone: a lock screen with alerts that carry no patient details. Runs off the bottom of the band. */
-  .stage { display: grid; justify-items: center; margin-bottom: -150px; }
-  .device { width: min(300px, 100%); aspect-ratio: 9 / 18.5; max-width: 100%; border-radius: 44px; padding: 11px; background: #04090B; border: 1px solid rgba(255, 255, 255, .14); }
-  .screen { height: 100%; border-radius: 33px; overflow: hidden; color: #EAF2F3; padding: 22px 14px; display: flex; flex-direction: column; background: linear-gradient(#163C46, #0D1E26 55%, #060D10); }
-  .device[data-sky="dusk"] .screen { background: linear-gradient(#6B4A80, #2B3560 45%, #0E1630); }
-  .device[data-sky="late"] .screen { background: linear-gradient(#1E4A52, #142630 55%, #0A1418); }
-  .device[data-sky="dawn"] .screen { background: linear-gradient(#C98A4A, #8E5550 30%, #2F3550 72%, #151B2E); }
-  .notch { width: 92px; height: 26px; border-radius: 20px; background: #000; margin: -8px auto 18px; }
-  .clock { text-align: center; font-family: var(--display); font-weight: 700; font-size: 66px; letter-spacing: -.03em; line-height: 1; }
-  .date { text-align: center; font-size: 13.5px; color: #D5E1E3; margin: 6px 0 26px; }
+  .stage { position: relative; overflow: hidden; min-height: 560px; }
+  .device { position: absolute; top: 52px; left: 50%; width: 348px; margin-left: -174px; aspect-ratio: 9 / 18.5; border-radius: 50px; padding: 12px; background: var(--ph-body); border: 1px solid var(--ph-edge); }
+  .screen { height: 100%; border-radius: 38px; overflow: hidden; color: #EEF4F5; padding: 22px 15px; background: var(--ph-screen); }
+  .notch { width: 100px; height: 28px; border-radius: 20px; background: #000; margin: -8px auto 26px; }
+  .clock { text-align: center; font-family: var(--display); font-weight: 700; font-size: 76px; letter-spacing: -.03em; line-height: 1; }
+  .date { text-align: center; font-size: 14.5px; color: #D5E1E3; margin: 8px 0 30px; }
   .alerts { display: grid; gap: 8px; }
-  .alert { background: rgba(10, 20, 24, .62); border: 1px solid rgba(255, 255, 255, .1); border-radius: 14px; padding: 10px 12px; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; font-size: 12.5px; line-height: 1.35; }
-  .alert .app { width: 30px; height: 30px; }
-  .alert .app svg { width: 30px; height: 30px; display: block; }
+  .alert { background: var(--ph-card); border: 1px solid var(--ph-card-line); border-radius: 15px; padding: 11px 12px; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; font-size: 13.5px; line-height: 1.35; }
+  .alert svg { width: 30px; height: 30px; display: block; }
   .alert .head { display: flex; justify-content: space-between; gap: 6px; font-weight: 600; }
-  .alert .head span:last-child { color: #C3D1D4; font-weight: 400; }
-  .alert .stat { color: #FF9A91; font-family: var(--mono); font-size: 11px; letter-spacing: .06em; }
+  .alert .head span:last-child { color: #C9D6D9; font-weight: 400; }
+  .alert .stat { display: inline-block; background: var(--accent); color: var(--on-accent); font-family: var(--mono); font-weight: 500; font-size: 11.5px; letter-spacing: .06em; padding: 1px 6px; border-radius: 3px; margin: 3px 7px 4px 0; }
   @media (max-width: 900px) {
-    .night .top { padding-block: 56px 0; }
-    .night-grid { grid-template-columns: 1fr; gap: 0; padding-top: 20px; }
-    .log { padding-bottom: 36px; }
-    .stage { margin-bottom: -210px; }
-    .device { width: min(250px, 78%); border-radius: 40px; }
-    .clock { font-size: 54px; }
-    .moment { padding-right: 4px; }
+    .hero .wrap { grid-template-columns: 1fr; }
+    .hero .text { padding-block: 44px 8px; }
+    .stage { min-height: 0; height: 452px; }
+    .device { top: 36px; width: 292px; margin-left: -146px; border-radius: 44px; padding: 10px; }
+    .screen { border-radius: 34px; padding: 20px 12px; }
+    .clock { font-size: 62px; }
+    .date { margin-bottom: 22px; }
+    .alert { font-size: 12.5px; }
   }
 
-  /* sheet sections: heading in the margin column, content beside it */
-  .sec { border-top: 1px solid var(--line); scroll-margin-top: 60px; }
+  /* the point: one sentence, then what is and is not on the lock screen */
+  .point .wrap { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); gap: 28px 56px; padding-block: 64px 60px; align-items: start; }
+  .point h2 { font-weight: 800; font-size: clamp(30px, 4.2vw, 52px); line-height: 1.04; letter-spacing: -.03em; color: var(--label); }
+  .where { margin: 6px 0 0; border-top: 3px solid var(--rule); }
+  .where div { display: grid; grid-template-columns: 9.6em minmax(0, 1fr); gap: 14px; padding: 11px 0; border-bottom: 1px solid var(--line); font-size: 15.5px; }
+  .where dt { font-family: var(--mono); font-weight: 500; font-size: 12.5px; color: var(--label); padding-top: 3px; }
+  .where dd { margin: 0; }
+  .point .note { color: var(--muted); font-size: 15.5px; margin-top: 16px; }
+  @media (max-width: 900px) { .point .wrap { grid-template-columns: 1fr; padding-block: 40px; } }
+
+  /* the banner of the sheet: four facts across */
+  .facts { margin: 0; display: grid; grid-template-columns: .8fr 1.8fr 1.2fr 1fr; border-top: 3px solid var(--rule); font-size: 14.5px; }
+  .facts div { padding: 14px 20px 18px 0; }
+  .facts div + div { padding-left: 20px; border-left: 1px solid var(--line); }
+  .facts dt { font-family: var(--mono); font-weight: 500; font-size: 12.5px; color: var(--label); margin-bottom: 3px; }
+  .facts dd { margin: 0; }
+  .banner .wrap { padding-bottom: 44px; }
+  @media (max-width: 900px) {
+    .facts { grid-template-columns: 1fr; }
+    .facts div, .facts div + div { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 12px; padding: 9px 0; border-left: 0; border-bottom: 1px solid var(--line); }
+    .facts div:last-child { border-bottom: 0; }
+    .facts dt { padding-top: 2px; margin: 0; }
+    .banner .wrap { padding-bottom: 28px; }
+  }
+
+  /* sheet sections. Default: heading in the margin column, content beside it. .top: heading across the top.
+     Backgrounds alternate paper / teal tint; .deep is the one dark teal band. */
+  .sec { scroll-margin-top: 60px; }
   .sec > .wrap { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); gap: 28px 56px; padding-block: 76px; align-items: start; }
   .sec h2 { font-size: clamp(24px, 2.5vw, 30px); line-height: 1.12; letter-spacing: -.02em; }
   .sec .side p { color: var(--muted); margin-top: 14px; font-size: 16.5px; }
-  @media (max-width: 900px) { .sec > .wrap { grid-template-columns: 1fr; padding-block: 52px; } }
-  .night + .sec { border-top: 0; }
+  .sec.top > .wrap { grid-template-columns: 1fr; gap: 32px; }
+  .sec.top .side { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px 56px; align-items: end; }
+  .sec.top .side h2 { font-size: clamp(26px, 3.4vw, 42px); line-height: 1.06; letter-spacing: -.028em; }
+  .sec.top .side p { margin: 0 0 4px; }
+  .sec.tint { background: var(--tint); }
+  .sec.deep { background: var(--deep); color: var(--ink);
+    --ink: #F1F8F7; --muted: #C6DCDA; --faint: #B0CFCC; --label: #8FE0D7; --rule: #6FD6CC;
+    --line: rgba(255, 255, 255, .18); --line-strong: rgba(255, 255, 255, .38); }
+  @media (max-width: 900px) { .sec > .wrap { grid-template-columns: 1fr; padding-block: 52px; } .sec.top .side { grid-template-columns: 1fr; } }
 
-  /* what it covers: set like a directory, two columns of name and one line */
-  .index { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 48px; border-top: 2px solid var(--ink); }
-  .index li { break-inside: avoid; display: grid; grid-template-columns: 9.2em minmax(0, 1fr); gap: 14px; padding: 11px 0; border-bottom: 1px solid var(--line); font-size: 15.5px; }
-  .index b { font-weight: 600; }
+  /* what it covers: set like a directory, name and one line */
+  .index { list-style: none; margin: 0; padding: 0; columns: 3; column-gap: 40px; border-top: 3px solid var(--rule); }
+  .index li { break-inside: avoid; padding: 12px 0 13px; border-bottom: 1px solid var(--line); font-size: 15.5px; }
+  .index b { display: block; font-weight: 600; font-size: 16.5px; }
   .index span { color: var(--muted); }
-  @media (max-width: 640px) { .index { columns: 1; } .index li { grid-template-columns: 8.4em minmax(0, 1fr); } }
+  @media (max-width: 900px) { .index { columns: 2; } }
+  @media (max-width: 560px) { .index { columns: 1; } .index li { display: grid; grid-template-columns: 8.4em minmax(0, 1fr); gap: 14px; } .index b { font-size: 15.5px; } }
 
   /* by role */
-  .role-list { margin: 0; border-top: 2px solid var(--ink); }
+  .role-list { margin: 0; border-top: 3px solid var(--rule); }
   .role { display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr); gap: 4px 24px; padding: 20px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
   .role dt { font-family: var(--display); font-weight: 700; font-size: 21px; letter-spacing: -.015em; }
   .role dd { margin: 0; color: var(--muted); max-width: 38em; }
   @media (max-width: 640px) { .role { grid-template-columns: 1fr; } }
 
   /* security: who does what */
-  .split { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 0; border-top: 2px solid var(--ink); }
+  .split { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 0; border-top: 3px solid var(--rule); }
   .split > div { padding: 18px 0 0; }
-  .split > div + div { padding-left: 28px; margin-left: 28px; border-left: 1px solid var(--line); }
-  .split h3 { font-family: var(--mono); font-weight: 500; font-size: 13px; color: var(--faint); margin-bottom: 6px; }
+  .split > div + div { padding-left: 32px; margin-left: 32px; border-left: 1px solid var(--line); }
+  .split h3 { font-family: var(--mono); font-weight: 500; font-size: 13px; color: var(--label); margin-bottom: 6px; }
   .split ul { list-style: none; margin: 0; padding: 0; }
   .split li { padding: 13px 0; border-bottom: 1px solid var(--line); }
   .split li:last-child { border-bottom: 0; }
+  .split .two li { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: 2px 24px; align-items: baseline; }
   .split b { display: block; font-weight: 600; }
   .split span { color: var(--muted); font-size: 15.5px; }
-  @media (max-width: 640px) { .split { grid-template-columns: 1fr; } .split > div + div { padding-left: 0; margin-left: 0; border-left: 0; border-top: 2px solid var(--ink); margin-top: 18px; } }
+  @media (max-width: 760px) { .split { grid-template-columns: 1fr; } .split .two li { grid-template-columns: 1fr; } .split > div + div { padding-left: 0; margin-left: 0; border-left: 0; border-top: 3px solid var(--rule); margin-top: 18px; } }
   .fine { color: var(--muted); font-size: 14.5px; margin-top: 26px; max-width: 46em; }
 
   /* pricing: a price list, not cards */
-  .plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); border-top: 2px solid var(--ink); }
+  .plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); border-top: 3px solid var(--rule); }
   .plan { padding: 22px 28px 26px 0; display: flex; flex-direction: column; gap: 4px; }
   .plan + .plan { padding-left: 28px; border-left: 1px solid var(--line); }
-  .plan h3 { font-family: var(--mono); font-weight: 500; font-size: 13px; color: var(--faint); }
+  .plan h3 { font-family: var(--mono); font-weight: 500; font-size: 13px; color: var(--label); }
   .price { font-family: var(--display); font-weight: 800; font-size: 40px; letter-spacing: -.035em; line-height: 1.1; margin-top: 6px; }
   .price.word { font-size: 30px; }
   .price small { font-family: var(--body); font-size: 15px; font-weight: 400; letter-spacing: 0; color: var(--muted); }
@@ -209,12 +212,12 @@
   /* order */
   .order > .wrap { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
   @media (max-width: 900px) { .order > .wrap { grid-template-columns: 1fr; } }
-  .seq { list-style: none; padding: 0; margin: 28px 0 0; border-top: 1px solid var(--line); counter-reset: s; }
+  .seq { list-style: none; padding: 0; margin: 28px 0 0; border-top: 3px solid var(--rule); counter-reset: s; }
   .seq li { display: grid; grid-template-columns: 2em minmax(0, 1fr); padding: 14px 0; border-bottom: 1px solid var(--line); counter-increment: s; }
-  .seq li::before { content: counter(s); font-family: var(--mono); font-size: 14px; color: var(--signal); padding-top: 2px; }
+  .seq li::before { content: counter(s); font-family: var(--mono); font-size: 14px; color: var(--label); padding-top: 2px; }
   .seq b { display: block; font-weight: 600; }
   .seq span { color: var(--muted); font-size: 15.5px; }
-  form { background: var(--surface); border: 1px solid var(--line-strong); padding: 28px; display: grid; gap: 18px; }
+  form { background: var(--surface); border: 1px solid var(--line-strong); border-top: 3px solid var(--rule); padding: 28px; display: grid; gap: 18px; }
   @media (max-width: 560px) { form { padding: 18px 16px; } }
   .row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   @media (max-width: 560px) { .row2 { grid-template-columns: 1fr; } }
@@ -238,15 +241,15 @@
   .done code { font-family: var(--mono); color: var(--ink); background: var(--signal-soft); padding: 2px 8px; }
 
   /* questions */
-  .faq { border-top: 2px solid var(--ink); }
+  .faq { border-top: 3px solid var(--rule); }
   details { border-bottom: 1px solid var(--line); }
   summary { list-style: none; cursor: pointer; padding: 18px 0; font-weight: 600; font-size: 18px; display: flex; justify-content: space-between; gap: 18px; }
   summary::-webkit-details-marker { display: none; }
-  summary::after { content: "+"; font-family: var(--mono); color: var(--signal); font-weight: 500; }
+  summary::after { content: "+"; font-family: var(--mono); color: var(--label); font-weight: 500; }
   details[open] summary::after { content: "\2212"; }
   details p { margin: -4px 0 22px; color: var(--muted); max-width: 42em; }
 
-  footer { border-top: 1px solid var(--line-strong); color: var(--muted); font-size: 14.5px; }
+  footer { border-top: 3px solid var(--rule); color: var(--muted); font-size: 14.5px; }
   footer .wrap { padding-block: 32px 48px; display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: center; justify-content: space-between; }
   footer .who { display: flex; align-items: center; gap: 12px; }
   footer .brand { font-size: 16px; color: var(--ink); }
@@ -260,14 +263,14 @@
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
     <symbol id="i-mark" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0A6F6A"/><path d="M6 17h5l2.5-6 4 11 2.5-5H26" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-mark-w" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#fff"/><path d="M6 17h5l2.5-6 4 11 2.5-5H26" fill="none" stroke="#0A6F6A" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </defs>
 </svg>
 
 <header class="nav">
   <div class="wrap">
-    <a class="brand" href="/home" aria-label="DocTurn home"><svg aria-hidden="true"><use href="#i-mark"/></svg>DocTurn</a>
+    <a class="brand" href="/home" aria-label="DocTurn home"><svg aria-hidden="true"><use href="#i-mark-w"/></svg>DocTurn</a>
     <nav class="links" aria-label="Sections">
-      <a href="#night">One night</a>
       <a href="#covers">What it covers</a>
       <a href="#teams">By role</a>
       <a href="#security">Security</a>
@@ -284,51 +287,25 @@
 <main>
   <section class="hero">
     <div class="wrap">
-      <div>
-        <h1>Secure messaging for the hospital at 3&nbsp;a.m.</h1>
-        <p class="lede">DocTurn carries admissions, consults, STAT messages and sign-out between the ER, hospitalists, consultants, nurses and directors. It is HIPAA-compliant, and we sign a Business Associate Agreement before any patient information is entered.</p>
+      <div class="text">
+        <h1>Secure messaging for acute&nbsp;care hospitals.</h1>
+        <p class="lede">DocTurn carries admissions, consults, STAT messages and sign-out between the ER, hospitalists, consultants, nurses and directors. It is HIPAA-compliant.</p>
         <div class="actions">
           <a class="btn solid" href="#buy">Purchase or start a pilot</a>
-          <a class="textlink" href="#night">See one night shift</a>
+          <a class="textlink" href="#covers">See what it covers</a>
         </div>
       </div>
-      <dl class="facts">
-        <div><dt>For</dt><dd>Acute care hospitals</dd></div>
-        <div><dt>Used by</dt><dd>ER physicians, hospitalists, consultants, nurses and staff, directors, IT</dd></div>
-        <div><dt>Runs on</dt><dd>Any modern browser, iPhone, Android</dd></div>
-        <div><dt>Contract</dt><dd>Order form and BAA, signed before go-live</dd></div>
-        <div><dt>Billing</dt><dd>Monthly, per active clinician</dd></div>
-      </dl>
-    </div>
-    <div class="monitor" aria-hidden="true"><canvas data-monitor></canvas></div>
-  </section>
-
-  <section id="night" class="night">
-    <div class="wrap top">
-      <h2>One night shift, <span class="mono">19:00&ndash;07:00</span></h2>
-      <p class="night-sub">Four moments, and what the phone shows at each one. The lock screen never names a patient.</p>
-      <div class="ruler" aria-hidden="true" data-ruler>
-        <i class="bar"></i>
-        <i class="tick first" style="left:0"><span>19:00</span></i><i class="tick" style="left:16.667%"><span>21</span></i><i class="tick" style="left:33.333%"><span>23</span></i><i class="tick" style="left:50%"><span>01</span></i><i class="tick" style="left:66.667%"><span>03</span></i><i class="tick" style="left:83.333%"><span>05</span></i><i class="tick last" style="left:100%"><span>07:00</span></i>
-        <i class="mark" style="left:.28%"></i><i class="mark" style="left:38.89%"></i><i class="mark is-stat on" style="left:68.33%"></i><i class="mark" style="left:99.31%"></i>
-      </div>
-    </div>
-    <div class="wrap night-grid">
-      <ol class="log" data-log aria-label="Moments in the night">
-        <li><button class="moment" type="button" data-i="0" aria-pressed="false"><span class="t">19:02</span><span class="n">Sign-out</span><span class="p">The day team's open items reach the night team in one list.</span></button></li>
-        <li><button class="moment" type="button" data-i="1" aria-pressed="false"><span class="t">23:40</span><span class="n">Admission</span><span class="p">The ER sends an admission. It reaches one hospitalist, the load is shared evenly, and the ER can see who has it.</span></button></li>
-        <li><button class="moment is-stat" type="button" data-i="2" aria-pressed="true"><span class="t">03:12</span><span class="n">STAT</span><span class="p">A STAT message asks for an acknowledgement. Unanswered, it alerts again and goes on to the covering physician.</span></button></li>
-        <li><button class="moment" type="button" data-i="3" aria-pressed="false"><span class="t">06:55</span><span class="n">Morning</span><span class="p">The director sees workload, coverage and what is still open before the day team arrives.</span></button></li>
-      </ol>
       <div class="stage">
-        <div class="device" data-device data-sky="night">
+        <div class="device" role="group" aria-label="A phone lock screen with four DocTurn alerts. None of them names a patient.">
           <div class="screen">
             <div class="notch"></div>
-            <div class="clock" data-clock>3:12</div>
-            <div class="date" data-date>Thursday</div>
-            <div class="alerts" data-alerts aria-live="polite">
-              <div class="alert"><div class="app"><svg aria-hidden="true"><use href="#i-mark"/></svg></div><div><div class="head"><span>DocTurn</span><span>now</span></div><div class="stat">STAT</div>New message. Open DocTurn to read.</div></div>
-              <div class="alert"><div class="app"><svg aria-hidden="true"><use href="#i-mark"/></svg></div><div><div class="head"><span>DocTurn</span><span>3h</span></div>Admission request waiting for you.</div></div>
+            <div class="clock">10:24</div>
+            <div class="date">Tuesday</div>
+            <div class="alerts">
+              <div class="alert"><svg aria-hidden="true"><use href="#i-mark"/></svg><div><div class="head"><span>DocTurn</span><span>now</span></div><div class="stat">STAT</div>New message. Open DocTurn to read.</div></div>
+              <div class="alert"><svg aria-hidden="true"><use href="#i-mark"/></svg><div><div class="head"><span>DocTurn</span><span>2m</span></div>Admission request waiting for you.</div></div>
+              <div class="alert"><svg aria-hidden="true"><use href="#i-mark"/></svg><div><div class="head"><span>DocTurn</span><span>9m</span></div>Your consult request was answered.</div></div>
+              <div class="alert"><svg aria-hidden="true"><use href="#i-mark"/></svg><div><div class="head"><span>DocTurn</span><span>31m</span></div>Hand-off notes from the outgoing team are ready.</div></div>
             </div>
           </div>
         </div>
@@ -336,7 +313,31 @@
     </div>
   </section>
 
-  <section id="covers" class="sec">
+  <section class="point">
+    <div class="wrap">
+      <h2>The lock screen never names a patient.</h2>
+      <div>
+        <dl class="where">
+          <div><dt>On the lock screen</dt><dd>That something is waiting for you, and whether it is STAT.</dd></div>
+          <div><dt>In the app</dt><dd>The message itself, after you sign in.</dd></div>
+        </dl>
+        <p class="note">Notifications carry no patient details. Lost phones can be signed out remotely.</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="banner">
+    <div class="wrap">
+      <dl class="facts">
+        <div><dt>For</dt><dd>Acute care hospitals</dd></div>
+        <div><dt>Used by</dt><dd>ER physicians, hospitalists, consultants, nurses and staff, directors, IT</dd></div>
+        <div><dt>Runs on</dt><dd>Any modern browser, iPhone, Android</dd></div>
+        <div><dt>Billing</dt><dd>Monthly, per active clinician</dd></div>
+      </dl>
+    </div>
+  </div>
+
+  <section id="covers" class="sec top tint">
     <div class="wrap">
       <div class="side">
         <h2>In place of the pager, the group text, the spreadsheet and the whiteboard.</h2>
@@ -349,7 +350,7 @@
         <li><b>Consults</b><span>To a service or a named physician.</span></li>
         <li><b>On-call</b><span>Who is covering, for every service.</span></li>
         <li><b>Patient board</b><span>One shared list for the service.</span></li>
-        <li><b>Shift hand-off</b><span>Day team to night team, in writing.</span></li>
+        <li><b>Shift hand-off</b><span>The outgoing team to the incoming team, in writing.</span></li>
         <li><b>Directory</b><span>Everyone in your hospital.</span></li>
         <li><b>Emergency codes</b><span>The whole team called at once.</span></li>
         <li><b>Bed status</b><span>Everyone knows when a bed is ready.</span></li>
@@ -373,7 +374,7 @@
     </div>
   </section>
 
-  <section id="security" class="sec">
+  <section id="security" class="sec top deep">
     <div class="wrap">
       <div class="side">
         <h2>HIPAA: what DocTurn does, and what stays with your hospital.</h2>
@@ -381,10 +382,9 @@
       </div>
       <div>
         <div class="split">
-          <div>
+          <div class="two">
             <h3>DocTurn provides</h3>
             <ul>
-              <li><b>Business Associate Agreement</b><span>Signed with every customer before any real patient information is entered.</span></li>
               <li><b>Audit trail</b><span>Every action and every view of patient information is recorded.</span></li>
               <li><b>Sign-in</b><span>Multi-factor authentication, single sign-on and automatic provisioning.</span></li>
               <li><b>Separation by hospital</b><span>Each organization's data is separate, and people see only what their role allows.</span></li>
@@ -399,7 +399,7 @@
             </ul>
           </div>
         </div>
-        <p class="fine">HIPAA compliance is shared: DocTurn provides the safeguards and signs a BAA, and your hospital keeps its own policies and training. There is no government certification for HIPAA. Read our <a href="/privacy">Privacy Policy</a>, <a href="/subprocessors">subprocessors</a> and <a href="/clinical-safety">Clinical Safety Notice</a>.</p>
+        <p class="fine">HIPAA compliance is shared: DocTurn provides the safeguards, and your hospital keeps its own policies and training. There is no government certification for HIPAA. Read our <a href="/privacy">Privacy Policy</a>, <a href="/subprocessors">subprocessors</a> and <a href="/clinical-safety">Clinical Safety Notice</a>.</p>
       </div>
     </div>
   </section>
@@ -408,20 +408,20 @@
     <div class="wrap">
       <div class="side">
         <h2>Priced per active clinician, per month.</h2>
-        <p>Every plan includes a signed BAA, onboarding and support.</p>
+        <p>Every plan includes onboarding and support.</p>
       </div>
       <div class="plans" data-plans></div>
     </div>
   </section>
 
-  <section id="buy" class="sec order">
+  <section id="buy" class="sec order tint">
     <div class="wrap">
       <div class="side">
         <h2>Order, or start a pilot.</h2>
-        <p>Hospital software needs a contract, so this form starts one. No payment details are taken here.</p>
+        <p>This form starts your order. No payment details are taken here.</p>
         <ol class="seq">
           <li><div><b>Send your order request</b><span>About a minute. You get a reference number right away.</span></div></li>
-          <li><div><b>Sign the order form and BAA</b><span>We send both by email. Your team reviews them.</span></div></li>
+          <li><div><b>Review and sign</b><span>We send the paperwork by email. Your team reviews it.</span></div></li>
           <li><div><b>Go live</b><span>We set up your hospital and train your team. Billing is monthly per active clinician.</span></div></li>
         </ol>
       </div>
@@ -450,7 +450,7 @@
         <div class="estimate" data-estimate hidden><span data-estimate-label>Estimated</span><b data-estimate-value></b></div>
         <label for="f-msg">Anything we should know? (optional)<textarea id="f-msg" name="message" maxlength="2000" placeholder="Sites, services, go-live date"></textarea></label>
         <div class="hp" aria-hidden="true"><label for="f-web">Website<input id="f-web" name="website" tabindex="-1" autocomplete="off"></label></div>
-        <label class="check" for="f-agree"><input id="f-agree" type="checkbox" name="agreeTerms" required><span>I agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Use</a> and <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>. I understand a signed order form and BAA come before go-live.</span></label>
+        <label class="check" for="f-agree"><input id="f-agree" type="checkbox" name="agreeTerms" required><span>I agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Use</a> and <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</span></label>
         <p class="small">Business contact details only. Please don't include patient information.</p>
         <div class="msg" data-buy-error role="alert" hidden></div>
         <button class="btn solid" type="submit" data-buy-submit>Send order request</button>
@@ -463,7 +463,7 @@
       <div class="side"><h2>Questions.</h2></div>
       <div class="faq">
         <details><summary>Can we try it first?</summary><p>Yes. Choose "Pilot" in the form. A pilot runs for a fixed term with one service under a short evaluation agreement, and can start on test data before any real patient information is used.</p></details>
-        <details open><summary>Is DocTurn HIPAA compliant?</summary><p>Yes. DocTurn is built for HIPAA-regulated messaging in acute care: access controls, a complete audit trail, encryption in transit, and lock-screen alerts with no patient details. We sign a Business Associate Agreement with every hospital before any real patient information is entered, and your hospital keeps its own policies and training.</p></details>
+        <details open><summary>Is DocTurn HIPAA compliant?</summary><p>Yes. DocTurn is built for HIPAA-regulated messaging in acute care: access controls, a complete audit trail, encryption in transit, and lock-screen alerts with no patient details. Your hospital keeps its own policies and training.</p></details>
         <details><summary>Does it replace pagers?</summary><p>For team communication, yes. DocTurn is not an emergency system: for a life-threatening emergency, follow your hospital's emergency procedures. See the <a href="/clinical-safety">Clinical Safety Notice</a>.</p></details>
         <details><summary>What does it work with?</summary><p>Your on-call schedule, your identity provider for single sign-on, and automatic account provisioning. We confirm the details for your hospital during onboarding.</p></details>
         <details><summary>Which devices?</summary><p>Any modern browser on a workstation, plus iPhone and Android.</p></details>

@@ -20,70 +20,7 @@
     try { window.history.replaceState(null, "", window.location.pathname + window.location.hash); } catch (e) {}
   }
 
-  var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-  /* Bedside-monitor sweep: the trace is written left to right with an erase gap ahead of the pen. */
-  (function monitor() {
-    var cv = $("[data-monitor]"); if (!cv || !cv.getContext) return;
-    var ctx = cv.getContext("2d"), dpr = Math.min(window.devicePixelRatio || 1, 2), W = 0, H = 0, x = 0, prevY = null, color = "#0A6F6A", visible = true;
-    function readColor() { color = getComputedStyle(document.documentElement).getPropertyValue("--signal").trim() || color; }
-    function size() { var r = cv.getBoundingClientRect(); W = Math.max(1, Math.round(r.width)); H = Math.max(1, Math.round(r.height)); cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); x = 0; prevY = null; if (reduce) still(); }
-    var PERIOD = 230; // px per beat
-    function wave(px) {
-      var t = (px % PERIOD) / PERIOD, y = 0;
-      var g = function (c, w, a) { return a * Math.exp(-Math.pow((t - c) / w, 2)); };
-      y += g(.18, .035, .10);              // P
-      y -= g(.30, .008, .16);              // Q
-      y += g(.32, .010, 1.0);              // R
-      y -= g(.345, .010, .32);             // S
-      y += g(.55, .06, .22);               // T
-      return H * .62 - y * H * .5;
-    }
-    function still() { ctx.clearRect(0, 0, W, H); ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); for (var i = 0; i <= W; i += 2) { var y = wave(i); i ? ctx.lineTo(i, y) : ctx.moveTo(i, y); } ctx.stroke(); }
-    function step() {
-      if (!visible) return requestAnimationFrame(step);
-      var speed = Math.max(2.2, W / 520);
-      for (var k = 0; k < speed; k += 1) {
-        ctx.clearRect(x + 1, 0, 26, H);
-        var y = wave(x);
-        if (prevY !== null) { ctx.strokeStyle = color; ctx.lineWidth = 2.2; ctx.lineCap = "round"; ctx.beginPath(); ctx.moveTo(x - 1, prevY); ctx.lineTo(x, y); ctx.stroke(); }
-        prevY = y; x += 1;
-        if (x > W) { x = 0; prevY = null; }
-      }
-      requestAnimationFrame(step);
-    }
-    readColor(); size();
-    window.addEventListener("resize", size);
-    try { window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () { readColor(); if (reduce) still(); }); } catch (e) {}
-    if ("IntersectionObserver" in window) new IntersectionObserver(function (es) { visible = es[0].isIntersecting; }).observe(cv);
-    if (!reduce) requestAnimationFrame(step);
-  })();
-
-  /* One night shift: four logged moments. The visitor picks one; the phone and the ruler follow. Nothing plays on its own. */
-  (function night() {
-    var log = $("[data-log]"); if (!log) return;
-    var M = [
-      { clock: "7:02", day: "Wednesday evening", sky: "dusk", a: [{ w: "now", b: "Hand-off notes from the day team are ready." }] },
-      { clock: "11:40", day: "Wednesday night", sky: "late", a: [{ w: "now", b: "Admission request waiting for you." }, { w: "4h", b: "Hand-off notes from the day team are ready." }] },
-      { clock: "3:12", day: "Thursday", sky: "night", a: [{ w: "now", b: "New message. Open DocTurn to read.", stat: true }, { w: "3h", b: "Admission request waiting for you." }] },
-      { clock: "6:55", day: "Thursday morning", sky: "dawn", a: [{ w: "now", b: "Your consult request was answered." }, { w: "3h", b: "STAT message acknowledged." }] },
-    ];
-    var btns = log.querySelectorAll(".moment"), marks = document.querySelectorAll("[data-ruler] .mark"), dev = $("[data-device]");
-    function show(i) {
-      var m = M[i]; if (!m) return;
-      btns.forEach(function (b, j) { b.setAttribute("aria-pressed", j === i ? "true" : "false"); });
-      marks.forEach(function (k, j) { k.classList.toggle("on", j === i); });
-      dev.setAttribute("data-sky", m.sky);
-      $("[data-clock]").textContent = m.clock; $("[data-date]").textContent = m.day;
-      $("[data-alerts]").innerHTML = m.a.map(function (a) {
-        return '<div class="alert"><div class="app"><svg aria-hidden="true"><use href="#i-mark"/></svg></div><div><div class="head"><span>DocTurn</span><span>' + a.w + '</span></div>' +
-          (a.stat ? '<div class="stat">STAT</div>' : "") + a.b + "</div></div>";
-      }).join("");
-    }
-    log.addEventListener("click", function (e) { var b = e.target.closest(".moment"); if (b) show(Number(b.getAttribute("data-i"))); });
-  })();
-
-  var INCLUDED = ["HIPAA-compliant messaging and STAT alerts", "Admissions and consults", "Live service oversight", "Single sign-on and audit trail", "Signed BAA, onboarding and support"];
+  var INCLUDED = ["HIPAA-compliant messaging and STAT alerts", "Admissions and consults", "Live service oversight", "Single sign-on and audit trail", "Onboarding and support"];
   var plans = [];
   var money = function (cents, cur) {
     try { return new Intl.NumberFormat(undefined, { style: "currency", currency: cur, minimumFractionDigits: cents % 100 ? 2 : 0 }).format(cents / 100); }
@@ -96,7 +33,7 @@
     var box = $("[data-plans]");
     var cards = [];
     cards.push('<div class="plan" data-site-plan="pilot"><h3>Pilot</h3><div class="price word">Evaluation</div><div class="per">One service, for a fixed term</div>' +
-      list(["Full product for one service", "Start on test data", "Onboarding and check-ins", "Signed BAA before real data"]) +
+      list(["Full product for one service", "Start on test data", "Onboarding and check-ins"]) +
       '<a class="btn line" href="#buy" data-choose="pilot">Start a pilot</a></div>');
     if (plans.length) {
       plans.forEach(function (p, i) {
@@ -168,7 +105,7 @@
         if (res.s === 201) {
           form.innerHTML = '<div class="done" data-buy-done><h3>Request received</h3><p>' +
             (res.j.reference ? "Your reference is <code>" + esc(res.j.reference) + "</code>. " : "") +
-            "We'll email " + esc(body.email) + " with an order form and the BAA. Nothing is charged until both are signed.</p></div>";
+            "We'll email " + esc(body.email) + " with the paperwork. Nothing is charged until it is signed.</p></div>";
           return;
         }
         btn.disabled = false; btn.textContent = "Send order request";
