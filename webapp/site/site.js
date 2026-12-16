@@ -20,7 +20,7 @@
     try { window.history.replaceState(null, "", window.location.pathname + window.location.hash); } catch (e) {}
   }
 
-  var INCLUDED = ["HIPAA-compliant messaging and STAT alerts", "Admissions and consults", "Live service oversight", "Single sign-on and audit trail", "Onboarding and support"];
+  var INCLUDED = ["Messaging and STAT alerts", "Admissions and consults", "Onboarding and support"];
   var plans = [];
   var money = function (cents, cur) {
     try { return new Intl.NumberFormat(undefined, { style: "currency", currency: cur, minimumFractionDigits: cents % 100 ? 2 : 0 }).format(cents / 100); }
@@ -32,17 +32,17 @@
   function renderPlans() {
     var box = $("[data-plans]");
     var cards = [];
-    cards.push('<div class="plan" data-site-plan="pilot"><h3>Pilot</h3><div class="price word">Evaluation</div><div class="per">One service, for a fixed term</div>' +
-      list(["Full product for one service", "Start on test data", "Onboarding and check-ins"]) +
+    cards.push('<div class="plan" data-site-plan="pilot"><h3>Pilot</h3><div class="price word">Evaluation</div><div class="per">One service, fixed term</div>' +
+      list(["Start on test data", "Onboarding and check-ins"]) +
       '<a class="btn line" href="#buy" data-choose="pilot">Start a pilot</a></div>');
     if (plans.length) {
       plans.forEach(function (p, i) {
         cards.push('<div class="plan' + (i === 0 ? " lead" : "") + '" data-site-plan="' + esc(p.code) + '"><h3>' + esc(p.name) +
-          '</h3><div class="price">' + esc(money(p.perSeatPriceCents, p.currency)) + '<small> / clinician / month</small></div><div class="per">Billed monthly for active accounts</div>' +
+          '</h3><div class="price">' + esc(money(p.perSeatPriceCents, p.currency)) + '<small> / clinician / month</small></div>' +
           list(INCLUDED) + '<a class="btn ' + (i === 0 ? "solid" : "line") + '" href="#buy" data-choose="' + esc(p.code) + '">Purchase ' + esc(p.name) + "</a></div>");
       });
     } else {
-      cards.push('<div class="plan lead" data-site-plan="quote"><h3>Hospital</h3><div class="price word">Custom quote</div><div class="per">Per clinician, sized to your group</div>' +
+      cards.push('<div class="plan lead" data-site-plan="quote"><h3>Hospital</h3><div class="price word">Custom quote</div><div class="per">Sized to your group</div>' +
         list(INCLUDED) + '<a class="btn solid" href="#buy" data-choose="">Request pricing</a></div>');
     }
     box.innerHTML = cards.join("");
@@ -108,12 +108,12 @@
             "We'll email " + esc(body.email) + " with the paperwork. Nothing is charged until it is signed.</p></div>";
           return;
         }
-        btn.disabled = false; btn.textContent = "Send order request";
+        btn.disabled = false; btn.textContent = "Send request";
         if (res.s === 400 && res.j.fields) return showBad(res.j.fields);
         err.textContent = res.s === 429 ? "Too many requests from this network. Try again in an hour." : "Your request didn't send. Try again.";
         err.hidden = false;
       }, function () {
-        btn.disabled = false; btn.textContent = "Send order request";
+        btn.disabled = false; btn.textContent = "Send request";
         err.textContent = "No connection. Check your network and try again."; err.hidden = false;
       });
   });
