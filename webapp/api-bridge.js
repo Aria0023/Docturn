@@ -6562,6 +6562,15 @@
   // as "Failed to load resource"). Same session semantics and user body.
   function restoreSession() {
     var savedSess = (DT.getState() && DT.getState().session) || null;
+    // The shell is already drawn from the saved session (name, role, the
+    // screen that was open), but that screen's own first reads must not start
+    // until the server has answered: a read sent before the answer belongs to
+    // the previous auth epoch and is dropped when it lands, and nothing asks
+    // again — a reload on Settings or Quick responses then showed the page
+    // without what the server stores. The shell holds the screen (index.html,
+    // `__restoring`) until this settles either way.
+    if (savedSess) DT.set(function (s) { s.__restoring = true; return s; });
+    function release() { if (DT.getState().__restoring) DT.set(function (s) { s.__restoring = false; return s; }); }
     return rawApi("GET", "/api/session").then(function (probe) {
       var u = probe && probe.authenticated ? probe.user : null;
       if (!u || u.id == null) throw new Error("no_session");
@@ -6612,7 +6621,7 @@
       // No live server session — drop the restored shell back to the login
       // screen rather than showing a signed-in UI with no data behind it.
       if (savedSess) DT.set(function (s) { s.session = null; return s; });
-    });
+    }).then(release, release);
   }
   // Lock this session on the server (A.CON-SHO-7). Called by the shell's lock
   // button / idle timer AFTER it set the lock flag; `idleMs` = how long the

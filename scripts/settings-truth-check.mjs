@@ -98,7 +98,7 @@ async function toSettings(page) {
     setup: (el.querySelector("[data-int-setup]") || {}).disabled,
     ro: !!el.querySelector("[data-int-readonly]"),
   })));
-  rec("A: ER director — every integration card is read-only (switch, Test, Set up disabled + note)", cards.length === 5 && cards.every((c) => c.sw && c.test && c.setup && c.ro), JSON.stringify(cards.filter((c) => !(c.sw && c.test && c.setup && c.ro))));
+  rec("A: ER director — every integration card is read-only (switch, Test, Set up disabled + note)", cards.length === 6 && cards.every((c) => c.sw && c.test && c.setup && c.ro), JSON.stringify(cards.filter((c) => !(c.sw && c.test && c.setup && c.ro))));
   const ssSelect = page.locator("#ss-source");
   rec("A: ER director — schedule source picker is read-only", await ssSelect.isDisabled());
   rec("A: zero page errors", errors.length === 0, errors.slice(0, 2).join(" | "));

@@ -549,7 +549,7 @@ const BEATS: Beat[] = [
       if (!ctx.statMessageId || !ctx.ownerUserId || !isViewer(run.orgId, ctx.ownerUserId)) return null;
       const rows = await storage().listDeliveryForMessages([ctx.statMessageId]);
       const mine = rows.find((d) => d.userId === ctx.ownerUserId);
-      return mine && !mine.acknowledgedAt ? "Your turn: open the STAT message and tap Acknowledge." : null;
+      return mine && !mine.acknowledgedAt ? "Your turn: tap Acknowledge on the STAT message. It is on the red alert at the top; tap Open there to read the message first." : null;
     },
     doneText: () => "Acknowledged in time, so DocTurn did not need to escalate.",
   },

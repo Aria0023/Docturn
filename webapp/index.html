@@ -1042,7 +1042,7 @@ function App() {
         <CodeBanner nav={nav} onOpen={() => a.setNav("codes")} />
         <LiveDemoTicker ld={st.liveDemo} />
         <StoryCard ld={st.liveDemo} role={role} onControl={a.storyControl} onSet={a.setLiveDemo} onNav={a.setNav} />
-        <main style={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: nav === "messages" ? "hidden" : "auto", background: nav === "messages" ? "var(--card)" : "var(--secondary)", paddingBottom: TABBAR_TOTAL }}><ErrorBoundary key={nav}>{screen}</ErrorBoundary></main>
+        <main style={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: nav === "messages" ? "hidden" : "auto", background: nav === "messages" ? "var(--card)" : "var(--secondary)", paddingBottom: TABBAR_TOTAL }}><ErrorBoundary key={nav}>{st.__restoring ? null : screen}</ErrorBoundary></main>
 
         {/* Bottom tab bar: full-bleed background, content inset by the side
             safe areas in landscape (A.CON-NEE-2), tab row above the home indicator. */}
@@ -1122,7 +1122,7 @@ function App() {
         <CodeBanner nav={nav} onOpen={() => a.setNav("codes")} />
         <LiveDemoTicker ld={st.liveDemo} />
         <StoryCard ld={st.liveDemo} role={role} onControl={a.storyControl} onSet={a.setLiveDemo} onNav={a.setNav} />
-        <main style={{ flex: 1, minWidth: 0, background: nav === "messages" ? "var(--card)" : "var(--secondary)" }}><ErrorBoundary key={nav}>{screen}</ErrorBoundary></main>
+        <main style={{ flex: 1, minWidth: 0, background: nav === "messages" ? "var(--card)" : "var(--secondary)" }}><ErrorBoundary key={nav}>{st.__restoring ? null : screen}</ErrorBoundary></main>
       </div>
       </div>
       <Toast toast={st.__toast} />

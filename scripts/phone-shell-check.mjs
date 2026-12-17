@@ -120,7 +120,7 @@ const navRects = (page) => page.evaluate(() => {
   const mr = main.getBoundingClientRect();
   const shell = document.querySelector(".dt-mobile-shell");
   const header = document.querySelector("header");
-  const composer = document.querySelector("input[aria-label=Message]");
+  const composer = document.querySelector("textarea[aria-label=Message]");
   const composerBox = composer ? composer.closest("div[style*='border-top']") : null;
   return {
     nav: { top: nr.top, bottom: nr.bottom, height: nr.height, left: nr.left, right: nr.right, inset, padLeft: parseFloat(cs.paddingLeft), padRight: parseFloat(cs.paddingRight) },
@@ -139,14 +139,14 @@ async function openThreadAndMeasure(page) {
   const banner = await page.evaluate(() => !!document.querySelector(".dt-install-slot > div"));
   await page.evaluate(() => { const d = (window.DT.getState().directory || []).find((p) => p.id !== (window.DT.getState().me || {}).id); if (d) window.DT.actions.startConversation(d); window.DT.actions.setNav("messages"); });
   await page.waitForTimeout(900);
-  if (!(await page.locator("input[aria-label=Message]").count())) {
+  if (!(await page.locator("textarea[aria-label=Message]").count())) {
     const row = page.locator("main button[style*='border-bottom']").first();
     if (await row.count()) await row.click();
   }
-  if (!(await page.waitForSelector("input[aria-label=Message]", { timeout: 8000 }).then(() => true).catch(() => false))) return null;
+  if (!(await page.waitForSelector("textarea[aria-label=Message]", { timeout: 8000 }).then(() => true).catch(() => false))) return null;
   await page.waitForTimeout(400);
   return page.evaluate((b) => {
-    const inp = document.querySelector("input[aria-label=Message]"); const r = inp.getBoundingClientRect();
+    const inp = document.querySelector("textarea[aria-label=Message]"); const r = inp.getBoundingClientRect();
     return {
       banner: b,
       inputTappable: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === inp,
@@ -183,11 +183,11 @@ for (const [w, h, inset] of [[375, 667, 34], [390, 844, 34], [430, 932, 34], [39
     // hospitalist has no threads yet), open it, and measure the composer.
     await page.evaluate(() => { const d = (window.DT.getState().directory || []).find((p) => p.id !== (window.DT.getState().me || {}).id); if (d) window.DT.actions.startConversation(d); window.DT.actions.setNav("messages"); });
     await page.waitForTimeout(900);
-    if (!(await page.locator("input[aria-label=Message]").count())) {
+    if (!(await page.locator("textarea[aria-label=Message]").count())) {
       const row = page.locator("main button[style*='border-bottom']").first();
       if (await row.count()) await row.click();
     }
-    const gotComposer = await page.waitForSelector("input[aria-label=Message]", { timeout: 8000 }).then(() => true).catch(() => false);
+    const gotComposer = await page.waitForSelector("textarea[aria-label=Message]", { timeout: 8000 }).then(() => true).catch(() => false);
     if (gotComposer) {
       const c = await navRects(page);
       check(`${tag}: composer flush on the tab bar (no dead band)`, c.composerBottom != null && Math.abs(c.composerBottom - c.nav.top) <= 1.5, `composer bottom ${c.composerBottom && c.composerBottom.toFixed(1)} vs nav top ${c.nav.top.toFixed(1)}`);

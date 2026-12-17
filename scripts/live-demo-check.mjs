@@ -47,8 +47,16 @@ rec("follow opened Messages", await H.p.evaluate(() => window.DT.getState().ui.n
 await sleep(1500);
 if (OUT) await H.p.screenshot({ path: OUT + "/step5-turn.png" });
 // open the STAT thread and acknowledge
-await H.p.locator("[data-row-stat]").first().click().catch(() => {});
-await sleep(1200);
+// The STAT is reachable two ways: the red banner (Open / Acknowledge) and the
+// thread itself. The desktop no longer opens the top thread by itself, so the
+// presenter opens it from the banner, as the card asks.
+rec("STAT banner offers Open and Acknowledge", await H.p.locator("[data-stat-banner] [data-stat-open]").count() === 1 && await H.p.locator("[data-stat-banner] [data-stat-ack]").count() === 1);
+{ const bb = await H.p.locator("[data-stat-ack]").first().boundingBox(), cb2 = await H.p.locator("[data-story-card]").boundingBox();
+  rec("story card does not cover the banner's Acknowledge", bb && cb2 && (bb.x + bb.width <= cb2.x || bb.y + bb.height <= cb2.y), JSON.stringify({ bb, cb2 })); }
+await H.p.locator("[data-stat-open]").first().click();
+await H.p.waitForSelector("[data-ack]", { timeout: 10000 });
+{ const kb = await H.p.locator("[data-ack]").first().boundingBox(), cb3 = await H.p.locator("[data-story-card]").boundingBox();
+  rec("story card does not cover the thread's Acknowledge", kb && cb3 && (kb.x + kb.width <= cb3.x || kb.y + kb.height <= cb3.y || kb.y >= cb3.y + cb3.height), JSON.stringify({ kb, cb3 })); }
 await H.p.locator("[data-ack]").first().click();
 await H.p.waitForFunction(() => /acknowledged/i.test((document.querySelector("[data-story-title]") || {}).textContent || ""), null, { timeout: 30000 });
 rec("after Acknowledge, story moves on", true);

@@ -152,7 +152,7 @@ console.log("== synthetic server " + BASE);
       // The compose picker lists the same role per person, told apart by who it reaches.
       const backBtn = E.page.locator('button[aria-label="Back to conversations"]');
       if (await backBtn.count()) { await backBtn.click(); await sleep(600); }
-      await E.page.locator('h2:has-text("Messages") + button').click(); // the compose (pencil) button
+      await E.page.locator('button[aria-label="New message"]').click(); // the compose (pencil) button, beside the Messages heading
       await sleep(2000);
       const picker = await E.page.evaluate((ids) => ids.map((id) => { const el = document.querySelector(`[data-role-target="${id}"]`); return el ? (el.querySelector("[data-role-target-holder]") || {}).textContent : null; }), mine.holders.map((h) => h.targetId));
       const names = mine.holders.map((h) => h.name);
