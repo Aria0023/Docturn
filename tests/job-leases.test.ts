@@ -1,3 +1,4 @@
+import { startHospitalDeletionLoop, stopHospitalDeletionLoop } from "../server/services/hospital-deletion.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestApp, type TestContext } from "./helpers.js";
 import {
@@ -154,6 +155,7 @@ describe("job leases — two instances never run the same tick", () => {
     startUnreadReminderLoop();
     startRetentionLoop();
     startSeatSnapshotLoop();
+    startHospitalDeletionLoop();
     expect(leasedTimers()).toEqual([...JOB_NAMES].sort());
     stopExpiryLoop();
     stopAutoCleanLoop();
@@ -163,6 +165,7 @@ describe("job leases — two instances never run the same tick", () => {
     stopUnreadReminderLoop();
     stopRetentionLoop();
     stopSeatSnapshotLoop();
+    stopHospitalDeletionLoop();
     expect(leasedTimers()).toEqual([]);
   });
 });

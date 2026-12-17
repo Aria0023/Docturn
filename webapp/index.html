@@ -966,7 +966,7 @@ function App() {
   else if (nav === "approvals") screen = <RegistrationApprovals registrations={st.registrations || []} onApprove={a.approveRegistration} onDeny={a.denyRegistration} onRefresh={a.refreshRegistrations} />;
   else if (nav === "people") screen = <PeopleManager domainRoles={dirDomain.roles} />;
   else if (nav === "access") screen = <AccessPeople domainRoles={dirDomain.roles} />;
-  else if (nav === "appearance") screen = <Appearance theme={st.theme} role={role} master={ownerConsole && window.OC_NAV ? window.OC_NAV : NAV[role]} navHidden={st.navHidden[role] || []} navOrder={navItems.map((n) => n.id)} onSetTheme={a.setTheme} onToggleNav={a.toggleNavItem} onMoveNav={a.moveNavItem} onReset={() => a.resetLayout(role)}
+  else if (nav === "appearance") screen = <Appearance theme={st.theme} role={role} master={ownerConsole && window.OWN_NAV ? window.OWN_NAV : NAV[role]} navHidden={st.navHidden[role] || []} navOrder={navItems.map((n) => n.id)} onSetTheme={a.setTheme} onToggleNav={a.toggleNavItem} onMoveNav={a.moveNavItem} onReset={() => a.resetLayout(role)}
     appearanceOn={!window.DT.moduleOn || window.DT.moduleOn("platform.appearance")} themeSave={st.themeSave}
     userTheme={st.userTheme} userThemesOn={!window.DT.moduleOn || window.DT.moduleOn("platform.userThemes")} onSetMyTheme={a.setMyTheme} userThemeSave={st.userThemeSave} />;
   else if (nav === "dev-billing") screen = <DevBilling />;
@@ -1013,7 +1013,7 @@ function App() {
 
   // A clinician's Compliance screen is their OWN trail (GET /api/audit/mine).
   const ownTrail = nav === "compliance" && (role === "hospitalist" || role === "er_doctor" || role === "staff");
-  const TOPS = ownerConsole && window.OC_TOP && window.OC_TOP[nav] ? window.OC_TOP : TOP;
+  const TOPS = ownerConsole && window.OWN_TOP && window.OWN_TOP[nav] ? window.OWN_TOP : TOP;
   const topTitle = ownTrail ? "My audit trail" : TOPS[nav] ? TOPS[nav][0] : meta.title;
   const topSub   = ownTrail ? "What you did and which records you opened, from the server" : TOPS[nav] ? TOPS[nav][1] : meta.subtitle;
 

@@ -122,7 +122,12 @@ for (const width of [375, 390, 430]) {
 
   // ── F. switch off while open: the next refresh is refused and the card follows ──
   await api("PATCH", "/api/dev/modules/" + platformOrgId, { id: "enterprise.multiInstance", enabled: false });
-  await page.locator("[data-cluster-card] button").filter({ hasText: /^Refresh$/ }).click();
+  // The open app now hears the switch at once (realtime notice, owner's
+  // console package), so the card may already say "switched off" with no
+  // Refresh button; press Refresh only while it is still there.
+  await sleep(1500);
+  const refresh = page.locator("[data-cluster-card] button").filter({ hasText: /^Refresh$/ });
+  if (await refresh.count()) await refresh.click().catch(() => {});
   await page.waitForFunction(() => { const el = document.querySelector("[data-cluster-card]"); return el && el.getAttribute("data-cluster-state") === "off"; }, null, { timeout: 10000 }).catch(() => {});
   c = await card(page);
   rec(`F@${width}: after the switch goes off, Refresh is refused and the card says switched off again`, c && c.state === "off" && c.instance === null, c ? c.state : "no card");
