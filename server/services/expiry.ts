@@ -2,6 +2,7 @@ import { appendAudit } from "../audit.js";
 import { storage } from "../storage.js";
 import { runExpirySweep } from "./assignments.js";
 import { runConsultSweep } from "./consults.js";
+import { runAdmissionAlertSweep } from "./notifications.js";
 import { startLeasedInterval, type LeasedTimer } from "./job-leases.js";
 
 /**
@@ -17,6 +18,9 @@ export function startExpiryLoop(intervalMs = 15_000) {
   if (timer) return;
   timer = startLeasedInterval("expiry", intervalMs, async () => {
     await runExpirySweep(storage()).catch((err) => console.error("[expiry] sweep failed", err));
+    // The waiting admissions' re-push and SMS step, held in the database so a
+    // restart does not lose them (services/notifications.ts).
+    await runAdmissionAlertSweep().catch((err) => console.error("[expiry] alert sweep failed", (err as Error).message));
     // Same lease, same tick: unanswered CONSULTS are chased exactly like
     // unanswered admissions (re-alert the consultant, then tell the requester
     // and the directors) — see services/consults.ts.

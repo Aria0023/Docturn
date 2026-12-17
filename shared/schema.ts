@@ -200,6 +200,11 @@ export const hospitalists = pgTable("hospitalists", {
   // of round-robin (never previewed, picked or cap-relieved) while staying on
   // shift for manual assignment and on-call (services/rotation.ts routablePool).
   inRotation: boolean("in_rotation").notNull().default(true),
+  // A consultant (specialist): answers consults for a service and is NEVER
+  // offered an admission — not by round-robin, not by a manual assign, not as
+  // "Next hospitalist" (services/rotation.ts routablePool, assignments.ts
+  // assertCanReceive).
+  consultantOnly: boolean("consultant_only").notNull().default(false),
 });
 
 export const patients = pgTable("patients", {
@@ -245,6 +250,10 @@ export const patients = pgTable("patients", {
   dischargedAt: timestamp("discharged_at"),
   // A consult without an admission (see createPatientSchema.consultOnly).
   consultOnly: boolean("consult_only").notNull().default(false),
+  // The sending screen's one-time key for "create and route" (POST
+  // /api/admissions): a resend after a lost answer finds this patient instead
+  // of entering them twice. Unique per organization.
+  requestKey: text("request_key"),
 });
 
 export const assignments = pgTable("assignments", {
@@ -267,7 +276,32 @@ export const assignments = pgTable("assignments", {
   expiresAt: timestamp("expires_at").notNull(),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   resolvedAt: timestamp("resolved_at"),
+  // When the request was accepted. Kept through a later discharge or move,
+  // so reports count it as accepted and time-to-accept stays true.
+  acceptedAt: timestamp("accepted_at"),
+  // Why a request ended when it was not the hospitalist's own answer:
+  // ASSIGNMENT_END_REASON. NULL on an expired row = it really timed out.
+  endReason: text("end_reason"),
+  // Database-held alert chase for a pending request (services/
+  // notifications.ts): when to re-push, and when to text. Cleared when done.
+  repushDueAt: timestamp("repush_due_at"),
+  smsDueAt: timestamp("sms_due_at"),
 });
+
+/**
+ * Why a request left its provider without them answering it. Reports count an
+ * 'expired' request as Unanswered only when it has no end reason.
+ */
+export const ASSIGNMENT_END_REASON = [
+  "discharged", // the patient left (in the app or by the EHR)
+  "handed_off", // the doctor ended their shift and handed it on
+  "rerouted", // a director or the sender moved it to someone else
+  "deactivated", // the doctor's account was deactivated
+  "off_shift", // a director took the doctor off shift
+  "withdrawn", // the sender (or a director) withdrew the request
+  "cancelled", // a director cancelled it
+] as const;
+export type AssignmentEndReason = (typeof ASSIGNMENT_END_REASON)[number];
 
 /**
  * Admissions ledger: ONE row per patient the first time it is routed to a
@@ -1780,6 +1814,8 @@ export const assignmentFacts = pgTable(
     via: text("via").notNull(),
     createdAt: timestamp("created_at").notNull(),
     resolvedAt: timestamp("resolved_at"),
+    acceptedAt: timestamp("accepted_at"),
+    endReason: text("end_reason"),
   },
   (t) => ({ uniq: uniqueIndex("assignment_facts_org_assignment_uniq").on(t.organizationId, t.assignmentId) }),
 );
@@ -2123,12 +2159,33 @@ const patientIdentityFields = {
 };
 export const PATIENT_IDENTITY_KEYS = ["fullName", "dateOfBirth", "mrn"] as const;
 
+/**
+ * Length limits for a patient's free-text fields, shared by the server (a 400
+ * with PATIENT_FIELD_LABEL's plain message) and the screens (maxLength). One
+ * paste must not bloat the board every open screen re-reads.
+ */
+export const PATIENT_TEXT_MAX = { roomNumber: 40, issueSummary: 500, specialty: 80, department: 40 } as const;
+export const PATIENT_FIELD_LABEL: Record<string, string> = {
+  initials: "Initials", roomNumber: "Room", issueSummary: "Chief complaint", specialty: "Specialty", department: "Unit",
+  acuity: "ESI", fullName: "Name", dateOfBirth: "Date of birth", mrn: "MRN", ehrId: "EHR number",
+};
+/** A plain sentence for the first problem in a patient body (never echoes the value). */
+export function patientValidationMessage(issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey>; code: string; maximum?: unknown }>): string {
+  const first = issues[0];
+  if (!first) return "Check the patient's details and try again.";
+  const key = String(first.path[first.path.length - 1] ?? "");
+  const label = PATIENT_FIELD_LABEL[key] ?? "A field";
+  if (first.code === "too_big" && typeof first.maximum === "number") return `${label} is too long — ${first.maximum} characters at most.`;
+  if (first.code === "too_small") return `${label} is required.`;
+  return `${label} isn't valid. Check it and try again.`;
+}
+
 export const createPatientSchema = z.object({
   initials: z.string().min(1).max(8),
-  roomNumber: z.string().optional(),
-  issueSummary: z.string().default(""),
-  specialty: z.string().optional(),
-  department: z.string().optional(),
+  roomNumber: z.string().max(PATIENT_TEXT_MAX.roomNumber).optional(),
+  issueSummary: z.string().max(PATIENT_TEXT_MAX.issueSummary).default(""),
+  specialty: z.string().max(PATIENT_TEXT_MAX.specialty).optional(),
+  department: z.string().max(PATIENT_TEXT_MAX.department).optional(),
   acuity: z.number().int().min(1).max(5).optional(),
   // A consult WITHOUT an admission (advice, or a patient going home): the
   // patient is on the board for their consults only, never as an admission
@@ -2456,9 +2513,11 @@ export const erRosterPatchSchema = z
 /** PATCH /api/patients/:id — the board's inline room / issue / unit edits (no status: it is derived from routing). */
 export const patientPatchSchema = z
   .object({
-    roomNumber: z.string().trim().min(1).max(40).regex(noControlChars).optional(),
-    issueSummary: z.string().trim().min(1).max(500).regex(noControlChars).optional(),
-    department: z.string().trim().min(1).max(20).regex(noControlChars).optional(),
+    roomNumber: z.string().trim().min(1).max(PATIENT_TEXT_MAX.roomNumber).regex(noControlChars).optional(),
+    issueSummary: z.string().trim().min(1).max(PATIENT_TEXT_MAX.issueSummary).regex(noControlChars).optional(),
+    department: z.string().trim().min(1).max(PATIENT_TEXT_MAX.department).regex(noControlChars).optional(),
+    // ESI 1–5: the sending ER physician corrects it while the request waits.
+    acuity: z.number().int().min(1).max(5).optional(),
     ...patientIdentityFields,
   })
   .strict()

@@ -109,6 +109,8 @@ export function registerShiftRoutes(app: Express) {
       const ch = await storage().getHospitalistByUser(orgId, body.coveringUserId);
       if (!ch) return res.status(409).json({ error: "covering_not_in_rotation", pendingCount: view.pendingCount });
       if (!ch.working) return res.status(409).json({ error: "covering_off_shift", pendingCount: view.pendingCount });
+      // A consultant never takes an admission, handed on or otherwise.
+      if (ch.consultantOnly) return res.status(409).json({ error: "covering_is_consultant", pendingCount: view.pendingCount });
       handOffTo = ch.id;
     }
 

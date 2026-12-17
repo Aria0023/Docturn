@@ -179,7 +179,7 @@ rec("ER sent feed records the decline", (erSent.find((x) => x.id === a2.id) || {
 // ER re-routes their patient to a different hospitalist (own-patient reassign).
 const reroute = erSent.find((x) => x.patientId === p2.id && x.status === "pending");
 if (reroute && patelH) {
-  const re = await er.f("/api/assignments/" + reroute.id + "/reassign", { method: "PATCH", body: JSON.stringify({ hospitalistId: patelH.id }) });
+  const re = await er.f("/api/assignments/" + reroute.id + "/reassign", { method: "PATCH", body: JSON.stringify({ hospitalistId: patelH.id, expectedStatus: "pending" }) });
   rec("ER can re-route their own patient", re.status === 200, "status=" + re.status);
 }
 
@@ -192,7 +192,7 @@ await wait(300); before = chenWs.got.length;
 const board = (await dir.f("/api/patient-board")).json;
 const row = board.find((b) => b.patient.id === p3.id);
 rec("board row exposes assignmentId for reassign", !!(row && row.assignmentId === a3.id));
-await dir.f("/api/assignments/" + a3.id + "/reassign", { method: "PATCH", body: JSON.stringify({ hospitalistId: chenProv.id }) });
+await dir.f("/api/assignments/" + a3.id + "/reassign", { method: "PATCH", body: JSON.stringify({ hospitalistId: chenProv.id, expectedStatus: "pending" }) });
 await wait(500);
 rec("director reassign reaches the hospitalist live", chenWs.got.slice(before).some((e) => e.type === "ASSIGNMENT_CREATED"));
 
@@ -200,8 +200,16 @@ rec("director reassign reaches the hospitalist live", chenWs.got.slice(before).s
 const p4 = (await er.f("/api/patients", { method: "POST", body: JSON.stringify({ initials: "HF", roomNumber: "12", issueSummary: "handoff", acuity: 3 }) })).json;
 const a4 = (await er.f("/api/assignments", { method: "POST", body: JSON.stringify({ patientId: p4.id, mode: "manual", hospitalistId: chenProv.id }) })).json;
 await wait(150); await chen.f("/api/assignments/" + a4.id + "/accept", { method: "PATCH" }); await wait(150);
-const handoff = patelH ? await dir.f("/api/assignments/" + a4.id + "/reassign", { method: "PATCH", body: JSON.stringify({ hospitalistId: patelH.id }) }) : { status: 0 };
+const handoff = patelH ? await dir.f("/api/assignments/" + a4.id + "/reassign", { method: "PATCH", body: JSON.stringify({ hospitalistId: patelH.id, expectedStatus: "accepted" }) }) : { status: 0 };
 rec("director can reassign an ACCEPTED patient (handoff, not 'no longer routing')", handoff.status === 200, "status=" + handoff.status);
+await wait(400);
+rec("the previous hospitalist is told the patient was moved off their census", chenWs.got.some((e) => e.type === "ADMISSION_MOVED" && e.direction === "from"));
+// The ER physician may not move an accepted patient (finding 2).
+const p5 = (await er.f("/api/patients", { method: "POST", body: JSON.stringify({ initials: "EM", roomNumber: "13", issueSummary: "move", acuity: 3 }) })).json;
+const a5 = (await er.f("/api/assignments", { method: "POST", body: JSON.stringify({ patientId: p5.id, mode: "manual", hospitalistId: chenProv.id }) })).json;
+await wait(150); await chen.f("/api/assignments/" + a5.id + "/accept", { method: "PATCH" }); await wait(150);
+const erMove = await er.f("/api/assignments/" + a5.id + "/reassign", { method: "PATCH", body: JSON.stringify({ hospitalistId: patelH ? patelH.id : chenProv.id, expectedStatus: "accepted" }) });
+rec("ER physician cannot move an ACCEPTED patient to another hospitalist", erMove.status === 403, "status=" + erMove.status);
 
 // RBAC: hospitalist cannot perform the ER-only action.
 const forbidden = await chen.f("/api/assignments", { method: "POST", body: JSON.stringify({ patientId: p.id, mode: "manual", hospitalistId: chenProv.id }) });

@@ -187,7 +187,7 @@ describe("assignments — round robin & lifecycle", () => {
     const { agent: director } = await login(ctx.app, { username: "director" });
     const cancel = await director.patch(
       `/api/assignments/${created.body.id}/cancel`,
-    );
+    ).send({ expectedStatus: "accepted" });
     expect(cancel.status).toBe(200);
     expect(cancel.body.status).toBe("cancelled");
     const afterCancel = await ctx.storage.getHospitalist(

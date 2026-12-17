@@ -7,6 +7,7 @@ import { checkSeatAvailability, seatRefusalBody } from "../billing/entitlements.
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
 import { requireCapability } from "../capabilities.js";
 import { broadcastRotationChange } from "../services/notifications.js";
+import { releasePendingForHospitalist } from "../services/assignments.js";
 import { storage } from "../storage.js";
 
 const createProviderSchema = z.object({
@@ -19,8 +20,12 @@ const createProviderSchema = z.object({
   specialty: z.string().trim().max(80).default("General"),
   patientCap: z.number().int().min(1).max(50).default(12),
   shiftType: z.enum(["day", "night", "swing"]).default("day"),
+  // "consultant": a specialist physician who answers consults for a service
+  // and is NEVER offered an admission. Stored as a hospitalist account (it
+  // messages and answers consults like one) whose rotation profile is marked
+  // consultantOnly, which routing refuses everywhere.
   role: z
-    .enum(["hospitalist", "er_doctor", "er_director", "director", "staff"])
+    .enum(["hospitalist", "consultant", "er_doctor", "er_director", "director", "staff"])
     .default("hospitalist"),
   credential: z.enum(["MD", "DO", "NP", "PA", "RN"]).optional(),
   // Staff accounts: what the person does ("Charge nurse, ED", "CT technologist").
@@ -110,6 +115,9 @@ export function registerProviderRoutes(app: Express) {
         displayName: byId.get(h.userId)?.displayName ?? "Unknown",
         credential: byId.get(h.userId)?.credential ?? null,
         specialty: h.specialty,
+        // A consultant answers consults and is never offered an admission:
+        // admission pickers leave them out, consult pickers keep them.
+        consultantOnly: !!h.consultantOnly,
         // A deactivated account is never on shift and is flagged, so pickers
         // can leave it out while names on past records still resolve.
         working: h.working && !byId.get(h.userId)?.disabledAt,
@@ -184,11 +192,12 @@ export function registerProviderRoutes(app: Express) {
       // One-time credential: crypto-random, returned ONCE below for the director
       // to hand over out-of-band, and forced to change at first sign-in.
       const temporaryPassword = issueTemporaryPassword();
+      const consultant = data.role === "consultant";
       const user = await storage().createUser({
         organizationId: me.organizationId,
         username: data.username,
         passwordHash: await hashPassword(temporaryPassword),
-        role: data.role,
+        role: data.role === "consultant" ? "hospitalist" : data.role,
         displayName: data.displayName,
         credential: data.credential ?? null,
         jobTitle: data.role === "staff" ? data.jobTitle || null : null,
@@ -198,7 +207,7 @@ export function registerProviderRoutes(app: Express) {
       });
 
       let hospitalist = null;
-      if (data.role === "hospitalist") {
+      if (data.role === "hospitalist" || consultant) {
         const existingProviders = await storage().listHospitalists(
           me.organizationId,
         );
@@ -211,6 +220,9 @@ export function registerProviderRoutes(app: Express) {
           rotationOrder: existingProviders.length,
           working: data.working ?? false,
           shiftType: data.shiftType,
+          // Never in the admission rotation, whatever else is switched on.
+          inRotation: !consultant,
+          consultantOnly: consultant,
         });
       }
 
@@ -233,7 +245,11 @@ export function registerProviderRoutes(app: Express) {
   // `/api/hospitalists/0/...` with 404, so the old "id 0 + all" form below was
   // unreachable from the Director dashboard.
   async function bulkWorking(me: { id: number; organizationId: number }, working: boolean) {
+    const wasWorking = working ? [] : (await storage().listHospitalists(me.organizationId)).filter((h) => h.working);
     await storage().bulkSetWorking(me.organizationId, working);
+    // Everybody off shift: what was waiting on them is released now (to
+    // whoever is still eligible, else back to the board for a director).
+    for (const h of wasWorking) await releasePendingForHospitalist(storage(), me.organizationId, h.id, "off_shift", me.id);
     await appendAudit({
       organizationId: me.organizationId,
       userId: me.id,
@@ -309,8 +325,14 @@ export function registerProviderRoutes(app: Express) {
         details: { working: parsed.data.working, self: isSelf, providerUserId: h.userId },
         riskLevel: "low",
       });
+      // Off shift: requests still waiting on them go to the next eligible
+      // provider now, not after the timeout in front of someone who is gone.
+      // Released, not timed out — it never counts as "Unanswered" for them.
+      const released = parsed.data.working
+        ? { released: 0, rerouted: 0 }
+        : await releasePendingForHospitalist(storage(), me.organizationId, id, "off_shift", me.id);
       broadcastRotationChange(me.organizationId);
-      res.json(updated);
+      res.json({ ...updated, releasedRequests: released.released });
     },
   );
 
@@ -380,6 +402,9 @@ export function registerProviderRoutes(app: Express) {
       const id = Number(req.params.id);
       const h = await storage().getHospitalist(me.organizationId, id);
       if (!h) return res.status(404).json({ error: "not_found" });
+      if (h.consultantOnly && parsed.data.inRotation) {
+        return res.status(409).json({ error: "consultant", message: "A consultant is never in the admission rotation. Change them to a hospitalist in People first." });
+      }
       const updated = await storage().updateHospitalist(me.organizationId, id, {
         inRotation: parsed.data.inRotation,
       });
@@ -457,6 +482,10 @@ export function registerProviderRoutes(app: Express) {
     },
   );
 
+  // One provider's cap. A director sets anyone's; a hospitalist may RAISE
+  // their own (take more patients) but never lower it — lowering a cap takes
+  // a doctor out of the rotation, which is the director's decision. Every
+  // change is audited with the old and new value and who made it.
   app.patch("/api/physicians/:id/capacity", requireAuth, async (req, res) => {
     const me = currentUser(req);
     const parsed = capacitySchema.safeParse(req.body);
@@ -465,15 +494,64 @@ export function registerProviderRoutes(app: Express) {
     const h = await storage().getHospitalist(me.organizationId, id);
     if (!h) return res.status(404).json({ error: "not_found" });
     const isSelf = h.userId === me.id;
-    if (!isSelf && me.role !== "director" && me.role !== "developer") {
+    const isDirector = me.role === "director" || me.role === "developer";
+    if (!isSelf && !isDirector) {
       return res.status(403).json({ error: "forbidden" });
     }
+    if (!isDirector && parsed.data.patientCap < h.patientCap) {
+      return res.status(403).json({ error: "cap_lower_director_only", message: "Only a director can lower your patient cap." });
+    }
+    if (parsed.data.patientCap === h.patientCap) return res.json(h);
     const updated = await storage().updateHospitalist(me.organizationId, id, {
       patientCap: parsed.data.patientCap,
+    });
+    await appendAudit({
+      organizationId: me.organizationId,
+      userId: me.id,
+      action: "hospitalist.cap",
+      resourceType: "hospitalist",
+      resourceId: id,
+      details: { from: h.patientCap, to: parsed.data.patientCap, self: isSelf },
+      riskLevel: "low",
     });
     broadcastRotationChange(me.organizationId);
     res.json(updated);
   });
+
+  // Consultant (specialist) or hospitalist: a director's switch for a person
+  // already added. A consultant answers consults and is never offered an
+  // admission; anything still waiting on them goes to the next hospitalist
+  // now. Patients they already accepted stay with them until moved.
+  app.patch(
+    "/api/hospitalists/:id/consultant",
+    requireAuth,
+    requireRole("director", "developer"),
+    async (req, res) => {
+      const me = currentUser(req);
+      const parsed = z.object({ consultantOnly: z.boolean() }).safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "validation_error" });
+      const id = Number(req.params.id);
+      const h = await storage().getHospitalist(me.organizationId, id);
+      if (!h) return res.status(404).json({ error: "not_found" });
+      if (h.consultantOnly === parsed.data.consultantOnly) return res.json(h);
+      const updated = await storage().updateHospitalist(me.organizationId, id, {
+        consultantOnly: parsed.data.consultantOnly,
+        inRotation: !parsed.data.consultantOnly,
+      });
+      await appendAudit({
+        organizationId: me.organizationId,
+        userId: me.id,
+        action: "hospitalist.consultant",
+        resourceType: "hospitalist",
+        resourceId: id,
+        details: { consultantOnly: parsed.data.consultantOnly },
+        riskLevel: "medium",
+      });
+      if (parsed.data.consultantOnly) await releasePendingForHospitalist(storage(), me.organizationId, id, "rerouted", me.id);
+      broadcastRotationChange(me.organizationId);
+      res.json(updated);
+    },
+  );
 
   app.patch(
     "/api/hospitalists/rotation-order",

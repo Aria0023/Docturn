@@ -256,7 +256,7 @@ describe("resources, sms & oversight endpoints", () => {
     expect(list.status).toBe(200);
     expect(list.body.some((a: any) => a.id === assignmentId)).toBe(true);
 
-    const reassigned = await agent.patch(`/api/assignments/${assignmentId}/reassign`).send({});
+    const reassigned = await agent.patch(`/api/assignments/${assignmentId}/reassign`).send({ expectedStatus: "pending" });
     expect(reassigned.status).toBe(200);
   });
 

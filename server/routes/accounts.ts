@@ -66,6 +66,7 @@ function publicRow(
   u: User,
   orgCode: string,
   specialty: string | undefined,
+  profile?: { id: number; consultantOnly: boolean },
 ) {
   return {
     id: u.id,
@@ -78,6 +79,10 @@ function publicRow(
     jobTitle: u.jobTitle ?? null,
     disabled: !!u.disabledAt,
     mustChangePassword: !!u.mustChangePassword,
+    // Their rotation profile (hospitalist accounts), and whether it is a
+    // consultant's: answers consults, never offered an admission.
+    hospitalistId: profile?.id ?? null,
+    consultantOnly: !!profile?.consultantOnly,
   };
 }
 
@@ -134,7 +139,8 @@ export function registerAccountRoutes(app: Express) {
         ? await storage().listAllHospitalists()
         : await storage().listHospitalists(me.organizationId);
     const specByUser = new Map(hosps.map((h) => [h.userId, h.specialty]));
-    res.json(users.map((u) => publicRow(u, orgCode.get(u.organizationId) ?? "—", specByUser.get(u.id))));
+    const profByUser = new Map(hosps.map((h) => [h.userId, { id: h.id, consultantOnly: h.consultantOnly }]));
+    res.json(users.map((u) => publicRow(u, orgCode.get(u.organizationId) ?? "—", specByUser.get(u.id), profByUser.get(u.id))));
   });
 
   app.post("/api/accounts/:id/deactivate", requireAuth, requireRole(...MANAGE_ROLES), async (req, res) => {

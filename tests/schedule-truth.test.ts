@@ -167,7 +167,7 @@ describe("the admissions log is the org's real routing history", () => {
     // Re-route QZ by hand to Patel: still ONE admission, two routings.
     const patel = ctx.seedResult.hospitalistIds.patel!;
     const asg = (await ctx.storage.listAssignments(ctx.seedResult.orgId)).find((a) => a.patientId === patient.id)!;
-    await director.patch(`/api/assignments/${asg.id}/reassign`).send({ hospitalistId: patel }).expect(200);
+    await director.patch(`/api/assignments/${asg.id}/reassign`).send({ hospitalistId: patel, expectedStatus: "pending" }).expect(200);
     const after = (await director.get("/api/admissions").expect(200)).body;
     expect(after.total).toBe(2);
     const qz = after.rows.find((r: any) => r.initials === "QZ");

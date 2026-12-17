@@ -1,4 +1,4 @@
-import type { Assignment, Hospitalist } from "@shared/schema";
+import type { Assignment, AssignmentEndReason, AssignmentStatus, Hospitalist } from "@shared/schema";
 import type { DatabaseStorage } from "../storage.js";
 import { appendAudit } from "../audit.js";
 import { isModuleEnabled } from "../modules.js";
@@ -45,6 +45,10 @@ async function assertCanReceive(storage: IStorage, orgId: number, h: Hospitalist
   if (!u || u.disabledAt) {
     throw new AssignmentError("conflict", "provider account is deactivated");
   }
+  // A consultant answers consults only: never an admission, by any route.
+  if (h.consultantOnly) {
+    throw new AssignmentError("conflict", "That doctor is a consultant and does not take admissions.");
+  }
 }
 
 /**
@@ -59,24 +63,29 @@ export async function releasePendingForHospitalist(
   storage: IStorage,
   orgId: number,
   hospitalistId: number,
+  reason: Extract<AssignmentEndReason, "deactivated" | "off_shift" | "rerouted"> = "deactivated",
+  actingUserId: number | null = null,
 ): Promise<{ released: number; rerouted: number }> {
   const pending = await storage.listPendingForHospitalist(orgId, hospitalistId);
   let released = 0;
   let rerouted = 0;
   for (const a of pending) {
+    // Released, not timed out: the end reason keeps it out of the doctor's
+    // "Unanswered" count in the reports.
     const moved = await storage.transitionAssignment(orgId, a.id, ["pending"], {
       status: "expired",
       resolvedAt: new Date(),
+      endReason: reason,
     });
     if (!moved) continue;
     released++;
     await appendAudit({
       organizationId: orgId,
-      userId: null,
+      userId: actingUserId,
       action: "assignment.expire",
       resourceType: "assignment",
       resourceId: a.id,
-      details: { reason: "provider_deactivated" },
+      details: { reason: reason === "deactivated" ? "provider_deactivated" : reason === "off_shift" ? "provider_off_shift" : "provider_no_longer_takes_admissions" },
       riskLevel: "medium",
     });
     if (await rerouteToNext(storage, orgId, a)) rerouted++;
@@ -193,10 +202,14 @@ export async function acceptAssignment(
   if (!hospitalist) throw new AssignmentError("not_found", "provider not found");
 
   // First accept wins — decided by the database, not by the read above.
+  const now = new Date();
   const updated = await storage.transitionAssignment(orgId, assignmentId, ["pending"], {
     status: "accepted",
     acceptedByUserId: acceptingUserId,
-    resolvedAt: new Date(),
+    resolvedAt: now,
+    acceptedAt: now,
+    repushDueAt: null,
+    smsDueAt: null,
   });
   if (!updated) throw new AssignmentError("conflict", "assignment is not pending");
 
@@ -255,6 +268,8 @@ export async function rejectAssignment(
   const rejected = await storage.transitionAssignment(orgId, assignmentId, ["pending"], {
     status: "rejected",
     resolvedAt: new Date(),
+    repushDueAt: null,
+    smsDueAt: null,
   });
   if (!rejected) throw new AssignmentError("conflict", "assignment is not pending");
   await appendAudit({
@@ -300,7 +315,9 @@ export async function escalateIfStuck(storage: IStorage, orgId: number, patientI
   if (!patient || patient.escalatedAt || patient.status === "discharged") return false;
   const mine = (await storage.listAssignments(orgId)).filter((x) => x.patientId === patientId);
   if (mine.some((x) => x.status === "accepted")) return false;
-  const failed = mine.filter((x) => x.status === "rejected" || x.status === "expired").length;
+  // A request handed on, moved or released by someone else is not a failure:
+  // only a decline or a real timeout (no end reason) counts.
+  const failed = mine.filter((x) => x.status === "rejected" || (x.status === "expired" && !x.endReason)).length;
   if (failed < STUCK_AFTER && reroute) return false;
   if (failed === 0) return false;
   await storage.updatePatient(orgId, patientId, { escalatedAt: new Date() });
@@ -328,7 +345,7 @@ export async function endRoutingForDischarge(storage: IStorage, orgId: number, p
   for (let i = 0; i < 5; i++) {
     const a = await storage.activeAssignmentForPatient(orgId, patientId);
     if (!a) break;
-    const updated = await storage.transitionAssignment(orgId, a.id, [a.status], { status: "cancelled", resolvedAt: new Date() });
+    const updated = await storage.transitionAssignment(orgId, a.id, [a.status], { status: "cancelled", resolvedAt: new Date(), endReason: "discharged", repushDueAt: null, smsDueAt: null });
     if (!updated) continue;
     ended++;
     const wasAccepted = a.status === "accepted";
@@ -360,7 +377,7 @@ export async function undoDischarge(storage: IStorage, orgId: number, patientId:
   let back: "assigned" | "waiting" = "waiting";
   if (last && last.status === "cancelled" && last.acceptedByUserId != null && patient.assignedHospitalistId === last.hospitalistId
       && (await storage.getHospitalist(orgId, last.hospitalistId))) {
-    const restored = await storage.transitionAssignment(orgId, last.id, ["cancelled"], { status: "accepted" });
+    const restored = await storage.transitionAssignment(orgId, last.id, ["cancelled"], { status: "accepted", endReason: null });
     if (restored) {
       await storage.adjustCensus(orgId, last.hospitalistId, +1);
       back = "assigned";
@@ -378,15 +395,30 @@ export async function undoDischarge(storage: IStorage, orgId: number, patientId:
   return back;
 }
 
-/** Director cancels → cancelled; decrement census if it had been accepted. */
+/** The plain refusal when a request moved after the screen last showed it. */
+export const CHANGED_MESSAGE = "This admission changed a moment ago (it may have just been accepted, declined or moved). Nothing was changed. Reload and try again.";
+
+/** The states a screen may say it saw when it cancels or moves a request. */
+export type SeenStatus = AssignmentStatus;
+
+/**
+ * Director cancels → cancelled; decrement census if it had been accepted.
+ * `expectedStatus` is the state the director's screen showed: the write
+ * happens only from that state, so a Cancel pressed on a screen that still
+ * showed "Awaiting accept" can never undo an acceptance made a moment
+ * earlier (it answers CHANGED_MESSAGE instead). A hospitalist who loses a
+ * patient they had accepted is told, by name, to them alone.
+ */
 export async function cancelAssignment(
   storage: IStorage,
   orgId: number,
   assignmentId: number,
   cancellingUserId: number,
+  expectedStatus: SeenStatus,
 ): Promise<Assignment> {
   const a = await storage.getAssignment(orgId, assignmentId);
   if (!a) throw new AssignmentError("not_found", "assignment not found");
+  if (a.status !== expectedStatus) throw new AssignmentError("conflict", CHANGED_MESSAGE);
 
   // Only a live request can be cancelled: cancelling a declined / expired /
   // already-cancelled record would rewrite history and change nothing real.
@@ -394,11 +426,14 @@ export async function cancelAssignment(
     throw new AssignmentError("conflict", "assignment is not active");
   }
   const wasAccepted = a.status === "accepted";
-  const updated = await storage.transitionAssignment(orgId, assignmentId, [a.status], {
+  const updated = await storage.transitionAssignment(orgId, assignmentId, [expectedStatus], {
     status: "cancelled",
     resolvedAt: new Date(),
+    endReason: "cancelled",
+    repushDueAt: null,
+    smsDueAt: null,
   });
-  if (!updated) throw new AssignmentError("conflict", "assignment changed, reload and retry");
+  if (!updated) throw new AssignmentError("conflict", CHANGED_MESSAGE);
 
   if (wasAccepted) {
     await storage.adjustCensus(orgId, a.hospitalistId, -1);
@@ -417,9 +452,77 @@ export async function cancelAssignment(
     details: { wasAccepted },
     riskLevel: "medium",
   });
+  if (wasAccepted) {
+    await tellHospitalist(storage, orgId, a.hospitalistId, { type: "ADMISSION_MOVED", direction: "cancelled", assignmentId, patientId: a.patientId, byUserId: cancellingUserId },
+      "An admission you accepted was cancelled by a director");
+    broadcastRotationChange(orgId);
+  }
   broadcastAssignmentChange(orgId);
   return updated!;
 }
+
+/**
+ * A hospitalist is told — to them alone, ids only, a content-free push — that
+ * a patient was moved onto or off their census by someone else.
+ */
+async function tellHospitalist(storage: IStorage, orgId: number, hospitalistId: number, frame: Record<string, unknown>, pushTitle: string) {
+  const h = await storage.getHospitalist(orgId, hospitalistId);
+  if (!h) return;
+  const { ws, push } = notificationDeps();
+  try {
+    ws.sendToUsers([h.userId], frame);
+  } catch { /* the board is the record */ }
+  void push.send(h.userId, { title: pushTitle }).catch(() => {});
+}
+
+/**
+ * The ER physician who sent a request (or the ER director, or a director)
+ * withdraws it while it is still waiting: the patient is not coming (went
+ * home, left, or was entered by mistake). The request ends as 'withdrawn',
+ * the hospitalist it was waiting on is told, and the patient leaves the
+ * boards — as discharged (a director can undo it from "Discharged"), or as
+ * consult-only when a consult about them is still open.
+ */
+export async function withdrawAssignment(
+  storage: IStorage,
+  orgId: number,
+  assignmentId: number,
+  byUserId: number,
+): Promise<Assignment> {
+  const a = await storage.getAssignment(orgId, assignmentId);
+  if (!a) throw new AssignmentError("not_found", "assignment not found");
+  if (a.status !== "pending") throw new AssignmentError("conflict", "Only a request still waiting for an answer can be withdrawn. Reload to see where it stands.");
+  const updated = await storage.transitionAssignment(orgId, assignmentId, ["pending"], {
+    status: "cancelled",
+    resolvedAt: new Date(),
+    endReason: "withdrawn",
+    repushDueAt: null,
+    smsDueAt: null,
+  });
+  if (!updated) throw new AssignmentError("conflict", CHANGED_MESSAGE);
+  const open = (await storage.listConsultsForPatient(orgId, a.patientId)).filter((c) => OPEN_CONSULT.has(c.status));
+  await storage.updatePatient(orgId, a.patientId, open.length
+    ? { status: "waiting", assignedHospitalistId: null, consultOnly: true }
+    : { status: "discharged", assignedHospitalistId: null, dischargedAt: new Date() });
+  await appendAudit({
+    organizationId: orgId, userId: byUserId, action: "assignment.withdraw", resourceType: "assignment", resourceId: assignmentId,
+    details: { keptForConsults: open.length > 0 }, riskLevel: "medium",
+  });
+  const h = await storage.getHospitalist(orgId, a.hospitalistId);
+  if (h) {
+    const ids = await targetUserIds(storage, orgId, h);
+    const { ws, push } = notificationDeps();
+    try {
+      ws.sendToUsers(ids, { type: "ADMISSION_WITHDRAWN", assignmentId, patientId: a.patientId, byUserId });
+    } catch { /* the board is the record */ }
+    for (const id of ids) void push.send(id, { title: "An admission request was withdrawn" }).catch(() => {});
+  }
+  broadcastAssignmentChange(orgId);
+  return updated;
+}
+
+/** Consult states that still need someone (shared with the auto-clean rule). */
+export const OPEN_CONSULT = new Set(["requested", "acknowledged", "accepted", "active"]);
 
 /**
  * Director / ER reassign. Works whether the patient is still routing (pending),
@@ -438,11 +541,19 @@ export async function reassignAssignment(
   orgId: number,
   assignmentId: number,
   actingUserId: number,
-  toHospitalistId?: number,
+  toHospitalistId: number | undefined,
+  opts: { expectedStatus: SeenStatus; mayMoveAccepted: boolean },
 ): Promise<{ previous: Assignment; reroute: Assignment | null }> {
   const a = await storage.getAssignment(orgId, assignmentId);
   if (!a) throw new AssignmentError("not_found", "assignment not found");
+  // Only from the state the screen showed (see cancelAssignment).
+  if (a.status !== opts.expectedStatus) throw new AssignmentError("conflict", CHANGED_MESSAGE);
   const wasAccepted = a.status === "accepted";
+  // Moving a patient a hospitalist has ACCEPTED onto someone else's census is
+  // a hospitalist director's decision, never the sending ER physician's.
+  if (wasAccepted && !opts.mayMoveAccepted) {
+    throw new AssignmentError("forbidden", "Only a hospitalist director can move a patient who has already been accepted.");
+  }
   const wasActive = a.status === "pending" || a.status === "accepted";
 
   // Re-routing from a resolved (declined/expired) record: only if the patient
@@ -467,12 +578,15 @@ export async function reassignAssignment(
   // Release the current assignment; an accepted one frees the old attending's census.
   let previous = a;
   if (wasActive) {
-    const released = await storage.transitionAssignment(orgId, assignmentId, [a.status], {
+    const released = await storage.transitionAssignment(orgId, assignmentId, [opts.expectedStatus], {
       status: wasAccepted ? "cancelled" : "expired",
       resolvedAt: new Date(),
+      endReason: "rerouted",
+      repushDueAt: null,
+      smsDueAt: null,
     });
     // It moved under us (accepted, declined or timed out a moment ago).
-    if (!released) throw new AssignmentError("conflict", "assignment changed, reload and retry");
+    if (!released) throw new AssignmentError("conflict", CHANGED_MESSAGE);
     previous = released;
     if (wasAccepted) await storage.adjustCensus(orgId, a.hospitalistId, -1);
   }
@@ -501,6 +615,19 @@ export async function reassignAssignment(
     details: { toHospitalistId: next?.hospitalistId ?? null, fromAccepted: wasAccepted },
     riskLevel: "medium",
   });
+  if (wasAccepted) {
+    // Both doctors are told, by name: the one who now has the patient and the
+    // one who no longer does. Ids only in the frames; content-free pushes.
+    if (next && next.status === "accepted") {
+      await tellHospitalist(storage, orgId, next.hospitalistId, { type: "ADMISSION_MOVED", direction: "to", assignmentId: next.id, patientId: a.patientId, byUserId: actingUserId },
+        "A patient was transferred to you");
+    }
+    if (!next || next.hospitalistId !== a.hospitalistId) {
+      await tellHospitalist(storage, orgId, a.hospitalistId, { type: "ADMISSION_MOVED", direction: "from", assignmentId, patientId: a.patientId, byUserId: actingUserId },
+        "A patient you accepted was moved to another hospitalist");
+    }
+    broadcastRotationChange(orgId);
+  }
   broadcastAssignmentChange(orgId);
   return { previous: previous!, reroute: next };
 }
@@ -515,6 +642,9 @@ async function transferTo(
 ): Promise<Assignment> {
   const org = await storage.getOrganization(orgId);
   const timeoutMin = org?.assignmentTimeoutMin ?? 10;
+  // The director's direct transfer: on the new attending's census at once.
+  // acceptedAt stays empty — nobody answered a request, so it is not a
+  // time-to-accept — while acceptedByUserId records who moved it.
   const created = await storage.createAssignment({
     organizationId: orgId,
     patientId: previous.patientId,
@@ -525,15 +655,13 @@ async function transferTo(
     acceptedByUserId: actingUserId,
     expiresAt: new Date(Date.now() + timeoutMin * 60_000),
   });
-  await storage.updateAssignment(orgId, created.id, { resolvedAt: new Date() });
+  const resolved = (await storage.updateAssignment(orgId, created.id, { resolvedAt: new Date() })) ?? created;
   await storage.adjustCensus(orgId, target.id, +1);
   await storage.updatePatient(orgId, previous.patientId, {
     status: "assigned",
     assignedHospitalistId: target.id,
   });
-  // Inform the new attending's unit (shows up in their census on rehydrate).
-  await notifyAssignment(created, await targetUserIds(storage, orgId, target));
-  return created;
+  return resolved;
 }
 
 /** Mark expired pending assignments and reroute each. Capped per tick. */
