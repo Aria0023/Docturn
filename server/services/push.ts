@@ -104,29 +104,58 @@ export class LivePushTransport implements PushTransport {
     if (!user || !(await pushAllowedForOrg(user.organizationId))) return;
     const tokens = await storage().listDeviceTokens(userId);
     const expoBatch: ExpoPushMessage[] = [];
+    const expoIds: number[] = [];
+    // How each push went is recorded on its device row (alert reachability,
+    // findings 55 / 88) and a refusal is logged — the platform and status only,
+    // never the payload, the subscription or who it was for.
+    const mark = (id: number, ok: boolean) => storage().markDeviceTokenResult(id, ok).catch(() => {});
     for (const t of tokens) {
       if (t.platform === "webpush") {
         try {
           const sub = JSON.parse(t.token) as webpush.PushSubscription;
           await this.webPushSend(sub, JSON.stringify({ title: payload.title }));
+          await mark(t.id, true);
         } catch (err) {
           const status = (err as { statusCode?: number }).statusCode;
           if (status === 404 || status === 410) {
             // Subscription expired/revoked — prune it.
             await storage().deleteDeviceToken(userId, t.token).catch(() => {});
+          } else {
+            // Kept (it may recover), but marked: the person is not reachable
+            // on this device until a push goes through again.
+            await mark(t.id, false);
+            console.warn(`[push] web push delivery failed (status ${typeof status === "number" ? status : "none"})`);
           }
-          // Everything else: swallow + continue (graceful degradation).
         }
       } else if (t.platform === "expo") {
         expoBatch.push(expoMessageFor(t.token, payload.title));
+        expoIds.push(t.id);
       }
       // Unknown platforms (raw FCM/APNs) are future transports.
     }
     if (expoBatch.length) {
+      let ok = false;
+      let tickets: Array<{ status?: string }> | null = null;
       try {
-        await this.expoSend(expoBatch);
+        const res = await this.expoSend(expoBatch);
+        const r = res as { ok?: boolean; json?: () => Promise<unknown> } | undefined;
+        // A fetch Response: its status, and Expo's per-message tickets.
+        if (r && typeof r.ok === "boolean") {
+          ok = r.ok;
+          if (ok && typeof r.json === "function") {
+            const body = (await r.json().catch(() => null)) as { data?: unknown } | null;
+            if (body && Array.isArray(body.data)) tickets = body.data as Array<{ status?: string }>;
+          }
+        } else {
+          ok = true; // an injected sender that resolved
+        }
       } catch {
-        /* graceful degradation */
+        ok = false; /* graceful degradation */
+      }
+      if (!ok) console.warn("[push] native app push relay failed");
+      for (let i = 0; i < expoIds.length; i++) {
+        const ticketOk = tickets ? tickets[i]?.status === "ok" : ok;
+        await mark(expoIds[i]!, ok && ticketOk);
       }
     }
   }

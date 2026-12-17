@@ -10,6 +10,7 @@ import {
   updateShiftDefinition,
 } from "../services/shift-definitions.js";
 import { storage } from "../storage.js";
+import { orgUnits } from "./hospital-setup.js";
 import { catalogOf, CONSULT_KEY, CONSULT_REV_KEY, revOf } from "./consult-services.js";
 import { announceCatalogChange, CONSULT_ESCALATE_KEY, CONSULT_REALERT_KEY, consultTimings, liveCatalog } from "../services/consults.js";
 
@@ -20,12 +21,13 @@ export function registerOrgRoutes(app: Express) {
     if (!org) return res.status(404).json({ error: "not_found" });
     // Per-organization preferences (individualized): consult-service catalog and
     // appearance/theme live in org settings so each tenant has its own.
-    const [consultServices, consultRev, theme, shifts, timings] = await Promise.all([
+    const [consultServices, consultRev, theme, shifts, timings, units] = await Promise.all([
       storage().getOrgSetting(me.organizationId, CONSULT_KEY),
       storage().getOrgSetting(me.organizationId, CONSULT_REV_KEY),
       storage().getOrgSetting(me.organizationId, "theme"),
       getShiftDefinitions(storage(), me.organizationId),
       consultTimings(storage(), me.organizationId),
+      orgUnits(me.organizationId),
     ]);
     res.json({
       // The caller's own organization's identity (Settings header). Editing
@@ -41,6 +43,8 @@ export function registerOrgRoutes(app: Express) {
       rotationMode: org.rotationMode,
       rotationIndex: org.rotationIndex,
       timezone: org.timezone,
+      // The hospital's own units (finding 49) — the patient board's choices.
+      units,
       // With who is REALLY on call for each service right now ("live"),
       // decided here — never by the browser's copy of the schedule.
       consultServices: consultServices == null ? null : await liveCatalog(storage(), me.organizationId, consultServices),

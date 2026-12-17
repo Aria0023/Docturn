@@ -664,7 +664,7 @@ export async function buildRoleContacts(me: User): Promise<RoleContact[]> {
  * push wake-up. Shared by send and forward. Returns the covering providers
  * the message was forwarded to.
  */
-async function fanOutMessage(
+export async function fanOutMessage(
   me: User,
   convo: Conversation,
   message: Message,

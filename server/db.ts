@@ -771,6 +771,11 @@ CREATE TABLE IF NOT EXISTS device_tokens (
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS device_tokens_token_uniq ON device_tokens(token);
+-- Alert reachability (findings 55 / 88): last registration, last push that went
+-- through, last push the push service refused.
+ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP;
+ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS last_success_at TIMESTAMP;
+ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS last_failure_at TIMESTAMP;
 
 CREATE TABLE IF NOT EXISTS sms_history (
   id SERIAL PRIMARY KEY,

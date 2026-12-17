@@ -5,6 +5,7 @@ import { isPlatformOrg } from "../billing/seats.js";
 import { currentUser, requireAuth } from "../rbac.js";
 import { liveDemoAvailable, liveDemoStatus, noteViewer, startLiveDemo, stopLiveDemo, storyControl } from "../services/demo-live.js";
 import { storage } from "../storage.js";
+import { isDemoOrganization } from "../demo-orgs.js";
 
 /**
  * Live demo for sales calls (synthetic-data instances only).
@@ -27,8 +28,13 @@ export function registerDemoLiveRoutes(app: Express) {
   app.get("/api/demo/live", requireAuth, async (req, res) => {
     if (!liveDemoAvailable()) return res.status(404).json({ error: "not_found" });
     const me = currentUser(req);
-    noteViewer(me.organizationId, me.id);
     res.setHeader("Cache-Control", "no-store");
+    // A hospital the operator created is not a demo, even on a synthetic
+    // instance (finding 53): nothing to start there.
+    if (!isDemoOrganization(await storage().getOrganization(me.organizationId))) {
+      return res.json({ available: false, running: false });
+    }
+    noteViewer(me.organizationId, me.id);
     res.json(liveDemoStatus(me.organizationId));
   });
 
@@ -39,6 +45,7 @@ export function registerDemoLiveRoutes(app: Express) {
     if (!parsed.success) return res.status(400).json({ error: "validation_error" });
     const org = await storage().getOrganization(me.organizationId);
     if (!org || isPlatformOrg(org)) return res.status(409).json({ error: "clinical_org_only" });
+    if (!isDemoOrganization(org)) return res.status(404).json({ error: "not_found" });
     noteViewer(me.organizationId, me.id);
     // Story controls are presenter clicks, not starts/stops: no audit row each.
     if (parsed.data.on && parsed.data.story) {

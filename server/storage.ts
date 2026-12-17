@@ -3715,17 +3715,29 @@ export class DatabaseStorage implements IStorage {
   }
 
   // ── device tokens & sms ──────────────────────────────────────────────────────
-  async upsertDeviceToken(row: Omit<DeviceToken, "id" | "createdAt">) {
+  async upsertDeviceToken(row: Pick<DeviceToken, "organizationId" | "userId" | "token" | "platform">) {
+    const now = new Date();
     await this.db
       .insert(deviceTokens)
-      .values(row)
+      .values({ ...row, lastSeenAt: now })
       .onConflictDoUpdate({
         target: deviceTokens.token,
         // The device now belongs to this account — and to ITS organization: a
         // subscription re-registered by a user of another tenant must not keep
         // the previous tenant's organizationId (A.CON-SHO-68).
-        set: { userId: row.userId, organizationId: row.organizationId, platform: row.platform },
+        set: { userId: row.userId, organizationId: row.organizationId, platform: row.platform, lastSeenAt: now },
       });
+  }
+  /** How the last push to one device went (alert reachability, findings 55 / 88). */
+  async markDeviceTokenResult(id: number, ok: boolean) {
+    await this.db
+      .update(deviceTokens)
+      .set(ok ? { lastSuccessAt: new Date() } : { lastFailureAt: new Date() })
+      .where(eq(deviceTokens.id, id));
+  }
+  /** Every device token of one organization (alert reachability report). */
+  async listOrgDeviceTokens(orgId: number) {
+    return this.db.select().from(deviceTokens).where(eq(deviceTokens.organizationId, orgId));
   }
   async deleteDeviceToken(userId: number, token: string) {
     await this.db

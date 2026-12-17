@@ -1,6 +1,6 @@
 import type { Express, Request, Response } from "express";
 import { z } from "zod";
-import { CREDENTIAL, MAX_DISPLAY_NAME_LENGTH, MAX_USERNAME_LENGTH, USERNAME_PATTERN, type Role, type User } from "@shared/schema";
+import { CREDENTIAL, MAX_DISPLAY_NAME_LENGTH, MAX_USERNAME_LENGTH, mobilePhoneInput, USERNAME_PATTERN, type Role, type User } from "@shared/schema";
 import { endSessionsOfDeactivatedUser, issueTemporaryPassword, isUniqueViolation, rotatePassword } from "../auth.js";
 import { normalizeUsername } from "../usernames.js";
 import { appendAudit } from "../audit.js";
@@ -8,7 +8,7 @@ import { checkSeatAvailability, seatRefusalBody } from "../billing/entitlements.
 import { isBillableSeatRole } from "@shared/billing";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
 import { releasePendingForHospitalist } from "../services/assignments.js";
-import { releaseConsultsForUser } from "../services/consults.js";
+import { onCallPinsFor, releaseConsultsForUser } from "../services/consults.js";
 import { broadcastRotationChange } from "../services/notifications.js";
 import { syncRotationAfterRoleChange } from "../services/provisioning.js";
 import { signOutEverywhere } from "./session-policy.js";
@@ -76,6 +76,9 @@ function publicRow(
     specialty: specialty ?? "",
     credential: u.credential,
     jobTitle: u.jobTitle ?? null,
+    // For text escalation (finding 87). This list is only ever the caller's
+    // own hospital (or the operator's console).
+    phone: u.phone ?? null,
     disabled: !!u.disabledAt,
     mustChangePassword: !!u.mustChangePassword,
   };
@@ -90,6 +93,8 @@ const profilePatchSchema = z
     username: z.string().trim().min(3).max(MAX_USERNAME_LENGTH).regex(USERNAME_PATTERN),
     credential: z.union([z.enum(CREDENTIAL), z.literal(""), z.null()]),
     jobTitle: z.union([z.string().trim().max(60).regex(NO_CONTROL), z.null()]),
+    // Mobile number for text escalation (finding 87); "" or null clears it.
+    phone: z.union([mobilePhoneInput, z.null()]),
   })
   .partial();
 
@@ -100,6 +105,7 @@ function publicProfile(u: User) {
     username: u.username,
     credential: u.credential ?? null,
     jobTitle: u.jobTitle ?? null,
+    phone: u.phone ?? null,
   };
 }
 
@@ -137,10 +143,20 @@ export function registerAccountRoutes(app: Express) {
     res.json(users.map((u) => publicRow(u, orgCode.get(u.organizationId) ?? "—", specByUser.get(u.id))));
   });
 
+  // Before removing someone's access (finding 51): the consult services where
+  // they are the on-call or the backup, so the confirmation can say which
+  // services will be left without anyone to alert.
+  app.get("/api/accounts/:id/on-call-pins", requireAuth, requireRole(...MANAGE_ROLES), async (req, res) => {
+    const target = await reachableTarget(req, res);
+    if (!target) return;
+    res.json({ id: target.id, services: await onCallPinsFor(storage(), target.organizationId, target) });
+  });
+
   app.post("/api/accounts/:id/deactivate", requireAuth, requireRole(...MANAGE_ROLES), async (req, res) => {
     const me = currentUser(req);
     const target = await reachableTarget(req, res);
     if (!target) return;
+    const pins = target.disabledAt ? [] : await onCallPinsFor(storage(), target.organizationId, target);
     if (!target.disabledAt) {
       await storage().updateUser(target.id, { disabledAt: new Date() });
       // Sessions that exist now must not come back to life on reactivation
@@ -173,7 +189,15 @@ export function registerAccountRoutes(app: Express) {
       details: { username: target.username, role: target.role },
       riskLevel: "high",
     });
-    res.json({ ok: true, id: target.id, disabled: true });
+    res.json({
+      ok: true,
+      id: target.id,
+      disabled: true,
+      // Services now without an on-call (they were it), and those that lost
+      // their backup — so the screen can say so and offer to pick someone.
+      uncoveredServices: pins.filter((p) => p.as === "on_call").map(({ id, name }) => ({ id, name })),
+      backupRemovedFrom: pins.filter((p) => p.as === "backup").map(({ id, name }) => ({ id, name })),
+    });
   });
 
   app.post("/api/accounts/:id/reactivate", requireAuth, requireRole(...MANAGE_ROLES), async (req, res) => {
@@ -379,6 +403,7 @@ export function registerAccountRoutes(app: Express) {
       patch.credential = b.credential || null;
     }
     if (b.jobTitle !== undefined && (b.jobTitle || null) !== (target.jobTitle ?? null)) patch.jobTitle = b.jobTitle || null;
+    if (b.phone !== undefined && (b.phone ?? null) !== (target.phone ?? null)) patch.phone = b.phone ?? null;
     // Nothing known to change (empty body or only unknown keys) is the
     // caller's mistake; the same values again is simply "unchanged".
     if (Object.keys(b).length === 0) return res.status(400).json({ error: "validation_error", field: "" });

@@ -71,8 +71,42 @@ async function targetOrg(req: Request, res: Response): Promise<Organization | nu
 
 function defOr404(req: Request, res: Response) {
   const def = integrationDef(String(req.params.integrationId ?? ""));
-  if (!def) res.status(404).json({ error: "not_found" });
-  return def ?? null;
+  // DocTurn's own billing rail is not a hospital's integration (finding 134).
+  if (!def || (OPERATOR_ONLY.has(def.id) && currentUser(req).role !== "developer")) {
+    res.status(404).json({ error: "not_found" });
+    return null;
+  }
+  return def;
+}
+
+/* What a hospital sees of the integrations DocTurn runs for it (finding 134).
+ * Stripe is DocTurn's own invoicing and is not shown at all. The other
+ * platform-scope services (push, texts, AI intake) keep their status and the
+ * hospital's on/off switch, but their server setup — variable names, keys,
+ * the operator's notes — stays on the operator console: the card says
+ * "Managed by DocTurn" instead. */
+const OPERATOR_ONLY = new Set(["stripe"]);
+type CardView = Omit<IntegrationCard, "setup"> & { setup: IntegrationCard["setup"] | { kind: "managed" } };
+export function cardFor(card: IntegrationCard, role: string): CardView {
+  if (role === "developer" || card.scope !== "platform") return card;
+  const statusText =
+    card.status === "active" ? "Connected. DocTurn manages this service for your hospital."
+    : card.status === "off" ? card.statusText
+    : "Not working yet. DocTurn manages this service; ask DocTurn support to set it up.";
+  return { ...card, ...(HOSPITAL_WORDING[card.id] ?? {}), statusText, setup: { kind: "managed" }, missing: [], invalid: [], note: null };
+}
+/* The operator's descriptions name server keys and settings; a hospital reads these instead. */
+const HOSPITAL_WORDING: Record<string, Partial<Pick<IntegrationCard, "vendor" | "purpose" | "phiNote">>> = {
+  push: {
+    vendor: "Apple, Google and Expo",
+    purpose: "Lock-screen alerts when DocTurn is closed, on every phone or computer where the person has turned alerts on.",
+  },
+  "openai-intake": {
+    phiNote: "Intake notes are protected health information. They go to OpenAI only when DocTurn has a signed business associate agreement (BAA) with OpenAI that covers them; otherwise every note stays inside DocTurn.",
+  },
+};
+function cardsFor(cards: IntegrationCard[], role: string): CardView[] {
+  return cards.filter((c) => role === "developer" || !OPERATOR_ONLY.has(c.id)).map((c) => cardFor(c, role));
 }
 
 /** The 409 body for "can't switch this on yet" — reused by the developer module console. */
@@ -113,7 +147,7 @@ export function registerIntegrationRoutes(app: Express) {
       // Whether THIS caller may switch, test or set up (the WRITE routes' rule).
       canManage: (WRITE_ROLES as readonly string[]).includes(me.role),
       credentialStorage: { available: key.ok, message: key.ok ? null : key.message },
-      integrations: await buildCards(storage(), org),
+      integrations: cardsFor(await buildCards(storage(), org), me.role),
     });
   });
 
@@ -141,7 +175,7 @@ export function registerIntegrationRoutes(app: Express) {
         }
       }
       const before = await buildCard(storage(), def, org);
-      if (!before.canEnable) return res.status(409).json(notReadyBody(before));
+      if (!before.canEnable) return res.status(409).json(notReadyBody(cardFor(before, me.role) as IntegrationCard));
     }
     await setModule(org.id, def.module, enabled, me.id);
     await appendAudit({
@@ -153,7 +187,7 @@ export function registerIntegrationRoutes(app: Express) {
       details: { integration: def.id, module: def.module },
       riskLevel: "medium",
     });
-    res.json({ integration: await buildCard(storage(), def, org) });
+    res.json({ integration: cardFor(await buildCard(storage(), def, org), me.role) });
   });
 
   app.post("/api/integrations/:integrationId/test", requireAuth, requireRole(...WRITE_ROLES), async (req, res) => {
@@ -164,7 +198,7 @@ export function registerIntegrationRoutes(app: Express) {
     if (!org) return;
     const result = await runIntegrationTest(storage(), def, org, me.id);
     if (!result) {
-      const card = await buildCard(storage(), def, org);
+      const card = cardFor(await buildCard(storage(), def, org), me.role);
       return res.status(409).json({ error: "integration_not_configured", status: card.status, reason: card.statusText, missing: card.missing, invalid: card.invalid });
     }
     await appendAudit({
@@ -182,7 +216,7 @@ export function registerIntegrationRoutes(app: Express) {
       message: result.message,
       detail: result.detail ?? null,
       at: result.at,
-      integration: await buildCard(storage(), def, org),
+      integration: cardFor(await buildCard(storage(), def, org), me.role),
     });
   });
 

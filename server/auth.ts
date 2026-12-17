@@ -13,6 +13,8 @@ import {
   SELF_REGISTRABLE_ROLES,
   type User,
 } from "@shared/schema";
+import { isDemoOrganization } from "./demo-orgs.js";
+import { notificationDeps } from "./services/notifications.js";
 import { storage } from "./storage.js";
 import { appendAudit } from "./audit.js";
 import { checkSeatAvailability, seatRefusalBody } from "./billing/entitlements.js";
@@ -1305,6 +1307,27 @@ const wrap = (fn: AsyncHandler): RequestHandler => (req, res, next) => {
 };
 
 /** Registers the auth routes onto the app. */
+/**
+ * A sign-up request is waiting (findings 47 / 99): every director — and, for
+ * an ER role, every ER director (the same reach the approval queue uses) — of
+ * that hospital gets a REGISTRATION_PENDING frame (their screens re-read the
+ * queue) and a content-free push. Never the requester's name.
+ */
+async function notifyApproversOfRegistration(orgId: number, requestedRole: string) {
+  try {
+    const erRole = requestedRole === "er_doctor" || requestedRole === "staff";
+    const approvers = (await storage().listUsers(orgId))
+      .filter((u) => !u.disabledAt && (u.role === "director" || (erRole && u.role === "er_director")))
+      .map((u) => u.id);
+    if (!approvers.length) return;
+    const { ws, push } = notificationDeps();
+    ws.sendToUsers(approvers, { type: "REGISTRATION_PENDING" });
+    for (const id of approvers) await push.send(id, { title: "Someone is waiting for your approval in DocTurn" }).catch(() => {});
+  } catch (err) {
+    console.error("[register] approver notice failed", (err as Error)?.name ?? "error");
+  }
+}
+
 export function registerAuthRoutes(app: Express) {
   // Privileged-role MFA enrolment gate. Mounted here, before every /api route
   // that follows (registerRoutes calls this second, right after /api/health).
@@ -1490,6 +1513,9 @@ export function registerAuthRoutes(app: Express) {
         details: { username, requestedRole: parsed.data.requestedRole ?? "hospitalist" },
         riskLevel: "low",
       });
+      // The people who can approve it are told now (findings 47 / 99): a live
+      // notice and a lock-screen alert. Content-free: no name, no username.
+      await notifyApproversOfRegistration(org.id, parsed.data.requestedRole ?? "hospitalist");
       // Self-registration requires a director's sign-off before it becomes a user.
       return res.status(201).json({ pending: true });
     }),
@@ -1824,6 +1850,9 @@ export function registerAuthRoutes(app: Express) {
     // minutes. Only when it differs from the platform default.
     const idleMinutes = await idleMinutesFor(me.organizationId);
     if (idleMinutes !== SESSION_POLICY.maxAgeMs / 60_000) body = { ...body, idleMinutes };
+    // One of the seeded demonstration hospitals (server/demo-orgs.ts): only
+    // these show the demo controls (finding 53).
+    if (isDemoOrganization(await storage().getOrganization(me.organizationId))) body = { ...body, demoOrg: true };
     // A locked session: the client must show its lock screen (not the app),
     // and re-authenticate against this org — even after a reload that lost
     // every browser-side trace of the lock (A.CON-SHO-7).

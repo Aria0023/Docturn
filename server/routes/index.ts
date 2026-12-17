@@ -31,6 +31,8 @@ import { registerOrgSecurityRoutes } from "./org-security.js";
 import { registerDevPlatformRoutes } from "./dev-platform.js";
 import { registerOnCallRoutes } from "./oncall.js";
 import { registerAccountRoutes } from "./accounts.js";
+import { registerAlertReachRoutes } from "./alert-reach.js";
+import { registerHospitalSetupRoutes } from "./hospital-setup.js";
 import { registerAdmissionsRoutes } from "./admissions.js";
 import { registerOrgRoutes } from "./org.js";
 import { registerPatientRoutes } from "./patients.js";
@@ -116,4 +118,6 @@ export function registerRoutes(app: Express) {
   registerIntegrationRoutes(app);
   registerOnCallRoutes(app);
   registerAccountRoutes(app);
+  registerAlertReachRoutes(app);
+  registerHospitalSetupRoutes(app);
 }
