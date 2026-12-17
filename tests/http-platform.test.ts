@@ -10,8 +10,10 @@ import { createTestApp, login, type TestContext, DEV_PASSWORD } from "./helpers.
 import { createApp } from "../server/app.js";
 import { createDb } from "../server/db.js";
 import {
+  ACCOUNT_IP_RATE_LIMIT,
   ACCOUNT_RATE_LIMIT,
   AUTH_RATE_LIMIT,
+  rateLimitFromEnv,
   PERMISSIONS_POLICY,
   clientIpKey,
   getSessionStoreState,
@@ -609,31 +611,46 @@ describe("SHO-13 rate limiter keys on the real client address", () => {
     expect(statuses[AUTH_RATE_LIMIT.max]).toBe(429);
   }, 60_000);
 
-  it("a targeted account is protected even from a distributed guesser (per-account failure budget)", async () => {
+  // Finding 89: the per-account budget used to count failures from EVERY
+  // address together (10 per 15 min), so a stranger who knew a hospital code
+  // and a username could keep that clinician out indefinitely. Now one
+  // address is throttled for one account quickly; the account as a whole
+  // only after a much larger, distributed volume; the real person signing in
+  // from their own device is not locked out by someone else's guessing.
+  it("one guesser is throttled on the account it targets; the real person, elsewhere, still signs in", async () => {
     const app = createApp({ sessionSecret: "x".repeat(40), trustProxy: true });
-    const guess = (i: number, username: string, password: string) =>
-      supertest(app)
-        .post("/api/login")
-        .set("X-Forwarded-For", `198.51.100.${i}`) // a different source each time
-        .send({ orgCode: "ISPN", username, password })
-        .timeout(RESPOND);
-    for (let i = 0; i < ACCOUNT_RATE_LIMIT.max; i++) {
-      const res = await guess(i, "chen", `wrong-${i}`);
-      expect(res.status, `attempt ${i}`).toBe(401);
+    const attempt = (ip: string, username: string, password: string) =>
+      supertest(app).post("/api/login").set("X-Forwarded-For", ip).send({ orgCode: "ISPN", username, password }).timeout(RESPOND);
+    for (let i = 0; i < ACCOUNT_IP_RATE_LIMIT.max; i++) {
+      expect((await attempt("198.51.100.7", "chen", `wrong-${i}`)).status, `attempt ${i}`).toBe(401);
     }
-    // The 11th guess at the SAME account is refused regardless of its address…
-    const blocked = await guess(ACCOUNT_RATE_LIMIT.max, "CHEN", DEV_PASSWORD);
+    // The guesser's next try at that account is refused, even with the right password…
+    const blocked = await attempt("198.51.100.7", "CHEN", DEV_PASSWORD);
     expect(blocked.status).toBe(429);
     expect(blocked.body).toEqual({ error: "rate_limited" });
-    // …while another account from the same addresses is unaffected, and a
-    // nonexistent account is budgeted identically (no existence oracle).
-    const other = await guess(3, "patel", DEV_PASSWORD);
-    expect(other.status).toBe(200);
-    for (let i = 0; i < ACCOUNT_RATE_LIMIT.max; i++) {
-      expect((await guess(i, "no-such-user", "nope")).status).toBe(401);
-    }
-    expect((await guess(0, "no-such-user", "nope")).status).toBe(429);
+    // …while the real clinician, from their own device, signs in.
+    expect((await attempt("203.0.113.20", "chen", DEV_PASSWORD)).status).toBe(200);
+    // And a different account from the guesser's address is unaffected.
+    expect((await attempt("198.51.100.7", "patel", DEV_PASSWORD)).status).toBe(200);
   }, 60_000);
+
+  it("a distributed guesser still hits a wall for one account (higher, configurable cap; no existence oracle)", async () => {
+    expect(ACCOUNT_RATE_LIMIT.max).toBeGreaterThan(ACCOUNT_IP_RATE_LIMIT.max);
+    const app = createApp({ sessionSecret: "x".repeat(40), trustProxy: true });
+    const guess = (i: number, username: string) =>
+      supertest(app).post("/api/login").set("X-Forwarded-For", `198.51.${100 + Math.floor(i / 250)}.${i % 250}`)
+        .send({ orgCode: "ISPN", username, password: "nope-" + i }).timeout(RESPOND);
+    for (let i = 0; i < ACCOUNT_RATE_LIMIT.max; i++) expect((await guess(i, "no-such-user")).status, `attempt ${i}`).toBe(401);
+    expect((await guess(ACCOUNT_RATE_LIMIT.max, "no-such-user")).status).toBe(429);
+  }, 120_000);
+
+  it("the budgets are configurable, and a busy hospital behind one address gets a larger per-address budget than before", () => {
+    expect(AUTH_RATE_LIMIT.max).toBeGreaterThanOrEqual(150);
+    expect(rateLimitFromEnv("150", 50)).toBe(150);
+    expect(rateLimitFromEnv(undefined, 50)).toBe(50);
+    expect(rateLimitFromEnv("0", 50)).toBe(50); // never switched off by a typo
+    expect(rateLimitFromEnv("abc", 50)).toBe(50);
+  });
 });
 
 describe("SHO-17 session store selection", () => {

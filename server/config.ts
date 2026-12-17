@@ -249,15 +249,36 @@ export function resolveTrustProxy(raw: string | undefined): TrustProxyResolution
 
 /* ── Rate limiting ─────────────────────────────────────────────────────────── */
 
-/** Tiered request limits — stricter on auth, looser on general traffic. */
-export const AUTH_RATE_LIMIT = { windowMs: 15 * 60 * 1000, max: 50 };
-export const GENERAL_RATE_LIMIT = { windowMs: 60 * 1000, max: 300 };
 /**
- * Per-ACCOUNT failed-login budget (org code + username, case-insensitive), so a
- * distributed guesser rotating source addresses still runs into a wall for one
- * target account. Failed attempts only; a correct password never counts.
+ * A positive whole number from an environment variable, else the default.
+ * Zero, a negative or a typo never switches a limiter off.
  */
-export const ACCOUNT_RATE_LIMIT = { windowMs: 15 * 60 * 1000, max: 10 };
+export function rateLimitFromEnv(raw: string | undefined, fallback: number): number {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+/**
+ * Tiered request limits — stricter on auth, looser on general traffic.
+ *
+ * Sign-in budgets (finding 89). Failures only — a correct password never
+ * counts. Three layers, each configurable:
+ *  - per ADDRESS (AUTH_RATE_LIMIT, LOGIN_FAILURES_PER_ADDRESS): a whole
+ *    hospital can sit behind one address, so this is generous (150 / 15 min)
+ *    — a morning of typing mistakes there must not lock everyone out;
+ *  - per ACCOUNT FROM ONE ADDRESS (ACCOUNT_IP_RATE_LIMIT,
+ *    LOGIN_FAILURES_PER_ACCOUNT_AND_ADDRESS): one guesser at one account is
+ *    throttled after 10 — without touching the real person signing in from
+ *    their own device;
+ *  - per ACCOUNT over all addresses (ACCOUNT_RATE_LIMIT,
+ *    LOGIN_FAILURES_PER_ACCOUNT): the wall for a DISTRIBUTED guesser, set high
+ *    (100 / 15 min) so that keeping a clinician out takes a sustained attack
+ *    from many addresses, not ten wrong passwords from one.
+ */
+export const AUTH_RATE_LIMIT = { windowMs: 15 * 60 * 1000, max: rateLimitFromEnv(process.env.LOGIN_FAILURES_PER_ADDRESS, 150) };
+export const GENERAL_RATE_LIMIT = { windowMs: 60 * 1000, max: 300 };
+export const ACCOUNT_IP_RATE_LIMIT = { windowMs: 15 * 60 * 1000, max: rateLimitFromEnv(process.env.LOGIN_FAILURES_PER_ACCOUNT_AND_ADDRESS, 10) };
+export const ACCOUNT_RATE_LIMIT = { windowMs: 15 * 60 * 1000, max: rateLimitFromEnv(process.env.LOGIN_FAILURES_PER_ACCOUNT, 100) };
 /**
  * Public self-registration (POST /api/register). Unlike AUTH_RATE_LIMIT, which
  * counts only FAILED attempts (brute force is about wrong guesses), this one

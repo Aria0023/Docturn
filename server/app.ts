@@ -19,6 +19,7 @@ import {
   signInRefusedBySuspension,
 } from "./auth.js";
 import {
+  ACCOUNT_IP_RATE_LIMIT,
   ACCOUNT_RATE_LIMIT,
   AUTH_RATE_LIMIT,
   EXPORT_RATE_LIMIT,
@@ -338,11 +339,25 @@ export function createApp(opts: CreateAppOptions = {}): Express {
       skip: (req) => !loginAccountKey(req),
       keyGenerator: (req) => loginAccountKey(req) ?? "acct:none",
     });
+    // The same failures counted per account FROM ONE ADDRESS: one guesser is
+    // throttled on the account it targets well before the account-wide wall,
+    // and the real person signing in from elsewhere is untouched (finding 89).
+    const accountAddressLimiter = rateLimit({
+      ...ACCOUNT_IP_RATE_LIMIT,
+      standardHeaders: true,
+      legacyHeaders: false,
+      message: RATE_LIMIT_RESPONSE,
+      skipSuccessfulRequests: true,
+      ...sharedStore("acctip"),
+      skip: (req) => !loginAccountKey(req),
+      keyGenerator: (req) => (loginAccountKey(req) ?? "acct:none") + "|" + clientIpKey(req),
+    });
     const generalLimiter = rateLimit({
       ...GENERAL_RATE_LIMIT,
       ...common,
     });
     app.use("/api/login", authLimiter);
+    app.post("/api/login", accountAddressLimiter);
     app.post("/api/login", accountLimiter);
     app.use("/api/register", authLimiter);
     app.use("/api/2fa", authLimiter);
