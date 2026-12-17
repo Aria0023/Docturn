@@ -162,8 +162,11 @@ try {
   await settled(page);
   rec("P: Unarchive makes it assignable again", (await allPlans()).find((p) => p.code === oldCode).archived === false);
 
+  // Only accounts that have signed in are billed (docs/BILLING.md §2): on a
+  // fresh server nobody in the hospital has yet, so a few people sign in.
+  for (const u of ["director", "chen", "patel"]) await apiSession("ISPN", u);
   const seats = (await dev("GET", "/api/dev/billing/contracts/" + orgId)).json.seats;
-  const committed = seats.live.total; // exactly today's head count
+  const committed = seats.live.total; // exactly today's billed head count
   await form.locator("[data-contract-plan]").selectOption(String(plan.id));
   await form.locator("[data-contract-status-input]").selectOption("active");
   await form.locator("[data-contract-seats]").fill(String(committed));
