@@ -2,7 +2,7 @@ import webpush from "web-push";
 import { storage } from "../storage.js";
 import type { PushTransport } from "./notifications.js";
 import { pushAllowedForOrg } from "../integrations/gates.js";
-import { expoMessageFor, type ExpoPushMessage } from "./push-channels.js";
+import { expoMessageFor, pushMetaFor, type ExpoPushMessage } from "./push-channels.js";
 
 /**
  * Real push delivery — the "message reaches the doctor's pocket" transport.
@@ -181,6 +181,8 @@ export class LivePushTransport implements PushTransport {
     if (!user || !(await pushAllowedForOrg(user.organizationId))) return;
     const tokens = await storage().listDeviceTokens(userId);
     const ms = this.limit();
+    // Title plus its fixed kind (tag / loud / nav — finding 57). Content-free.
+    const body = JSON.stringify({ title: payload.title, ...pushMetaFor(payload.title) });
     const expoBatch: ExpoPushMessage[] = [];
     const sends: Promise<unknown>[] = [];
     for (const t of tokens) {
@@ -188,7 +190,7 @@ export class LivePushTransport implements PushTransport {
         sends.push((async () => {
           try {
             const sub = JSON.parse(t.token) as webpush.PushSubscription;
-            await withTimeout(Promise.resolve().then(() => this.webPushSend(sub, JSON.stringify({ title: payload.title }))), ms);
+            await withTimeout(Promise.resolve().then(() => this.webPushSend(sub, body)), ms);
           } catch (err) {
             const status = (err as { statusCode?: number }).statusCode;
             // 404/410: the subscription expired or was revoked. 401/403: it

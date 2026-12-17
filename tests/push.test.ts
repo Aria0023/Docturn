@@ -37,7 +37,9 @@ describe("push notifications", () => {
     await transport.send(chenId, { title: "New secure message" });
 
     expect(webSent).toHaveLength(1);
-    expect(JSON.parse(webSent[0]!)).toEqual({ title: "New secure message" });
+    // Title plus its fixed kind (notification slot, loudness, screen to open —
+    // finding 57); nothing derived from the message.
+    expect(JSON.parse(webSent[0]!)).toEqual({ title: "New secure message", tag: "docturn-msg", channel: "routine", loud: false, nav: "messages" });
     // Title + the shell's Android channel + priority (tests/push-channels.test.ts) — nothing else.
     expect(expoSent).toEqual([
       { to: "ExponentPushToken[abc]", title: "New secure message", channelId: "routine", priority: "default" },

@@ -135,38 +135,48 @@ self.addEventListener("fetch", (event) => {
  * Content-free by design — a generic title only (push services have no BAA, so
  * no PHI ever transits them). Tapping focuses/opens the app, which fetches the
  * real content over TLS. */
-// Message wake-ups ("New secure message", "STAT secure message", "Escalated
-// STAT message needs attention", …) open the Messages screen when tapped.
-const isMessagePush = (title) => /message/i.test(title || "");
-// The alert's kind, from its (content-free) title.
-const pushTag = (title) => {
+// The alert's kind. The server sends it with the title (tag / loud / nav —
+// server/services/push-channels.ts pushMetaFor); this fallback, from the
+// content-free title alone, is for a payload from an older server. Each kind
+// has its own notification, so a routine alert never replaces an unseen code,
+// admission offer or consult request (finding 57).
+const pushMeta = (title) => {
   const t = String(title || "");
-  if (/stat|escalat/i.test(t)) return "docturn-stat";
-  if (/urgent/i.test(t)) return "docturn-urgent";
-  if (/message/i.test(t)) return "docturn-msg";
-  return "docturn-other";
+  if (/\bactivated$/.test(t)) return { tag: "docturn-code", loud: true, nav: "codes" };
+  if (/^New assignment$|needs a hospitalist/i.test(t)) return { tag: "docturn-assign", loud: true, nav: "dashboard" };
+  if (/consult request$/i.test(t)) return { tag: "docturn-consult", loud: true, nav: "dashboard" };
+  if (/^An admission you sent|consult/i.test(t)) return { tag: "docturn-update", loud: false, nav: "dashboard" };
+  if (/\bSTAT\b|escalat/i.test(t)) return { tag: "docturn-stat", loud: true, nav: "messages" };
+  if (/urgent/i.test(t)) return { tag: "docturn-urgent", loud: false, nav: "messages" };
+  if (/message/i.test(t)) return { tag: "docturn-msg", loud: false, nav: "messages" };
+  return { tag: "docturn-other", loud: false, nav: null };
 };
+const NAVS = { messages: 1, dashboard: 1, codes: 1 };
 
 self.addEventListener("push", (event) => {
   let title = "DocTurn";
+  let data = null;
   try {
-    const data = event.data ? event.data.json() : null;
-    if (data && data.title) title = data.title;
+    data = event.data ? event.data.json() : null;
+    if (data && data.title) title = String(data.title);
   } catch (e) { /* keep generic title */ }
-  const nav = isMessagePush(title) ? "messages" : null;
+  const fallback = pushMeta(title);
+  const tag = data && typeof data.tag === "string" && /^docturn-[a-z]+$/.test(data.tag) ? data.tag : fallback.tag;
+  const loud = data && typeof data.loud === "boolean" ? data.loud : fallback.loud;
+  const nav = data && data.nav !== undefined ? (NAVS[data.nav] ? data.nav : null) : fallback.nav;
   event.waitUntil(Promise.all([
     self.registration.showNotification(title, {
       body: "Open DocTurn to view.",
       icon: "/icons/icon-192.png",
       badge: "/icons/icon-192.png",
       // One notification per KIND: a later routine alert replaces only the
-      // routine one — it can never overwrite a STAT (or escalated / urgent)
-      // alert that is still waiting to be seen.
-      tag: pushTag(title),
-      // A STAT stays on screen until the user deals with it, and alerts again
-      // if a second one arrives.
-      requireInteraction: pushTag(title) === "docturn-stat",
-      renotify: pushTag(title) === "docturn-stat",
+      // routine one — it can never overwrite a code, admission offer, consult
+      // request or STAT alert that is still waiting to be seen.
+      tag,
+      // Those stay on screen until the user deals with them, and alert again
+      // if a second one of the same kind arrives.
+      requireInteraction: loud,
+      renotify: loud,
       data: { nav },
     }),
     // App-icon badge (A.CON-MIN-17) while the app is not in front: the payload
@@ -175,7 +185,7 @@ self.addEventListener("push", (event) => {
     // soon as it is visible again.
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
       const inFront = list.some((c) => c.visibilityState === "visible");
-      if (!inFront && nav && self.navigator && typeof self.navigator.setAppBadge === "function") {
+      if (!inFront && nav === "messages" && self.navigator && typeof self.navigator.setAppBadge === "function") {
         return self.navigator.setAppBadge().catch(() => {});
       }
       return undefined;

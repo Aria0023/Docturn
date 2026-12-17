@@ -76,3 +76,78 @@ describe("push channels for the native shell", () => {
     });
   });
 });
+
+/**
+ * Finding 57: code-team, admission and consult pushes all used to share the
+ * one "docturn-other" notification — a later routine alert silently replaced
+ * an unseen Code Stroke — and code activations went out on the quiet Android
+ * channel. Each kind now has its own notification, the loud kinds stay on
+ * screen and sound again, and a tap lands where the offer is.
+ */
+import { runInNewContext } from "node:vm";
+import { readFileSync } from "node:fs";
+import { pushMetaFor } from "../server/services/push-channels.js";
+
+describe("each alert kind has its own notification and channel (finding 57)", () => {
+  // Every title the server sends (codes.ts, notifications.ts, assignments.ts,
+  // consults.ts, handoffs.ts, messaging.ts, escalation.ts, unread-reminder.ts).
+  const cases: Array<[string, string, string, boolean, string | null]> = [
+    // title, tag, Android channel, stays on screen + sounds again, tap opens
+    ["Code Stroke activated", "docturn-code", "stat", true, "codes"],
+    ["Code STEMI activated", "docturn-code", "stat", true, "codes"],
+    ["New assignment", "docturn-assign", "urgent", true, "dashboard"],
+    ["An admission needs a hospitalist", "docturn-assign", "urgent", true, "dashboard"],
+    ["STAT consult request", "docturn-consult", "stat", true, "dashboard"],
+    ["Urgent consult request", "docturn-consult", "urgent", true, "dashboard"],
+    ["New consult request", "docturn-consult", "urgent", true, "dashboard"],
+    ["STAT secure message", "docturn-stat", "stat", true, "messages"],
+    ["Escalated STAT message needs attention", "docturn-stat", "stat", true, "messages"],
+    ["STAT message awaiting your acknowledgement", "docturn-stat", "stat", true, "messages"],
+    ["Urgent secure message", "docturn-urgent", "urgent", false, "messages"],
+    ["New secure message", "docturn-msg", "routine", false, "messages"],
+    ["You have unread messages in DocTurn", "docturn-msg", "routine", false, "messages"],
+    ["Hand-off notes waiting", "docturn-other", "routine", false, null],
+    ["An admission you sent was accepted", "docturn-update", "routine", false, "dashboard"],
+    ["A consult request was accepted", "docturn-update", "routine", false, "dashboard"],
+  ];
+  it("server: tag, channel, loudness and destination per title", () => {
+    for (const [title, tag, channel, loud, nav] of cases) {
+      expect(pushMetaFor(title), title).toEqual({ tag, channel, loud, nav });
+      expect(expoChannelFor(title), title).toBe(channel);
+    }
+  });
+
+  it("service worker: a Code Stroke is not replaced by a later hand-off note, and stays on screen", async () => {
+    const src = readFileSync(new URL("../webapp/sw.js", import.meta.url), "utf8");
+    const listeners: Record<string, (e: unknown) => void> = {};
+    const shown: Array<{ title: string; opts: Record<string, unknown> }> = [];
+    const self: Record<string, unknown> = {
+      addEventListener: (t: string, fn: (e: unknown) => void) => { listeners[t] = fn; },
+      location: { origin: "https://app.test" },
+      registration: { showNotification: (title: string, opts: Record<string, unknown>) => { shown.push({ title, opts }); return Promise.resolve(); } },
+      clients: { matchAll: () => Promise.resolve([]) },
+      navigator: {},
+    };
+    runInNewContext(src, { self, caches: {}, URL, Response, fetch: () => Promise.reject(new Error("no")), console });
+    const push = async (payload: Record<string, unknown>) => {
+      const waits: Promise<unknown>[] = [];
+      listeners.push!({ data: { json: () => payload }, waitUntil: (p: Promise<unknown>) => waits.push(p) });
+      await Promise.all(waits);
+    };
+    // What the live transport sends for each (pushMetaFor), as the browser receives it.
+    for (const title of ["Code Stroke activated", "Hand-off notes waiting", "New assignment"]) {
+      await push({ title, ...pushMetaFor(title) });
+    }
+    const [code, handoff, offer] = shown;
+    expect(code!.opts.tag).toBe("docturn-code");
+    expect(handoff!.opts.tag).not.toBe(code!.opts.tag);
+    expect(code!.opts.requireInteraction).toBe(true);
+    expect(code!.opts.renotify).toBe(true);
+    expect(offer!.opts.tag).toBe("docturn-assign");
+    expect(offer!.opts.requireInteraction).toBe(true);
+    expect((offer!.opts.data as { nav: string }).nav).toBe("dashboard");
+    // An old server's payload (title only) still gets its own kind from the title.
+    await push({ title: "Code Sepsis activated" });
+    expect(shown[3]!.opts.tag).toBe("docturn-code");
+  });
+});

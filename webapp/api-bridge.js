@@ -4452,6 +4452,12 @@
     }
   }
   function openFromNotification(nav, conversationId) {
+    // An admission offer / consult request opens the Dashboard, a code page
+    // the Codes screen (finding 57).
+    if (nav === "dashboard" || nav === "codes") {
+      if (DT.getState().session) DT.actions.setNav(nav); else pendingOpenNav = nav;
+      return;
+    }
     if (nav !== "messages") return;
     var id = conversationId != null && conversationId !== "" && isFinite(Number(conversationId)) ? Number(conversationId) : null;
     if (DT.getState().session && (id == null || convosLiveEpoch === authEpoch)) { showMessages(id); return; }
@@ -4467,7 +4473,12 @@
     }
     var qs = new URLSearchParams(window.location.search);
     var linkedThread = /^\/messages\/(\d+)\/?$/.exec(window.location.pathname || "");
-    if (qs.get("open") === "messages" || linkedThread) {
+    if (qs.get("open") === "dashboard" || qs.get("open") === "codes") {
+      pendingOpenNav = qs.get("open");
+      qs.delete("open");
+      var rest0 = qs.toString();
+      window.history.replaceState(null, "", window.location.pathname + (rest0 ? "?" + rest0 : "") + window.location.hash);
+    } else if (qs.get("open") === "messages" || linkedThread) {
       pendingOpenNav = "messages";
       pendingOpenConvo = linkedThread ? Number(linkedThread[1]) : null;
       qs.delete("open");
@@ -4477,6 +4488,11 @@
     }
   } catch (e) {}
   if (DT.subscribe) DT.subscribe(function () {
+    if ((pendingOpenNav === "dashboard" || pendingOpenNav === "codes") && DT.getState().session) {
+      var to = pendingOpenNav; pendingOpenNav = null;
+      DT.actions.setNav(to);
+      return;
+    }
     if (pendingOpenNav && DT.getState().session && convosLiveEpoch === authEpoch) {
       var id = pendingOpenConvo; pendingOpenNav = null; pendingOpenConvo = null;
       showMessages(id);
