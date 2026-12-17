@@ -119,9 +119,12 @@ for (const width of [390, 375, 430]) {
   rec(`[${width}] ER dashboard: no horizontal overflow`, o.main <= o.vw && o.doc <= o.vw, JSON.stringify(o));
 
   const posts = [];
-  page.on("request", (r) => { if (r.method() === "POST" && /\/api\/assignments$/.test(r.url())) posts.push(JSON.parse(r.postData() || "{}")); });
+  // The intake makes and routes the patient in ONE call (POST /api/admissions/send):
+  // the routing fields sit at the top of its body, the assignment in its answer.
+  const SEND = /\/api\/(assignments|admissions\/send)$/;
+  page.on("request", (r) => { if (r.method() === "POST" && SEND.test(r.url())) posts.push(JSON.parse(r.postData() || "{}")); });
   const responses = [];
-  page.on("response", async (r) => { if (r.request().method() === "POST" && /\/api\/assignments$/.test(r.url())) { try { responses.push(await r.json()); } catch (e) {} } });
+  page.on("response", async (r) => { if (r.request().method() === "POST" && SEND.test(r.url())) { try { const j = await r.json(); responses.push(j && j.assignment ? j.assignment : j); } catch (e) {} } });
 
   const tag = String.fromCharCode(65 + (width % 26)) + "Q";
   await page.getByLabel("Patient initials").fill(tag);
