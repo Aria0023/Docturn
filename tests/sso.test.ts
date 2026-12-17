@@ -336,7 +336,7 @@ describe("SSO — required, MFA and the module switch", () => {
     // (their own account lives in the platform org, which is never
     // SSO-required), and it is filed in that tenant's trail at high risk.
     const { agent: devAgent } = await login(ctx.app, { orgCode: "DOCTURN", username: "dev" });
-    await devAgent.post("/api/dev/manage-org").send({ orgId }).expect(200);
+    await devAgent.post("/api/dev/manage-org").send({ reason: "Support request (test)", orgId }).expect(200);
     const breakGlass = (await ctx.storage.listAuditLogs(orgId, 40)).find((r) => r.action === "auth.sso_break_glass");
     expect(breakGlass).toBeTruthy();
     expect(breakGlass!.riskLevel).toBe("high");

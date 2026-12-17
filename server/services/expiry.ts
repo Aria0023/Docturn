@@ -16,11 +16,21 @@ let timer: LeasedTimer | null = null;
 export function startExpiryLoop(intervalMs = 15_000) {
   if (timer) return;
   timer = startLeasedInterval("expiry", intervalMs, async () => {
-    await runExpirySweep(storage()).catch((err) => console.error("[expiry] sweep failed", err));
+    // Both sweeps always run; a failure in either is then reported as a
+    // failed run of this job (services/job-health.ts → "Needs attention").
+    let failed: unknown = null;
+    await runExpirySweep(storage()).catch((err) => {
+      console.error("[expiry] sweep failed", err);
+      failed = err;
+    });
     // Same lease, same tick: unanswered CONSULTS are chased exactly like
     // unanswered admissions (re-alert the consultant, then tell the requester
     // and the directors) — see services/consults.ts.
-    await runConsultSweep(storage()).catch((err) => console.error("[expiry] consult sweep failed", (err as Error).message));
+    await runConsultSweep(storage()).catch((err) => {
+      console.error("[expiry] consult sweep failed", (err as Error).message);
+      failed = failed ?? err;
+    });
+    if (failed) throw failed;
   });
 }
 

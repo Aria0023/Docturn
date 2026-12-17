@@ -92,7 +92,10 @@ export function startUnreadReminderLoop(intervalMs = 60_000) {
         // A count only — no user, org, or message identifiers.
         if (r.reminded > 0) console.log(`[unread-reminder] ${r.reminded} reminder(s) sent`);
       })
-      .catch((err) => console.error("[unread-reminder] sweep failed", (err as Error)?.message ?? err)),
+      .catch((err) => {
+        console.error("[unread-reminder] sweep failed", (err as Error)?.message ?? err);
+        throw err; // recorded as a failed run (services/job-health.ts)
+      }),
   );
 }
 export function stopUnreadReminderLoop() {

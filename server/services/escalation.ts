@@ -364,7 +364,10 @@ export function startStatEscalationLoop(intervalMs = 15_000) {
   timer = startLeasedInterval("stat-escalation", intervalMs, () =>
     // Thresholds come from statEscalationTimings() (the same values
     // GET /api/settings reports to clients).
-    runStatEscalationSweep(storage()).catch((err) => console.error("[escalation] sweep failed", err)),
+    runStatEscalationSweep(storage()).catch((err) => {
+      console.error("[escalation] sweep failed", err);
+      throw err; // recorded as a failed run (services/job-health.ts)
+    }),
   );
 }
 export function stopStatEscalationLoop() {

@@ -432,7 +432,7 @@ describe("#13 presence is who holds a live socket, per org", () => {
 
     // A developer impersonating patel holds a socket AS patel: patel is not online.
     const { agent: dev } = await login(ctx.app, { orgCode: "DOCTURN", username: "dev" });
-    await dev.post("/api/dev/impersonate").send({ userId: ids.patel }).expect(200);
+    await dev.post("/api/dev/impersonate").send({ reason: "Support request (test)", userId: ids.patel }).expect(200);
     const before = cSock.frames.length;
     const iSock = await connect(cookieOf(dev));
     await sleep(100);

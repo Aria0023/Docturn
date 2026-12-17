@@ -93,6 +93,19 @@ export function broadcastRotationChange(orgId: number) {
 }
 
 /**
+ * A feature was switched on or off for ONE org (owner's console or "apply to
+ * all"): every open app there re-reads GET /api/modules at once, so a menu
+ * never keeps offering a feature the server now refuses. Content-free.
+ */
+export function broadcastModulesChange(orgId: number) {
+  try {
+    deps.ws.broadcast(orgId, { type: "MODULES_UPDATED" });
+  } catch (err) {
+    console.error("[notify] modules broadcast failed", err);
+  }
+}
+
+/**
  * The org's admissions counter was reset (POST /api/admissions/reset): every
  * signed-in director re-reads GET /api/admissions. Content-free.
  */

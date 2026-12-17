@@ -310,6 +310,8 @@ export class WsHub implements WsFanout {
         // resolved server-side from the sender's own org. Any participant list
         // the client sends is ignored: it used to be trusted verbatim, which
         // let a socket push typing events to any user in any tenant.
+        // A borrowed (read-only view-as) socket never shows the person typing.
+        if (m.impersonatorId != null) break;
         const conversationId = msg.conversationId;
         if (!Number.isInteger(conversationId) || (conversationId as number) <= 0) break;
         const typing = msg.type === "typing_start";

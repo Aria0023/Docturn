@@ -1,4 +1,5 @@
 import { relations, sql } from "drizzle-orm";
+import { OPERATOR_ROLES } from "./operator-roles.js";
 import {
   boolean,
   index,
@@ -126,6 +127,13 @@ export const organizations = pgTable("organizations", {
   // operator's own short note — never PHI.
   suspendedAt: timestamp("suspended_at"),
   suspendedReason: text("suspended_reason"),
+  // Scheduled deletion (owner's console → hospital → Danger zone). The
+  // hospital is suspended at once; at `deletion_due_at` its clinical data is
+  // erased (invoices, payments and the audit of the deletion are kept in the
+  // retained archives). Cancellable until then. NULL = not scheduled.
+  deletionScheduledAt: timestamp("deletion_scheduled_at"),
+  deletionDueAt: timestamp("deletion_due_at"),
+  deletionRequestedBy: integer("deletion_requested_by"),
 });
 
 export const users = pgTable(
@@ -165,6 +173,9 @@ export const users = pgTable(
     // socket upgrade, on every instance, whatever the module is set to
     // afterwards. NULL = never.
     sessionsRevokedAt: timestamp("sessions_revoked_at"),
+    // Operator role (shared/operator-roles.ts) for a `developer` account:
+    // owner | billing | support | readonly. NULL for everyone else.
+    operatorRole: text("operator_role"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => ({
@@ -425,6 +436,9 @@ export const auditLogs = pgTable("audit_logs", {
   // the attribution must outlive the operator account and never block a
   // tenant or user delete.
   impersonatorUserId: integer("impersonator_user_id"),
+  // The person whose screens an operator was viewing (read-only view-as) when
+  // this row was written; `user_id` is then the operator. NULL otherwise.
+  subjectUserId: integer("subject_user_id"),
   action: text("action").notNull(),
   resourceType: text("resource_type"),
   resourceId: integer("resource_id"),
@@ -447,6 +461,9 @@ export const phiAccessLogs = pgTable("phi_access_logs", {
   // WHO was really at the keyboard when `user_id` is an impersonated identity
   // (§164.528 names the person, not the borrowed login). NULL otherwise; no FK.
   impersonatorUserId: integer("impersonator_user_id"),
+  // The person whose screens the operator was viewing; `user_id` is then the
+  // operator. NULL otherwise; no FK.
+  subjectUserId: integer("subject_user_id"),
   method: text("method").notNull(),
   ip: text("ip"),
   userAgent: text("user_agent"),
@@ -1090,6 +1107,12 @@ export const jobLeases = pgTable("job_leases", {
   holder: text("holder").notNull(),
   leaseUntil: timestamp("lease_until").notNull(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  // Outcome of the job's runs (server/services/job-health.ts), shown to the
+  // owner under "Needs attention". Times and counts only.
+  lastSuccessAt: timestamp("last_success_at"),
+  lastFailureAt: timestamp("last_failure_at"),
+  failuresSinceSuccess: integer("failures_since_success").notNull().default(0),
+  totalFailures: integer("total_failures").notNull().default(0),
 });
 
 /**
@@ -2296,6 +2319,9 @@ export const devCreateUserSchema = z.object({
   // When importing from a schedule (Amion/QGenda/etc.) the imported providers
   // are the active roster, so the importer marks them on-shift.
   working: z.boolean().optional(),
+  // A new operator's role (shared/operator-roles.ts); only for role
+  // `developer`, and Read-only when left out.
+  operatorRole: z.enum(OPERATOR_ROLES).optional(),
 });
 
 export const deviceTokenSchema = z.object({

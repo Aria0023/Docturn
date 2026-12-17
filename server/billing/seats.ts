@@ -158,7 +158,11 @@ let timer: LeasedTimer | null = null;
 /** Hourly, lease-guarded: with N instances exactly one writes each tick. */
 export function startSeatSnapshotLoop(intervalMs = 3_600_000) {
   if (timer) return;
-  timer = startLeasedInterval("seat-snapshot", intervalMs, () => runSeatSnapshotSweep(), {
+  // A hospital whose snapshot failed makes the run count as failed, so the
+  // owner sees it under "Needs attention" (services/job-health.ts).
+  timer = startLeasedInterval("seat-snapshot", intervalMs, () => runSeatSnapshotSweep().then((r) => {
+    if (r.failed > 0) throw new Error(`seat snapshot failed for ${r.failed} hospital(s)`);
+  }), {
     // A fresh deployment has a snapshot within a minute instead of an hour.
     bootDelayMs: 30_000,
   });

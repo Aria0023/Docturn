@@ -480,7 +480,7 @@ describe("network allow-list", () => {
     expect((await inside.get("/api/patients")).status).toBe(403);
     // …and is exempt inside the hospital's portal (a borrowed session).
     const target = (await ctx.storage.getUserByUsername(ispn, "director"))!;
-    const imp = await op.post("/api/dev/impersonate", { userId: target.id });
+    const imp = await op.post("/api/dev/impersonate", { userId: target.id, reason: "Support request (test)" });
     expect(imp.status).toBe(200);
     expect((await op.get("/api/patients")).status).toBe(200);
     await op.post("/api/dev/impersonate/stop");

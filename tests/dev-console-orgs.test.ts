@@ -193,7 +193,7 @@ describe("suspending an organization", () => {
     const orgId = ctx.seedResult.orgId;
     await dev.post(`/api/dev/organizations/${orgId}/suspend`).send({ reason: "Review" }).expect(200);
 
-    const managed = await dev.post("/api/dev/manage-org").send({ orgId });
+    const managed = await dev.post("/api/dev/manage-org").send({ reason: "Support request (test)", orgId });
     expect(managed.status).toBe(200);
     expect(managed.body).toMatchObject({ orgCode: "ISPN", orgSuspended: true });
     // The borrowed session resolves and reads the tenant.
@@ -205,7 +205,7 @@ describe("suspending an organization", () => {
     expect(stop.body.role).toBe("developer");
 
     const chenId = ctx.seedResult.userIds.chen;
-    expect((await dev.post("/api/dev/impersonate").send({ userId: chenId })).status).toBe(200);
+    expect((await dev.post("/api/dev/impersonate").send({ reason: "Support request (test)", userId: chenId })).status).toBe(200);
     expect((await dev.get("/api/user").expect(200)).body.id).toBe(chenId);
     await dev.post("/api/dev/impersonate/stop").send({}).expect(200);
 
@@ -545,18 +545,24 @@ describe("DELETE /api/dev/users/:id (F8)", () => {
 
 // ── 7. F10: the TENANT's module governs an operator's action on that tenant ──
 describe("module gate on operator actions (F10)", () => {
-  it("sign-out-everywhere for a tenant's person follows the tenant's switch, not the platform org's", async () => {
+  // Changed by the owner's console package (finding 30): the OPERATOR's
+  // "sign out everywhere" for a person works whatever the hospital's switch
+  // says (it used to answer 404 module_disabled for a default-configured
+  // hospital); a director's still follows their own hospital's switch.
+  it("sign-out-everywhere for a tenant's person: the operator's always works; a director's follows the tenant's switch", async () => {
     const dev = await devLogin();
     const orgId = ctx.seedResult.orgId;
     const platformId = ctx.seedResult.platformOrgId;
     const chenId = ctx.seedResult.userIds.chen;
 
-    // Tenant OFF, platform ON → refused (it used to pass).
+    // Tenant OFF, platform ON → the operator is still allowed; the director is not.
     await setModule(orgId, "enterprise.sessionPolicy", false);
     await setModule(platformId, "enterprise.sessionPolicy", true);
     const off = await dev.post(`/api/accounts/${chenId}/sessions/revoke-all`).send({});
-    expect(off.status).toBe(404);
-    expect(off.body).toEqual({ error: "module_disabled", module: "enterprise.sessionPolicy" });
+    expect(off.status).toBe(200);
+    const dirOff = await (await as("director")).post(`/api/accounts/${chenId}/sessions/revoke-all`).send({});
+    expect(dirOff.status).toBe(404);
+    expect(dirOff.body).toEqual({ error: "module_disabled", module: "enterprise.sessionPolicy" });
 
     // Tenant ON, platform OFF → allowed (it used to be refused).
     await setModule(orgId, "enterprise.sessionPolicy", true);
