@@ -15,6 +15,9 @@
 
 const PEOPLE_ROLES = [
   ["hospitalist", "Hospitalist", "stethoscope"],
+  // A consultant physician (cardiology, GI, …): answers consults for their
+  // service and is NEVER offered an admission (the server refuses it).
+  ["specialist", "Consultant (specialist)", "heart-handshake"],
   ["consultant", "PA / NP", "user-round"],
   ["er_doctor", "ER physician", "ambulance"],
   ["er_director", "ER director", "siren"],
@@ -27,7 +30,7 @@ const PEOPLE_ROLE_LABEL = Object.fromEntries(PEOPLE_ROLES.map((r) => [r[0], r[1]
 // credential; it is listed as its own group so directors see midlevels apart
 // from attending physicians.
 const MIDLEVEL_CREDS = { PA: 1, NP: 1, RN: 1 };
-function personCategory(u) { return u.role === "hospitalist" && MIDLEVEL_CREDS[u.credential] ? "consultant" : u.role; }
+function personCategory(u) { return u.role === "hospitalist" && u.consultantOnly ? "specialist" : u.role === "hospitalist" && MIDLEVEL_CREDS[u.credential] ? "consultant" : u.role; }
 // The line under a person's name.
 function personSubline(u) {
   if (u.role === "staff") return [u.credential, u.jobTitle || "Staff"].filter(Boolean).join(" · ");
@@ -42,7 +45,7 @@ function peopleCanManage(myRole, u) {
   return false;
 }
 function peopleAddableRoles(myRole) {
-  if (myRole === "director") return ["hospitalist", "consultant", "er_doctor", "er_director", "director", "staff"];
+  if (myRole === "director") return ["hospitalist", "specialist", "consultant", "er_doctor", "er_director", "director", "staff"];
   if (myRole === "er_director") return ["er_doctor", "staff"];
   return [];
 }
@@ -193,7 +196,16 @@ function PeopleManager({ domainRoles }) {
             <div style={{ flex: 1, minWidth: 0 }}><Field label="Username (for sign-in)" icon="at-sign" value={form.username} onChange={(v) => setForm((f) => Object.assign({}, f, { username: v, usernameTouched: true }))} placeholder="jane.smith" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" /></div>
           </div>
           {form.role === "hospitalist" && (
-            <div style={{ marginBottom: 16 }}><Field label="Specialty" icon="stethoscope" value={form.specialty} onChange={(v) => set("specialty", v)} placeholder="e.g. Hospital Medicine" /></div>
+            <div style={{ marginBottom: 16 }}>
+              <Field label="Specialty" icon="stethoscope" value={form.specialty} onChange={(v) => set("specialty", v)} placeholder="e.g. Hospital Medicine" />
+              <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 8, lineHeight: 1.45 }}>Hospitalists are in the admission rotation. A cardiologist, GI or other specialist who only answers consults should be added as a Consultant instead.</div>
+            </div>
+          )}
+          {form.role === "specialist" && (
+            <div data-specialist-fields style={{ marginBottom: 16 }}>
+              <Field label="Service / specialty" icon="stethoscope" value={form.specialty === "Hospital Medicine" ? "" : form.specialty} onChange={(v) => set("specialty", v)} placeholder="e.g. Cardiology, Gastroenterology" inputProps={{ maxLength: 80 }} />
+              <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 8, lineHeight: 1.45 }}>A consultant answers consults for their service and can be picked as on call in Consult services. They are never sent admissions — not by round-robin, not by name.</div>
+            </div>
           )}
           {form.role === "staff" && (
             <div data-staff-fields style={{ marginBottom: 16 }}>
@@ -296,6 +308,13 @@ function PeopleManager({ domainRoles }) {
                         {canChangeRoles && !u.disabled && (
                           <PeopleAction title={"Change role for " + u.name} icon="user-cog" label="Change role"
                             onClick={() => setRoleEdit(roleEdit && roleEdit.id === u.id ? null : { id: u.id, role: u.role, busy: false })} />
+                        )}
+                        {/* Consultant ⇄ hospitalist: a hospitalist director's switch for a
+                            physician already added (e.g. a cardiologist entered as a
+                            hospitalist). The server refuses everyone else. */}
+                        {canChangeRoles && !u.disabled && u.role === "hospitalist" && u.hospitalistId != null && !MIDLEVEL_CREDS[u.credential] && (
+                          <PeopleAction title={(u.consultantOnly ? "Make " + u.name + " a hospitalist (in the admission rotation)" : "Make " + u.name + " a consultant (never sent admissions)")} icon={u.consultantOnly ? "stethoscope" : "heart-handshake"} label={u.consultantOnly ? "Make hospitalist" : "Make consultant"}
+                            onClick={() => { if (window.confirm(u.consultantOnly ? "Put " + u.name + " back in the admission rotation? They start off shift." : "Make " + u.name + " a consultant? They answer consults and are never sent admissions; anything waiting on them goes to the next hospitalist now.")) a.setConsultantOnly(u, !u.consultantOnly); }} />
                         )}
                         {u.role === "staff" && !u.disabled && (
                           <PeopleAction title={"Change job title for " + u.name} icon="id-card" label="Job title"

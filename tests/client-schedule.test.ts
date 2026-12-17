@@ -140,6 +140,7 @@ async function boot(opts: { role?: "director" | "er_doctor"; server?: Partial<Se
     if (p === "/api/rotation/next") return { status: 200, body: { mode: "lowest_census", shiftTypes: ["day", "night"], capRelief: false, next: null, order: [] } };
     if (p === "/api/patients" && req.method === "POST") return { status: 201, body: { id: 99, initials: req.body.initials } };
     if (p === "/api/assignments" && req.method === "POST") return { status: 201, body: { id: 501, hospitalistId: 1, patientId: 99, status: "pending" } };
+    if (p === "/api/admissions/send" && req.method === "POST") return { status: 201, body: { patient: { id: 99, initials: req.body.patient.initials }, assignment: { id: 501, hospitalistId: 1, patientId: 99, status: "pending" } } };
     if (req.method !== "GET") return { status: 204 };
     // Lists the hydrate reads; anything else this harness does not play is
     // "not here" (the screens handle a refused read).
@@ -406,7 +407,8 @@ describe("#7 the Admissions log is the server's", () => {
     const h = await boot({ role: "er_doctor" });
     expect(h.state().admissions).toEqual([]);
     h.w.DT.actions.sendAssignment(null, { initials: "QZ", room: "B4", complaint: "synthetic", specialty: "Cardiology" }, [], "quick");
-    await until(() => h.reqs.some((r) => r.method === "POST" && r.path === "/api/assignments"), 4000, "sent");
+    // Made and routed in one call (POST /api/admissions/send).
+    await until(() => h.reqs.some((r) => r.method === "POST" && r.path === "/api/admissions/send"), 4000, "sent");
     await sleep(100);
     expect(h.state().admissions).toEqual([]);
   });

@@ -472,6 +472,7 @@
         staff:       "#B0578D",
         developer:   "#3E9B6E",
         consultant:  "#2C8C92",
+        specialist:  "#8A6D2F",
       },
       // Every developer account is platform-wide (cross-tenant root): there is
       // no single-organization developer (A.CON developer #1). Live: empty
@@ -645,7 +646,7 @@
       // Migrate role colors to the softer palette unless the user customized
       // them (only replace values still set to the old saturated defaults).
       var OLD_ROLE = { hospitalist: "#2563EB", er_doctor: "#D97706", er_director: "#DC2626", director: "#7C3AED", developer: "#0F766E", consultant: "#0891B2" };
-      var NEW_ROLE = { hospitalist: "#4666C4", er_doctor: "#C07A33", er_director: "#C25A6B", director: "#7A60C0", developer: "#3E9B6E", consultant: "#2C8C92" };
+      var NEW_ROLE = { hospitalist: "#4666C4", er_doctor: "#C07A33", er_director: "#C25A6B", director: "#7A60C0", developer: "#3E9B6E", consultant: "#2C8C92", specialist: "#8A6D2F" };
       s.roleColors = s.roleColors || {};
       Object.keys(NEW_ROLE).forEach(function (k) {
         if (!s.roleColors[k] || s.roleColors[k] === OLD_ROLE[k]) s.roleColors[k] = NEW_ROLE[k];

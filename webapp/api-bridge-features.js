@@ -850,8 +850,12 @@
       return rehydrate().then(function () { return false; });
     });
   };
-  // "Add admission" (#14): a real patient (POST /api/patients) routed at once
-  // (POST /api/assignments) — to the chosen hospitalist, or round-robin.
+  // "Add admission" (#14): a real patient made and routed in ONE server call
+  // (POST /api/admissions/send) — to the chosen hospitalist, or round-robin.
+  // A refused send leaves no patient behind; a send whose answer was lost is
+  // re-sent with the same one-time key, so the patient is never entered
+  // twice.
+  var boardSendKey = null; // { sig, key, at } — see addBoardPatient
   DT.actions.addBoardPatient = function (data) {
     var init = String((data && data.initials) || "").trim().toUpperCase();
     if (!init) {
@@ -862,20 +866,30 @@
     var patientBody = { initials: init, issueSummary: String(data.issue || "").trim() };
     if (String(data.room || "").trim()) patientBody.roomNumber = String(data.room).trim();
     if (data.dept) patientBody.department = data.dept;
-    var created = null;
-    return api("POST", "/api/patients", patientBody).then(function (p) {
-      created = p;
-      return api("POST", "/api/assignments", prov ? { patientId: p.id, mode: "manual", hospitalistId: bid(prov.id) } : { patientId: p.id, mode: "round_robin" });
-    }).then(function (a) {
+    // The same patient added again after a lost answer reuses the key.
+    var sig = [init, patientBody.roomNumber || "", patientBody.issueSummary, patientBody.department || "", prov ? prov.id : ""].join("|");
+    if (!boardSendKey || boardSendKey.sig !== sig || Date.now() - boardSendKey.at > 15 * 60000) {
+      boardSendKey = { sig: sig, at: Date.now(), key: "brd-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12) };
+    }
+    var mine = boardSendKey;
+    var body = prov ? { patient: patientBody, mode: "manual", hospitalistId: bid(prov.id), requestKey: mine.key } : { patient: patientBody, mode: "round_robin", requestKey: mine.key };
+    return api("POST", "/api/admissions/send", body).then(function (res) {
+      if (boardSendKey === mine) boardSendKey = null;
+      var a = res && res.assignment;
       var who = (a && (DT.getState().providers || []).find(function (x) { return x.id === "h" + a.hospitalistId; })) || prov;
       DT.set(function (s) { s.__toast = { tone: "sent", title: "Admission added", msg: "Patient " + init + " sent to " + (who ? who.name : "the next eligible hospitalist") + " — awaiting their accept." }; return s; });
       return rehydrate().then(function () { return true; });
     }).catch(function (e) {
+      // Refused by the server: nothing was made, so the key is spent. A lost
+      // answer keeps it for an identical resend.
+      if (!isNetworkError(e) && boardSendKey === mine) boardSendKey = null;
       var code = String((e && e.message) || "");
       DT.set(function (s) {
-        s.__toast = created
-          ? { tone: "rejected", title: "Patient " + init + " added but not routed", msg: (/no.?provider|no eligible/i.test(code) ? "No eligible hospitalist is on shift." : isNetworkError(e) ? "No connection." : "The server refused the routing.") + " Use Assign… on the board to send it." }
-          : { tone: "rejected", title: "Admission NOT added", msg: boardWhy(e) };
+        s.__toast = { tone: "rejected", title: "Admission NOT added",
+          msg: (e && e.body && e.body.message) ? String(e.body.message)
+            : /no.?provider|no eligible/i.test(code) ? "No eligible hospitalist can take this right now — nothing was added. Pick a hospitalist by name."
+            : /consultant/i.test(code) ? "That doctor is a consultant and does not take admissions — nothing was added."
+            : boardWhy(e) };
         return s;
       });
       return rehydrate().then(function () { return false; });

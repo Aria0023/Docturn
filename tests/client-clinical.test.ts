@@ -203,6 +203,8 @@ async function boot(opts: { role?: Role; server?: Partial<Server>; mobile?: bool
     if (p === "/api/patients/extract" && req.method === "POST") return { status: 200, body: server.extractReply };
     if (p === "/api/patients" && req.method === "POST") return { status: 201, body: { id: 99, initials: req.body.initials } };
     if (p === "/api/assignments" && req.method === "POST") return { status: 201, body: { id: 501, hospitalistId: req.body.hospitalistId || 2, patientId: req.body.patientId, status: "pending" } };
+    // Create-and-route in one call (POST /api/admissions/send).
+    if (p === "/api/admissions/send" && req.method === "POST") return { status: 201, body: { patient: { id: 99, initials: req.body.patient.initials }, assignment: { id: 501, hospitalistId: req.body.hospitalistId || 2, patientId: 99, status: "pending" } } };
     const pc = m(/^\/api\/patients\/(\d+)\/consults$/);
     if (pc && req.method === "POST") return { status: 201, body: server.consultReply(req.body) };
     const pp = m(/^\/api\/patients\/(\d+)$/);
@@ -474,10 +476,12 @@ describe("#13-#16 the patient board edits the server", () => {
     from = h.reqs.length;
     const ok = await h.w.DT.actions.addBoardPatient({ initials: "zz", room: "555", dept: "MED", issue: "Sweep manual admission", attending: "" });
     expect(ok).toBe(true);
-    expect(writes(h, from)).toEqual([
-      { method: "POST", path: "/api/patients", body: { initials: "ZZ", issueSummary: "Sweep manual admission", roomNumber: "555", department: "MED" } },
-      { method: "POST", path: "/api/assignments", body: { patientId: 99, mode: "round_robin" } },
-    ]);
+    // ONE call makes and routes the patient (a refused send leaves no orphan),
+    // with a one-time key so a lost answer never enters the patient twice.
+    const addW = writes(h, from);
+    expect(addW.map((r) => r.method + " " + r.path)).toEqual(["POST /api/admissions/send"]);
+    expect(addW[0]!.body).toMatchObject({ patient: { initials: "ZZ", issueSummary: "Sweep manual admission", roomNumber: "555", department: "MED" }, mode: "round_robin" });
+    expect(String(addW[0]!.body.requestKey)).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     expect(h.state().__toast.msg).toMatch(/awaiting their accept/);
     // Remove
     from = h.reqs.length;
@@ -563,9 +567,9 @@ describe("#17-#22 the ER intake extracts and sends on the server", () => {
     expect(send).toBeTruthy();
     click(h, send);
     await until(() => writes(h, from).some((r) => r.path === "/api/patients/99/consults"), 4000, "consult POST");
-    expect(writes(h, from).map((r) => r.method + " " + r.path)).toEqual(["POST /api/patients", "POST /api/assignments", "POST /api/patients/99/consults"]);
+    expect(writes(h, from).map((r) => r.method + " " + r.path)).toEqual(["POST /api/admissions/send", "POST /api/patients/99/consults"]);
     // The on-call is NOT in the request: the server resolves it when it arrives.
-    expect(writes(h, from)[2]!.body).toEqual({ specialty: "Cardiology", serviceId: "cs1", consultants: [{ name: "Pat Member, NP" }, { name: "Jordan Wu, PA-C", userId: 9 }] });
+    expect(writes(h, from)[1]!.body).toEqual({ specialty: "Cardiology", serviceId: "cs1", consultants: [{ name: "Pat Member, NP" }, { name: "Jordan Wu, PA-C", userId: 9 }] });
     await until(() => /Consults: Cardiology → Dr\. Card Io/.test((h.state().__toast || {}).msg || ""), 4000, "toast");
   });
 

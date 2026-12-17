@@ -72,6 +72,8 @@ const STATUS = {
   declined: { label: "Declined", bg: "var(--status-rejected-bg)", fg: "var(--status-rejected-fg)", dot: "var(--status-rejected)", icon: "x" },
   rerouted: { label: "Re-routed", bg: "var(--status-pending-bg)", fg: "var(--status-pending-fg)", dot: "var(--status-pending)", icon: "repeat" },
   expired:  { label: "Expired",  bg: "var(--status-neutral-bg)",  fg: "var(--status-neutral-fg)",  dot: "var(--status-neutral)",  icon: "minus" },
+  withdrawn: { label: "Withdrawn", bg: "var(--status-neutral-bg)", fg: "var(--status-neutral-fg)", dot: "var(--status-neutral)", icon: "undo-2" },
+  discharged: { label: "Discharged", bg: "var(--status-neutral-bg)", fg: "var(--status-neutral-fg)", dot: "var(--status-neutral)", icon: "log-out" },
   offline:  { label: "Offline",  bg: "var(--status-neutral-bg)",  fg: "var(--status-neutral-fg)",  dot: "var(--status-neutral)",  icon: "minus" },
 };
 
@@ -311,7 +313,7 @@ function BedReadyChip({ p }) {
   return <span data-bed-ready style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 9px", borderRadius: 999, fontSize: 12, fontWeight: 700, background: "var(--status-accepted-bg)", color: "var(--status-accepted-fg)", whiteSpace: "nowrap" }}><Icon name="bed" size={12} />Bed ready{p.bedUnit ? " · " + p.bedUnit : ""}</span>;
 }
 
-function EditableText({ value, onSave, placeholder, mono, size = 14, weight = 600, color = "var(--foreground)", multiline, width }) {
+function EditableText({ value, onSave, placeholder, mono, size = 14, weight = 600, color = "var(--foreground)", multiline, width, maxLength }) {
   const [editing, setEditing] = React.useState(false);
   const [v, setV] = React.useState(value);
   const [hover, setHover] = React.useState(false);
@@ -320,7 +322,7 @@ function EditableText({ value, onSave, placeholder, mono, size = 14, weight = 60
   const cancel = () => { setEditing(false); setV(value); };
   const fontFam = mono ? "var(--font-mono, ui-monospace, monospace)" : "var(--font-sans)";
   if (editing) {
-    const common = { value: v, autoFocus: true, onChange: (e) => setV(e.target.value), onBlur: commit,
+    const common = { value: v, autoFocus: true, maxLength: maxLength || undefined, onChange: (e) => setV(e.target.value), onBlur: commit,
       onKeyDown: (e) => { if (e.key === "Enter" && !multiline) { e.preventDefault(); commit(); } if (e.key === "Escape") cancel(); },
       style: { font: "inherit", fontSize: size, fontWeight: weight, fontFamily: fontFam, color: color, width: width || "auto", minWidth: 60,
         border: "1px solid var(--ring)", borderRadius: "var(--radius-sm)", padding: multiline ? "6px 8px" : "1px 6px", outline: "none",
