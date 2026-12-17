@@ -128,3 +128,13 @@ describe("one app-wide connection state (findings 61 and 93)", () => {
     expect(h.w.DT.connectionDown()).toBe(true);
   });
 });
+
+describe("a brief offline blip does not leave the warning up (findings 61 and 93)", () => {
+  it("offline raises it; back online with the socket still open clears it", async () => {
+    const h: any = await boot();
+    h.w.dispatchEvent(new h.w.Event("offline"));
+    await until(() => h.state().realtimeDown === true, 2000);
+    h.w.dispatchEvent(new h.w.Event("online"));
+    await until(() => h.state().realtimeDown === false, 2000);
+  });
+});

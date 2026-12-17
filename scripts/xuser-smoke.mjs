@@ -54,6 +54,12 @@ rec("two distinct users authenticated concurrently", erU.role === "er_doctor" &&
 const erWs = openWs(er.cookie), chenWs = openWs(chen.cookie);
 await erWs.ready; await chenWs.ready; await wait(300);
 rec("both users' WebSockets connect", erWs.got.some((e) => e.type === "CONNECTION_ESTABLISHED") && chenWs.got.some((e) => e.type === "CONNECTION_ESTABLISHED"));
+{
+  // Finding 142: the greeting carries the server's clock, so screens can time
+  // STAT countdowns against it rather than a device clock that may be off.
+  const hello = chenWs.got.find((e) => e.type === "CONNECTION_ESTABLISHED") || {};
+  rec("greeting carries the server's time (for device-clock-proof countdowns)", typeof hello.serverTime === "number" && Math.abs(hello.serverTime - Date.now()) < 10_000, "serverTime=" + hello.serverTime);
+}
 rec("ER sees hospitalist presence online (cross-user)", erWs.got.some((e) => e.type === "USER_PRESENCE_CHANGED" && e.userId === chenU.id && e.online));
 
 const hosps = (await er.f("/api/hospitalists")).json;
@@ -61,10 +67,14 @@ const chenProv = hosps.find((h) => h.userId === chenU.id);
 
 // ER → hospitalist: manual admission delivered live.
 let before = chenWs.got.length;
+const erBefore = erWs.got.length;
 const p = (await er.f("/api/patients", { method: "POST", body: JSON.stringify({ initials: "TT", roomNumber: "hall5", issueSummary: "GSW", acuity: 1 }) })).json;
 const a = (await er.f("/api/assignments", { method: "POST", body: JSON.stringify({ patientId: p.id, mode: "manual", hospitalistId: chenProv.id }) })).json;
 await wait(500);
 rec("ER manual admission → Chen gets ASSIGNMENT_CREATED live", chenWs.got.slice(before).some((e) => e.type === "ASSIGNMENT_CREATED" && e.assignment && e.assignment.id === a.id));
+// Findings 0/56: the web client alerts (sound, message, Dashboard count) on
+// ASSIGNMENT_CREATED, so that frame must reach ONLY the hospitalist it is for.
+rec("ASSIGNMENT_CREATED goes only to the targeted hospitalist (not the sender)", !erWs.got.slice(erBefore).some((e) => e.type === "ASSIGNMENT_CREATED"));
 let pend = (await chen.f("/api/assignments/pending")).json;
 rec("admission appears in Chen's pending", pend.some((x) => x.id === a.id), "ids=" + pend.map((x) => x.id));
 

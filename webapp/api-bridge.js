@@ -1886,6 +1886,9 @@
   }
   // The network or the app came back: retry now (and probe again if paused).
   function reconnectNow() {
+    // The device went offline for a moment but this socket survived it: the
+    // connection is live again, so the app-wide warning goes.
+    if (ws && ws.readyState === 1 && DT.getState().realtimeDown) DT.set(function (s) { s.realtimeDown = false; return s; });
     if (ws || !wsWanted()) return;
     if (wsTimer) { clearTimeout(wsTimer); wsTimer = null; }
     wsPaused = false; wsRefusals = 0; wsAttempt = 0;
