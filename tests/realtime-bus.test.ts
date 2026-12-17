@@ -286,7 +286,8 @@ function crossInstanceSuite(get: () => Cluster) {
       .set("Cookie", director)
       .send({})
       .expect(200);
-    expect(await liuOnB.closed()).toEqual({ code: 1008, reason: "session_revoked" });
+    // A deactivation says "access removed", never "password changed" (finding 97).
+    expect(await liuOnB.closed()).toEqual({ code: 1008, reason: "account_removed" });
 
     const wu = await loginCookie(c.app, "wu");
     const wuOnB = await connect(c.b.port, wu);
@@ -392,7 +393,7 @@ describe("realtime bus — in-process transport (two hubs, one process)", () => 
     const wuOnB = await connect(c.b.port, wu);
     await wuOnB.waitFor((m) => m.type === "CONNECTION_ESTABLISHED");
     c.a.bus.publish({ kind: "revoke", revocation: { userId: c.seedResult.userIds.wu!, reason: "account_deactivated" } });
-    expect(await wuOnB.closed()).toEqual({ code: 1008, reason: "session_revoked" });
+    expect(await wuOnB.closed()).toEqual({ code: 1008, reason: "account_removed" });
 
     // (chen, not liu: an earlier test in this file deactivates liu.)
     const chen = await loginCookie(c.app, "chen");

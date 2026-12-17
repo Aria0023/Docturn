@@ -89,6 +89,7 @@ function closedWithin(s: Socket, ms = 3000): Promise<{ code: number; reason: str
 }
 
 const REVOKED = { code: 1008, reason: "session_revoked" };
+const REMOVED = { code: 1008, reason: "account_removed" };
 
 /** The seeded developer's password as the tests below rotate it. */
 let devPassword = DEV_PASSWORD;
@@ -255,9 +256,10 @@ describe("a developer's borrowed session is bound to the developer's password ge
     await admin.post(`/api/accounts/${opId}/deactivate`).expect(200);
 
     // Both the leaver's own socket and the borrowed portal's socket close now,
-    // not on their next reconnect.
-    expect(await closedWithin(s1Sock)).toEqual(REVOKED);
-    expect(await closedWithin(ownSock)).toEqual(REVOKED);
+    // not on their next reconnect — with the reason "access removed", never
+    // "password changed" (finding 97).
+    expect(await closedWithin(s1Sock)).toEqual(REMOVED);
+    expect(await closedWithin(ownSock)).toEqual(REMOVED);
     await expectBorrowedSessionDead(s1);
     await own.get("/api/user").expect(401);
 

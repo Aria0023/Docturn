@@ -111,6 +111,8 @@ describe("auth", () => {
       storage: "pglite-memory",
       durable: false,
       secure: false,
+      // No background job is stuck (finding 83).
+      jobs: { ok: true },
     });
   });
 

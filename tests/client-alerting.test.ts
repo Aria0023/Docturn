@@ -138,3 +138,13 @@ describe("a brief offline blip does not leave the warning up (findings 61 and 93
     await until(() => h.state().realtimeDown === false, 2000);
   });
 });
+
+describe("a removed account is told so (finding 97)", () => {
+  it("close 1008 account_removed → the sign-in screen says access was removed, not that the password changed", async () => {
+    const h: any = await boot();
+    h.sockets[0].onclose?.({ code: 1008, reason: "account_removed" });
+    await until(() => !!h.state().loginError, 2000);
+    expect(h.state().loginError).toMatch(/access was removed/);
+    expect(h.state().loginError).not.toMatch(/password/i);
+  });
+});
