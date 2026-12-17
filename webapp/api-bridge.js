@@ -337,12 +337,22 @@
         // bodies, so the client's own idle auto-lock matches the server's
         // expiry instead of a hard-coded 15 minutes. Absent = the platform
         // default, which is what the timer falls back to.
-        if (d && (path === "/api/user" || path === "/api/session")) noteIdleMinutes(d.idleMinutes != null ? d : (d.user || {}));
+        if (d && (path === "/api/user" || path === "/api/session")) { noteIdleMinutes(d.idleMinutes != null ? d : (d.user || {})); noteDemoOrg(d.user || d); }
+        // A newer client was deployed while this page stayed open (finding 64).
+        try { if (DT._noteServerBuild && r.headers && r.headers.get) DT._noteServerBuild(r.headers.get("X-DocTurn-Build")); } catch (e) { /* no header */ }
         return d;
       });
     });
   }
 
+  // One of the seeded demonstration hospitals (finding 53): only there do the
+  // demo controls show. The server decides (GET /api/user `demoOrg`).
+  function noteDemoOrg(body) {
+    if (!body || body.authenticated === false || body.id == null) return;
+    var v = body.demoOrg === true;
+    if (DT.getState().demoOrg === v) return;
+    DT.set(function (s) { s.demoOrg = v; return s; });
+  }
   // The server's idle window for this org, in minutes (null = the platform
   // default). Never a client decision: it is only what the server sent.
   function noteIdleMinutes(body) {
@@ -1161,6 +1171,9 @@
       // A message that arrived without rows has, by definition, just arrived.
       unreadByMe: !mine && (hasRows ? !!own && !own.readAt : true),
       attachments: m.attachments || [],
+      // My own device's id for a message I sent (send idempotency): ties the
+      // stored copy to the outbox entry that sent it, whatever answer was lost.
+      clientId: mine ? (m.clientMessageId || null) : null,
       // Provenance of a forwarded message ({messageId, senderName, sentAt, ...}).
       forwardedFrom: m.forwardedFrom || null,
       // Per-recipient delivery state (group threads: "Seen by N · Acked by M").
@@ -1737,6 +1750,16 @@
   function mergeOutbox(convoId, serverMsgs) {
     var mine = outbox.filter(function (o) { return o.convoId === convoId && o.owner === meId; });
     if (!mine.length) return serverMsgs;
+    // The server stored it (its copy carries this entry's client id), even if
+    // the answer to the POST was lost: it is sent — never also "Not sent".
+    var landed = mine.filter(function (o) {
+      return o.clientId && serverMsgs.some(function (m) { return m.me && m.clientId === o.clientId; });
+    });
+    if (landed.length) {
+      outbox = outbox.filter(function (o) { return landed.indexOf(o) < 0; });
+      mine = mine.filter(function (o) { return landed.indexOf(o) < 0; });
+      if (!mine.length) return serverMsgs;
+    }
     var claimed = {};
     var extra = mine.filter(function (o) {
       if (o.status !== "sending") return true;
@@ -1775,7 +1798,9 @@
   function postOutbox(o) {
     o.status = "sending"; o.reason = null; o.at = o.at || Date.now();
     refreshOutbox(o.convoId);
-    var body = { conversationId: Number(o.convoId), content: o.text, priority: o.priority };
+    // The same client id on every attempt: a Retry after a lost answer is
+    // answered with the stored copy, never stored (and alerted) twice.
+    var body = { conversationId: Number(o.convoId), content: o.text, priority: o.priority, clientMessageId: o.clientId };
     var ids = o.attachments.map(function (a) { return a.id; }).filter(function (n) { return n != null; });
     if (ids.length) body.attachmentIds = ids;
     return api("POST", "/api/messaging/send", body).then(function (res) {
@@ -1806,14 +1831,33 @@
       }
       return { ok: true, message: res };
     }).catch(function (e) {
-      if (outbox.indexOf(o) < 0) return { ok: false };
+      // Already shown as sent: its stored copy arrived (live frame) meanwhile.
+      if (outbox.indexOf(o) < 0) return { ok: true, landed: true };
       o.status = "failed"; o.reason = sendFailure(e, o);
       if (moduleRefused(e)) refreshModulesAfterRefusal(); // stale priority chips go away
       refreshOutbox(o.convoId);
+      // The connection dropped: the server may have stored it before the answer
+      // was lost. Re-read this thread once; if its copy is there, the "Not
+      // sent" bubble goes away (mergeOutbox) and Retry is never needed.
+      if (o.reason.code === "offline") refreshThread(o.convoId);
       DT.set(function (s) { s.__toast = { tone: "rejected", title: "Message not sent", msg: o.reason.text.replace(/^Not sent — /, "") }; return s; });
       return { ok: false, reason: o.reason };
     });
   }
+  // A per-message id this device makes up (random; never derived from the
+  // text). The server keeps one message per (sender, id).
+  function newClientMessageId() {
+    try { if (window.crypto && typeof window.crypto.randomUUID === "function") return "c-" + window.crypto.randomUUID(); } catch (e) { /* fall through */ }
+    var hex = "";
+    try {
+      var b = new Uint8Array(16); window.crypto.getRandomValues(b);
+      for (var i = 0; i < b.length; i++) hex += (b[i] < 16 ? "0" : "") + b[i].toString(16);
+    } catch (e) { hex = Date.now().toString(16) + Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2); }
+    return "c-" + hex.slice(0, 40);
+  }
+  // A message on this page that the server has not stored yet (sending, or
+  // "Not sent"): kept only in memory, so a reload would lose it (finding 64).
+  DT.hasUnsentMessages = function () { return outbox.some(function (o) { return o.owner === meId; }); };
   function findOutbox(localId) { return outbox.find(function (o) { return o.localId === localId; }) || null; }
   // Retry a failed message as-is, or (when only its priority was refused) as routine.
   DT.actions.retryMessage = function (localId, opts) {
@@ -2051,6 +2095,8 @@
         // re-timed a shift: re-read the server's (content-free frames).
         else if (ev.type === "ADMISSIONS_UPDATED") { var rl = DT.getState().session; if (rl && rl.role === "director") DT.actions.loadAdmissions(); }
         else if (ev.type === "SHIFTS_UPDATED") DT.actions.loadShifts();
+        // Someone asked to join and is waiting for a director (findings 47 / 99).
+        else if (ev.type === "REGISTRATION_PENDING") { if (DT.onRegistrationPending) DT.onRegistrationPending(); }
         // ER diversion declared / lifted, or the ER roster changed, in another
         // session: re-read the server's (content-free frames).
         else if (ev.type === "DIVERSION_UPDATED") { var rd = DT.getState().session; if (rd && rd.role === "er_director") DT.actions.loadErDiversion(); }
@@ -4019,7 +4065,7 @@
       .filter(function (a) { return a.id != null; });
     if (!t && !atts.length) return Promise.resolve({ ok: false });
     var pri = priority === "stat" || priority === "urgent" ? priority : "routine";
-    var o = { localId: "local-" + (++outboxSeq) + "-" + Date.now(), owner: meId, convoId: id, text: t, priority: pri, attachments: atts, at: Date.now(), status: "sending", reason: null };
+    var o = { localId: "local-" + (++outboxSeq) + "-" + Date.now(), clientId: newClientMessageId(), owner: meId, convoId: id, text: t, priority: pri, attachments: atts, at: Date.now(), status: "sending", reason: null };
     outbox.push(o);
     DT.set(function (s) {
       s.conversations = (s.conversations || []).map(function (c) { return c.id === id && c.unread ? Object.assign({}, c, { unread: 0 }) : c; });
@@ -6391,7 +6437,7 @@
         var myId = s.me && s.me.id != null ? s.me.id : meId;
         s.accounts = (users || []).map(function (u) {
           return { id: u.id, name: u.name, username: u.username || "", role: u.role, org: u.org, specialty: u.specialty || "", credential: u.credential || "",
-            jobTitle: u.jobTitle || "", disabled: !!u.disabled, mustChangePassword: !!u.mustChangePassword, self: u.id === myId };
+            jobTitle: u.jobTitle || "", phone: u.phone || null, disabled: !!u.disabled, mustChangePassword: !!u.mustChangePassword, self: u.id === myId };
         });
         s.accountsOrg = org;
         s.accountsError = null;
@@ -6552,10 +6598,33 @@
     DT.set(function (s) { s.__toast = { tone: "rejected", title: "Could not " + what, msg: msg }; return s; });
   }
   DT.actions.deactivateUser = function (id) {
-    return api("POST", "/api/accounts/" + id + "/deactivate").then(function () {
+    return api("POST", "/api/accounts/" + id + "/deactivate").then(function (r) {
       refreshPeople();
-      DT.set(function (s) { s.__toast = { tone: "accepted", title: "Access removed", msg: "The account can no longer sign in; any open sessions end on their next request." }; return s; });
+      // The consult services that now have nobody on call (finding 51): say
+      // so, and offer to pick someone straight away.
+      var gone = (r && r.uncoveredServices) || [];
+      var names = gone.map(function (x) { return x.name; }).join(", ");
+      DT.set(function (s) { s.__toast = gone.length
+        ? { tone: "rejected", title: "Access removed: " + names + " now has nobody on call", msg: "Consult requests to " + (gone.length === 1 ? "it" : "them") + " alert nobody until you pick someone." }
+        : { tone: "accepted", title: "Access removed", msg: "The account can no longer sign in; any open sessions end on their next request." }; return s; });
+      if (gone.length && typeof window.confirm === "function" && window.confirm(names + (gone.length === 1 ? " has" : " have") + " nobody on call now. Pick a replacement now?")) DT.actions.setNav("consult");
+      return r;
     }).catch(function (e) { accountError(e, "deactivate"); });
+  };
+  // The confirmation names the consult services this person is on call or
+  // backup for (finding 51), read from the server first.
+  DT.actions.confirmDeactivate = function (id, name) {
+    var pins = DT.actions.loadOnCallPins ? DT.actions.loadOnCallPins(id) : Promise.resolve([]);
+    return Promise.resolve(pins).then(function (list) {
+      list = list || [];
+      var on = list.filter(function (p) { return p.as === "on_call"; }).map(function (p) { return p.name; });
+      var back = list.filter(function (p) { return p.as === "backup"; }).map(function (p) { return p.name; });
+      var text = "Remove " + name + "'s access? They are signed out now and cannot sign in until restored.";
+      if (on.length) text += "\n\n" + name + " is on call for " + on.join(", ") + ". " + (on.length === 1 ? "That service" : "Those services") + " will have nobody on call, and consult requests will alert nobody until you pick someone.";
+      if (back.length) text += "\n\n" + name + " is the backup for " + back.join(", ") + ".";
+      if (!window.confirm(text)) return false;
+      return DT.actions.deactivateUser(id);
+    });
   };
   DT.actions.reactivateUser = function (id) {
     return api("POST", "/api/accounts/" + id + "/reactivate").then(function () {

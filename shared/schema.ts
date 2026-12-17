@@ -386,9 +386,16 @@ export const messages = pgTable("messages", {
   // Provenance of a forwarded message: where it came from and who wrote it.
   // NULL for an original message. Ids + a display name + a timestamp only.
   forwardedFrom: jsonb("forwarded_from").$type<ForwardedFrom | null>(),
+  // The sending device's own id for this message (POST /api/messaging/send
+  // clientMessageId). A repeat of the same send — a Retry after the answer was
+  // lost — returns the stored copy instead of storing it twice. Unique per
+  // sender within the organization; NULL for server-made messages.
+  clientMessageId: text("client_message_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   deletedAt: timestamp("deleted_at"),
 }, (t) => ({
+  // Send idempotency (finding 138); mirrored in server/db.ts.
+  clientId: uniqueIndex("messages_client_id_uniq").on(t.organizationId, t.senderId, t.clientMessageId),
   // Thread pages are keyset-paginated by id (A.CON-SHO-65); mirrored in server/db.ts.
   conversationPage: index("messages_conversation_id_idx").on(t.conversationId, t.id),
   // Per-organization usage counts (developer console); mirrored in server/db.ts.
@@ -901,6 +908,12 @@ export const deviceTokens = pgTable(
       .notNull()
       .default("ios"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
+    // Whether alerts really reach this device (findings 55 / 88): when the
+    // device last (re)registered, and when a push to it last went through or
+    // was refused by the push service. Never the payload.
+    lastSeenAt: timestamp("last_seen_at"),
+    lastSuccessAt: timestamp("last_success_at"),
+    lastFailureAt: timestamp("last_failure_at"),
   },
   (t) => ({
     tokenUniq: uniqueIndex("device_tokens_token_uniq").on(t.token),
@@ -2372,6 +2385,9 @@ export const groupMemberSchema = z.object({ userId: dbId });
 
 export const MESSAGE_PRIORITY = ["routine", "urgent", "stat"] as const;
 
+/** A client-generated message id: 8–80 letters, digits, "-" or "_". */
+export const CLIENT_MESSAGE_ID = z.string().regex(/^[A-Za-z0-9_-]{8,80}$/);
+
 export const sendMessageSchema = z.object({
   conversationId: dbId,
   // Empty allowed so a message can be attachment-only. The send route rejects a
@@ -2379,6 +2395,9 @@ export const sendMessageSchema = z.object({
   content: z.string().max(20_000).default(""),
   priority: z.enum(MESSAGE_PRIORITY).default("routine"),
   attachmentIds: z.array(dbId).max(10).optional(),
+  // The device's own id for this message, repeated on Retry: the server stores
+  // a message once per (sender, id) and answers a repeat with that message.
+  clientMessageId: CLIENT_MESSAGE_ID.optional(),
 });
 
 // Base64 upload of a single attachment (see the attachments route's mime
@@ -2557,9 +2576,63 @@ export const attestationUpsertSchema = z.object({
     .optional(),
 });
 
+/**
+ * A clinician's mobile number for text escalation (finding 87), stored in
+ * E.164 form ("+15551234567"). Accepts the usual ways people write one —
+ * spaces, dashes, dots, brackets — and a 10-digit number without a country
+ * code is taken as a US number. null = not a phone number.
+ */
+export function normalizeMobilePhone(raw: string): string | null {
+  const t = raw.trim();
+  if (!/^\+?[0-9().\s-]{7,24}$/.test(t)) return null;
+  const digits = t.replace(/[^0-9]/g, "");
+  let e164: string;
+  if (t.startsWith("+")) e164 = "+" + digits;
+  else if (digits.length === 10) e164 = "+1" + digits;
+  else if (digits.length === 11 && digits.startsWith("1")) e164 = "+" + digits;
+  else return null;
+  return /^\+[1-9][0-9]{7,14}$/.test(e164) ? e164 : null;
+}
+/** "" clears the number; anything else must be a mobile number. */
+export const mobilePhoneInput = z
+  .string()
+  .max(40)
+  .transform((v, c) => {
+    if (!v.trim()) return null;
+    const n = normalizeMobilePhone(v);
+    if (!n) { c.addIssue({ code: "custom", message: "not a phone number" }); return z.NEVER; }
+    return n;
+  });
+
+/** A real IANA time zone ("America/Chicago", "UTC"). */
+export function isIanaTimeZone(tz: string): boolean {
+  if (tz !== "UTC" && !/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){1,2}$/.test(tz)) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* The hospital's own units (finding 49): a list the director keeps, read by
+ * the patient board's unit picker and filter. Each 1–20 characters (the
+ * patient's department field), no repeats ignoring case, at most 40. */
+export const DEFAULT_ORG_UNITS = ["MED", "ICU", "TELE", "ER", "SURG"] as const;
+export const orgUnitsSchema = z.object({
+  units: z
+    .array(z.string().trim().min(1).max(20).regex(/^[^\u0000-\u001f\u007f-\u009f]*$/))
+    .min(1)
+    .max(40)
+    .refine((a) => new Set(a.map((u) => u.toLowerCase())).size === a.length, { message: "duplicate unit" }),
+}).strict();
+
 export const orgConfigSchema = z
   .object({
     assignmentTimeoutMin: z.number().int().min(1).max(120).optional(),
+    // The hospital's time zone (finding 48): its reports, shift buckets and
+    // time stamps. A director may correct it; the operator sets it at creation.
+    timezone: z.string().trim().refine(isIanaTimeZone).optional(),
     // Unanswered consults (services/consults.ts): minutes until the
     // consultant is re-alerted, and until the requester and the directors
     // are told (and the service's backup is sent it). Org settings.

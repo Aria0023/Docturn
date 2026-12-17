@@ -599,6 +599,8 @@
       name: r.name || r.code, code: r.code, timezone: r.timezone || "",
       // The org's ROUTABLE shift types (Settings → Shift types).
       roundRobinShiftTypes: Array.isArray(r.roundRobinShiftTypes) ? r.roundRobinShiftTypes.slice() : null,
+      // The hospital's own units (finding 49) — the patient board's choices.
+      units: Array.isArray(r.units) ? r.units.slice() : null,
     } : null;
   }
   DT.actions.loadOrgIdentity = function () {
@@ -1481,6 +1483,133 @@
     });
   };
   // ── end track A ──
+
+
+  // ==== setting up and running a hospital (audit package 5) — BEGIN =========
+  // Every value below is the SERVER's: read from it, written to it, and shown
+  // only as it answers. Nothing here is kept in browser storage except the
+  // "not today" dismissal of the turn-on-alerts prompt (a per-device nicety).
+  function why(e, fallback) {
+    if (isNetworkError(e)) return "No connection. Nothing was changed.";
+    if (e && e.status === 403) return "Only a director can change this.";
+    return fallback || "The server didn't accept it. Try again.";
+  }
+  // Finding 43: the director's set-up checklist (ticked by server state).
+  DT.actions.loadSetupChecklist = function () {
+    return get("/api/org/setup-checklist").then(function (r) {
+      DT.set(function (s) { s.setupChecklist = r || null; return s; });
+      return r;
+    }).catch(function () { return null; });
+  };
+  DT.actions.dismissSetupChecklist = function () {
+    return api("POST", "/api/org/setup-checklist/dismiss", {}).then(function () {
+      DT.set(function (s) { s.setupChecklist = Object.assign({}, s.setupChecklist, { show: false, dismissed: true }); return s; });
+      return true;
+    }).catch(function (e) { DT.set(function (s) { s.__toast = { tone: "rejected", title: "Not hidden", msg: why(e) }; return s; }); return false; });
+  };
+  // Findings 55 / 88: who will be alerted with the app closed.
+  DT.actions.loadAlertReach = function () {
+    return get("/api/org/alert-reach").then(function (r) {
+      DT.set(function (s) { s.alertReach = r || null; s.alertReachError = null; return s; });
+      return r;
+    }).catch(function (e) { DT.set(function (s) { s.alertReachError = why(e, "Couldn't read who has alerts on."); return s; }); return null; });
+  };
+  DT.actions.remindAlerts = function (userId, name) {
+    return api("POST", "/api/org/alert-reach/" + Number(userId) + "/remind", {}).then(function () {
+      DT.set(function (s) { s.__toast = { tone: "sent", title: "Reminder sent", msg: (name || "They") + " will find it in their DocTurn messages." }; return s; });
+      return true;
+    }).catch(function (e) { DT.set(function (s) { s.__toast = { tone: "rejected", title: "Reminder not sent", msg: why(e) }; return s; }); return false; });
+  };
+  DT.actions.loadMyAlerts = function () {
+    return get("/api/me/alerts").then(function (r) {
+      DT.set(function (s) { s.myAlerts = r || null; return s; });
+      return r;
+    }).catch(function () { return null; });
+  };
+  // Finding 48: the hospital's time zone (director).
+  DT.actions.setOrgTimezone = function (tz) {
+    return api("PATCH", "/api/org/config", { timezone: String(tz || "") }).then(function (r) {
+      DT.set(function (s) {
+        if (s.orgIdentity) s.orgIdentity = Object.assign({}, s.orgIdentity, { timezone: (r && r.timezone) || tz });
+        s.__toast = { tone: "accepted", title: "Time zone saved", msg: "Reports and shift times now use " + ((r && r.timezone) || tz) + "." };
+        return s;
+      });
+      return true;
+    }).catch(function (e) { DT.set(function (s) { s.__toast = { tone: "rejected", title: "Time zone not saved", msg: why(e, "Pick a time zone from the list.") }; return s; }); return false; });
+  };
+  // Finding 49: the hospital's units (director).
+  DT.actions.saveOrgUnits = function (units) {
+    return api("PUT", "/api/org/units", { units: units }).then(function (r) {
+      DT.set(function (s) {
+        if (s.orgIdentity) s.orgIdentity = Object.assign({}, s.orgIdentity, { units: (r && r.units) || units });
+        s.__toast = { tone: "accepted", title: "Units saved", msg: "The patient board now offers these units." };
+        return s;
+      });
+      return true;
+    }).catch(function (e) { DT.set(function (s) { s.__toast = { tone: "rejected", title: "Units not saved", msg: why(e, "Each unit needs a name of up to 20 characters, with no repeats.") }; return s; }); return false; });
+  };
+  // Finding 126: DocTurn's support contact (read by everyone; set by the operator).
+  DT.actions.loadSupportContact = function () {
+    return rawApi("GET", "/api/support-contact").then(function (r) {
+      DT.set(function (s) { s.supportContact = r || { email: null, phone: null }; return s; });
+      return r;
+    }).catch(function () { return null; });
+  };
+  DT.actions.saveSupportContact = function (email, phone) {
+    return api("PUT", "/api/dev/support-contact", { email: String(email || ""), phone: String(phone || "") }).then(function (r) {
+      DT.set(function (s) { s.supportContact = r; s.__toast = { tone: "accepted", title: "Support contact saved", msg: "Help screens show it now." }; return s; });
+      return true;
+    }).catch(function (e) {
+      var f = e && e.body && e.body.field;
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Not saved", msg: f === "email" ? "That e-mail address doesn't look right." : f === "phone" ? "That phone number doesn't look right." : why(e) }; return s; });
+      return false;
+    });
+  };
+  // Finding 87: my own mobile number.
+  DT.actions.loadMyPhone = function () {
+    return get("/api/me/phone").then(function (r) { DT.set(function (s) { s.myPhone = r ? r.phone : null; s.myPhoneLoaded = true; return s; }); return r; }).catch(function () { return null; });
+  };
+  DT.actions.saveMyPhone = function (phone) {
+    return api("PUT", "/api/me/phone", { phone: String(phone || "") }).then(function (r) {
+      DT.set(function (s) { s.myPhone = r ? r.phone : null; s.__toast = { tone: "accepted", title: r && r.phone ? "Mobile number saved" : "Mobile number removed", msg: r && r.phone ? "Saved as " + r.phone + "." : "" }; return s; });
+      return true;
+    }).catch(function (e) { DT.set(function (s) { s.__toast = { tone: "rejected", title: "Not saved", msg: e && e.status === 400 ? "Enter a mobile number with its area code, e.g. 555 123 4567 or +44 20 7946 0958." : why(e) }; return s; }); return false; });
+  };
+  // Finding 87: a director records a clinician's mobile number.
+  DT.actions.setUserPhone = function (id, name, phone) {
+    return api("PATCH", "/api/accounts/" + Number(id) + "/profile", { phone: String(phone || "") }).then(function (r) {
+      var p = r && r.user ? r.user.phone : null;
+      DT.set(function (s) {
+        s.accounts = (s.accounts || []).map(function (u) { return u.id === id ? Object.assign({}, u, { phone: p }) : u; });
+        s.__toast = { tone: "accepted", title: p ? "Mobile number saved" : "Mobile number removed", msg: p ? (name || "Their") + " number is " + p + "." : "" };
+        return s;
+      });
+      return true;
+    }).catch(function (e) { DT.set(function (s) { s.__toast = { tone: "rejected", title: "Not saved", msg: e && e.status === 400 ? "Enter a mobile number with its area code, e.g. 555 123 4567 or +44 20 7946 0958." : why(e) }; return s; }); return false; });
+  };
+  // Finding 51: the services a person is on call for, before removing access.
+  DT.actions.loadOnCallPins = function (userId) {
+    return get("/api/accounts/" + Number(userId) + "/on-call-pins").then(function (r) { return (r && r.services) || []; }).catch(function () { return null; });
+  };
+  // Findings 47 / 99: someone is waiting for approval (a content-free frame).
+  DT.onRegistrationPending = function () {
+    var st = DT.getState();
+    var role = st.session && st.session.role;
+    if (role !== "director" && role !== "er_director") return;
+    if (DT.actions.refreshRegistrations) DT.actions.refreshRegistrations();
+    DT.set(function (s) { s.__toast = { tone: "sent", title: "Someone is waiting for approval", msg: "Open Directory, then Approvals." }; return s; });
+  };
+  // Finding 64: a new version was deployed while this app was open. The page's
+  // own build is in <meta name="docturn-build"> (the bundled app); every API
+  // answer names the server's. They differ → offer "Update now".
+  var pageBuild = null;
+  try { var bm = document.querySelector('meta[name="docturn-build"]'); pageBuild = bm ? bm.getAttribute("content") : null; } catch (e) { pageBuild = null; }
+  DT._noteServerBuild = function (serverBuild) {
+    if (!pageBuild || !serverBuild || serverBuild === pageBuild) return;
+    if (DT.getState().updateReady === serverBuild) return;
+    DT.set(function (s) { s.updateReady = serverBuild; return s; });
+  };
+  // ==== setting up and running a hospital — END ==============================
 
   // What api-bridge.js calls back into.
   B.features = {

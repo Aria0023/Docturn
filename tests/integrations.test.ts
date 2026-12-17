@@ -126,6 +126,13 @@ afterEach(async () => {
 const director = () => login(ctx.app, { username: "director" }).then((r) => r.agent);
 const devAgent = () => login(ctx.app, { orgCode: "DOCTURN", username: "dev" }).then((r) => r.agent);
 const card = (body: any, id: string) => (body.integrations as any[]).find((c) => c.id === id);
+// The operator's view of the demo hospital's cards: server setup, variable
+// names and the Stripe card stay on the operator console (finding 134), so the
+// checks on that detail read it as the operator does.
+const operatorCards = async () => {
+  const dev = await devAgent();
+  return { get: (_p: string) => dev.get(`/api/integrations?orgId=${ctx.seedResult.orgId}`) };
+};
 const audit = (orgId: number) => ctx.storage.listAuditLogs(orgId, 500);
 
 async function otherOrgWithDirector(code = "OTHR") {
@@ -157,7 +164,15 @@ async function otherOrgWithDirector(code = "OTHR") {
 // ── registry status from live configuration ─────────────────────────────────
 describe("integration registry — status from live config", () => {
   it("lists the six real integrations; nothing configured → not_configured with missing NAMES", async () => {
-    const res = await (await director()).get("/api/integrations").expect(200);
+    // A hospital's director sees no Stripe card and no server setup (finding 134).
+    const mine = await (await director()).get("/api/integrations").expect(200);
+    expect((mine.body.integrations as any[]).map((c) => c.id)).toEqual(INTEGRATION_IDS.filter((id) => id !== "stripe"));
+    for (const c of (mine.body.integrations as any[]).filter((c) => c.scope === "platform")) {
+      expect(c.setup).toEqual({ kind: "managed" });
+      expect(c.missing).toEqual([]);
+    }
+    expect(JSON.stringify(mine.body)).not.toMatch(/TWILIO_|VAPID_|OPENAI_API_KEY|STRIPE_/);
+    const res = await (await operatorCards()).get("/api/integrations").expect(200);
     expect(res.body.orgId).toBe(ctx.seedResult.orgId);
     expect((res.body.integrations as any[]).map((c) => c.id)).toEqual([...INTEGRATION_IDS]);
     expect([...INTEGRATION_IDS]).toEqual(["twilio-sms", "push", "openai-intake", "amion", "epic-fhir", "stripe"]);
@@ -215,7 +230,7 @@ describe("integration registry — status from live config", () => {
   });
 
   it("OpenAI: key without AI_EXTERNAL_PHI_OK → needs_baa; with it → active; USE_STUB_AI=true → not_configured", async () => {
-    const agent = await director();
+    const agent = await operatorCards();
     process.env.OPENAI_API_KEY = OPENAI_KEY;
     let ai = card((await agent.get("/api/integrations")).body, "openai-intake");
     expect(ai.status).toBe("needs_baa");
@@ -235,7 +250,7 @@ describe("integration registry — status from live config", () => {
     const keys = webpush.generateVAPIDKeys();
     process.env.VAPID_PUBLIC_KEY = keys.publicKey;
     process.env.VAPID_PRIVATE_KEY = keys.privateKey;
-    const agent = await director();
+    const agent = await operatorCards();
     let push = card((await agent.get("/api/integrations")).body, "push");
     expect(push).toMatchObject({ status: "active", configSource: "env" });
     expect(JSON.stringify(push)).not.toContain(keys.privateKey);
@@ -312,8 +327,14 @@ describe("PATCH /api/integrations/:id — real switch, refused when not ready", 
     expect((await getModules(orgId))["integration.sms"]).toBe(false);
     const refused = await agent.patch("/api/integrations/twilio-sms").send({ enabled: true }).expect(409);
     expect(refused.body).toMatchObject({ error: "integration_not_ready", status: "not_configured" });
-    expect(refused.body.missing).toEqual(["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER"]);
+    // A director is told it is not set up, in words — never the server's variable names (finding 134).
+    expect(refused.body.missing).toEqual([]);
     expect(refused.body.reason).toBeTruthy();
+    expect(refused.body.reason).not.toMatch(/TWILIO_/);
+    // The operator gets the names.
+    const dev = await devAgent();
+    const opRefused = await dev.patch(`/api/integrations/twilio-sms?orgId=${orgId}`).send({ enabled: true }).expect(409);
+    expect(opRefused.body.missing).toEqual(["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM_NUMBER"]);
     expect((await getModules(orgId))["integration.sms"]).toBe(false);
     await agent.patch("/api/integrations/twilio-sms").send({ enabled: "yes" }).expect(400);
   });
@@ -1131,7 +1152,7 @@ describe("Set up sheet — variable state and copy-paste-safe AWS commands", () 
     process.env.OPENAI_API_KEY = OPENAI_KEY;
     process.env.AI_EXTERNAL_PHI_OK = "<true>";
     Object.assign(process.env, TWILIO, { TWILIO_FROM_NUMBER: "5551234567" });
-    const body = (await (await director()).get("/api/integrations").expect(200)).body;
+    const body = (await (await operatorCards()).get("/api/integrations").expect(200)).body;
     const vars = (id: string) => Object.fromEntries((card(body, id).setup.variables as any[]).map((v) => [v.name, v]));
     expect(vars("openai-intake").OPENAI_API_KEY).toMatchObject({ state: "set", set: true });
     expect(vars("openai-intake").AI_EXTERNAL_PHI_OK).toMatchObject({ state: "invalid", set: false });
@@ -1141,7 +1162,7 @@ describe("Set up sheet — variable state and copy-paste-safe AWS commands", () 
   });
 
   it("AWS steps: literal values are not wrapped in <>, and every put-parameter can overwrite", async () => {
-    const body = (await (await director()).get("/api/integrations").expect(200)).body;
+    const body = (await (await operatorCards()).get("/api/integrations").expect(200)).body;
     const aws = card(body, "openai-intake").setup.steps.aws as string[];
     const phi = aws.find((s) => s.includes("/docturn/prod/AI_EXTERNAL_PHI_OK"))!;
     expect(phi).toContain('--value "true"');

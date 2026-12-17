@@ -87,7 +87,7 @@ function OrgSettings() {
               <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", lineHeight: 1.4, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                 <span style={{ fontFamily: "var(--font-mono, monospace)", fontWeight: 600 }}>{org.code}</span>
                 {org.timezone && <React.Fragment><span>·</span><span>{org.timezone}</span></React.Fragment>}
-                <span>· name, code and time zone are set by the DocTurn operator</span>
+                <span>· name and code are set by DocTurn</span>
               </div>
             </React.Fragment>
           )}
@@ -122,6 +122,9 @@ function OrgSettings() {
 
         {/* Shift types = the server's shift enum and the org's routable set */}
         <ShiftTypesCard canEdit={canEdit} />
+
+        {/* The hospital's time zone and units (findings 48 / 49) — webapp/DirectorSetup.jsx */}
+        {!isDev && typeof OrgTimeAndUnitsCard === "function" && <OrgTimeAndUnitsCard canEdit={canEdit} />}
 
         {/* Message retention (server-enforced purge, audited) */}
         <Card style={{ padding: 18 }}>

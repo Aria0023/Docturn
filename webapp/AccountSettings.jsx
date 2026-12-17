@@ -157,6 +157,11 @@ function dtReadPush() {
 // DocTurn is on the Home Screen) it explains Add to Home Screen instead, once
 // the install banner (which says the same) is out of the way.
 const ALERTS_CARD_KEY = "dt_alerts_card_done";
+// Findings 55 / 88: while the SERVER says this person has no device that will
+// alert them with the app closed, the card comes back every day (dismissing
+// it hides it until tomorrow on this device) instead of once ever.
+const ALERTS_CARD_DAY_KEY = "dt_alerts_card_day";
+function dtToday() { const d = new Date(); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
 function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode: shows again next time */ } }
 function EnableAlertsCard() {
@@ -165,6 +170,7 @@ function EnableAlertsCard() {
   const [status, setStatus] = React.useState(dtReadPush);
   const [busy, setBusy] = React.useState(false);
   const [done, setDone] = React.useState(() => lsGet(ALERTS_CARD_KEY) === "1");
+  const [snoozed, setSnoozed] = React.useState(() => lsGet(ALERTS_CARD_DAY_KEY) === dtToday());
   const [flash, setFlash] = React.useState(null); // short confirmation after "Turn on"
   React.useEffect(() => {
     // Permission can change in system settings while the app is backgrounded.
@@ -178,11 +184,16 @@ function EnableAlertsCard() {
     return () => clearTimeout(t);
   }, [flash]);
   const role = st.session && st.session.role;
+  // The server's answer to "will I be alerted with the app closed?", re-read
+  // after sign-in and after this device turns alerts on.
+  React.useEffect(() => { if (role && role !== "developer" && a.loadMyAlerts) a.loadMyAlerts(); }, [role, st.session && st.session.user]);
   if (!role || role === "developer") return null; // platform operators get no clinical alerts
   // Push switched off for the org (Settings → Integrations): the server refuses
   // device registration, so never offer it.
   if (window.DT && DT.moduleOn && !DT.moduleOn("integration.push")) return null;
-  const finish = () => { lsSet(ALERTS_CARD_KEY, "1"); setDone(true); };
+  const finish = () => { lsSet(ALERTS_CARD_KEY, "1"); lsSet(ALERTS_CARD_DAY_KEY, dtToday()); setDone(true); setSnoozed(true); };
+  // Nobody can reach this person with the app closed (the server's record).
+  const unreachable = !!(st.myAlerts && st.myAlerts.status && st.myAlerts.status !== "on" && st.myAlerts.pushReady !== false);
   if (flash) {
     return (
       <div data-alerts-card="done" role="status" style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 16px", background: "var(--status-accepted-bg)", borderBottom: "1px solid var(--status-accepted-rim)", color: "var(--status-accepted-fg)", fontSize: 13, fontWeight: 600 }}>
@@ -190,9 +201,19 @@ function EnableAlertsCard() {
       </div>
     );
   }
-  if (done) return null;
+  if (status === "shell" || (window.DT && DT.shell)) return null; // the native app asks for itself
   const iosTab = status === "ios-home-screen" && lsGet("dt_install_dismissed") === "1";
-  if (status !== "default" && status !== "error" && !iosTab) return null;
+  if (unreachable) {
+    if (snoozed) return null;
+    // An iPhone Safari tab: the install banner says "Add to Home Screen"
+    // first; this card explains alerts once that banner is out of the way.
+    if (status === "ios-home-screen" && !iosTab) return null;
+  } else {
+    if (done) return null;
+    if (status !== "default" && status !== "error" && !iosTab) return null;
+  }
+  // Unreachable on a device that cannot turn alerts on here: say what to do instead.
+  const stuck = unreachable && status !== "default" && status !== "error" && !iosTab;
   const turnOn = () => {
     if (!a.enablePush || busy) return;
     const pending = a.enablePush(); // first thing in the tap — no await before it
@@ -200,28 +221,31 @@ function EnableAlertsCard() {
     Promise.resolve(pending).then((res) => {
       const now = res || dtReadPush();
       setStatus(now);
-      if (now === "granted") { finish(); setFlash("Alerts are on for this device."); }
+      if (now === "granted") { finish(); setFlash("Alerts are on for this device."); if (a.loadMyAlerts) setTimeout(() => a.loadMyAlerts(), 1500); }
       else if (now === "denied") finish(); // answered; Settings explains how to allow it later
     }, () => setStatus("error")).finally(() => setBusy(false));
   };
-  const title = iosTab ? "STAT alerts need the Home Screen app" : status === "error" ? "Couldn't turn alerts on" : "Turn on STAT alerts";
-  const sub = iosTab
+  const title = stuck ? (st.myAlerts.status === "failing" ? "Your alerts are not getting through" : "You won't get STAT alerts when DocTurn is closed")
+    : iosTab ? "STAT alerts need the Home Screen app" : status === "error" ? "Couldn't turn alerts on" : "Turn on STAT alerts";
+  const sub = stuck
+    ? (status === "denied" ? "Notifications are blocked for DocTurn here. Allow them in this browser's or phone's settings, or turn alerts on in DocTurn on your phone." : "Open DocTurn on your phone and turn alerts on there.")
+    : iosTab
     ? "Share → Add to Home Screen (iOS 16.4+), open DocTurn from there, then turn alerts on."
     : status === "error" ? "Check your connection and try again." : "Even when DocTurn is closed.";
   return (
-    <div data-alerts-card={iosTab ? "ios" : "offer"} style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 6px 6px 16px", background: "var(--primary-tint)", borderBottom: "1px solid var(--status-active-rim)", color: "var(--status-active-fg)" }}>
+    <div data-alerts-card={stuck ? "unreachable" : iosTab ? "ios" : "offer"} data-alerts-persistent={unreachable ? "yes" : undefined} style={{ display: "flex", alignItems: "center", gap: 10, padding: "6px 6px 6px 16px", background: "var(--primary-tint)", borderBottom: "1px solid var(--status-active-rim)", color: "var(--status-active-fg)" }}>
       <Icon name="bell-ring" size={18} color="var(--primary-ink)" />
       <div style={{ flex: 1, minWidth: 0, lineHeight: 1.3 }}>
         <div style={{ fontSize: 13, fontWeight: 700 }}>{title}</div>
         <div style={{ fontSize: 12, fontWeight: 500 }}>{sub}</div>
       </div>
-      {!iosTab && (
+      {!iosTab && !stuck && (
         <button type="button" data-alerts-enable onClick={turnOn} disabled={busy}
           style={{ flex: "none", minHeight: 44, padding: "0 14px", borderRadius: "var(--radius-md)", border: "none", background: "var(--primary)", color: "var(--primary-foreground)", fontWeight: 700, fontSize: 13, cursor: busy ? "default" : "pointer", fontFamily: "var(--font-sans)", opacity: busy ? 0.7 : 1 }}>
           {busy ? "Turning on…" : "Turn on"}
         </button>
       )}
-      <button type="button" data-alerts-dismiss onClick={finish} title="Dismiss" aria-label="Dismiss alerts suggestion"
+      <button type="button" data-alerts-dismiss onClick={finish} title={unreachable ? "Not today" : "Dismiss"} aria-label={unreachable ? "Hide until tomorrow" : "Dismiss alerts suggestion"}
         style={{ flex: "none", width: 44, height: 44, borderRadius: "var(--radius-md)", border: "none", background: "transparent", color: "var(--status-active-fg)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
         <Icon name="x" size={16} color="var(--status-active-fg)" />
       </button>
@@ -731,6 +755,8 @@ function AccountSettings({ onLock }) {
       {/* SCIM provisioning — the identity provider's bearer tokens. */}
       {scimOn && role === "director" && <ScimCard scim={st.scim} />}
       {pinOpen && <PinDialog changing={!!(pinStatus && pinStatus.set)} onClose={() => setPinOpen(false)} />}
+      {/* My mobile number, for text alerts (finding 87) — webapp/DirectorSetup.jsx. */}
+      {typeof MyPhoneCard === "function" && <div style={{ marginTop: 14 }}><MyPhoneCard /></div>}
 
       {isDirector && (
         <SettingsGroup title="Organization">

@@ -125,6 +125,25 @@ export function holderOf(entry: { name?: unknown; userId?: unknown } | null | un
  * are off shift (a provider not marked working) or on Do Not Disturb and the
  * cover is an active account; otherwise to them.
  */
+/**
+ * The consult services where this person is the on-call or the backup
+ * (finding 51): removing their access leaves the first kind with nobody to
+ * alert. Names and ids of services only.
+ */
+export async function onCallPinsFor(storage: Storage, orgId: number, user: User): Promise<Array<{ id: string; name: string; as: "on_call" | "backup" }>> {
+  const list = catalogOf(await storage.getOrgSetting(orgId, CONSULT_KEY));
+  if (!list.length) return [];
+  const users = await storage.listUsers(orgId);
+  // Matched as the live screens match it (holderOf), with this person counted active.
+  const asActive = users.map((u) => (u.id === user.id ? { ...u, disabledAt: null } : u));
+  const out: Array<{ id: string; name: string; as: "on_call" | "backup" }> = [];
+  for (const svc of list) {
+    if (holderOf(svc.onCall as never, asActive).userId === user.id) out.push({ id: svc.id, name: svc.name, as: "on_call" });
+    else if (svc.backup && holderOf(svc.backup as never, asActive).userId === user.id) out.push({ id: svc.id, name: svc.name, as: "backup" });
+  }
+  return out;
+}
+
 export async function deliveryFor(storage: Storage, orgId: number, userId: number, requesterId: number | null): Promise<{ userId: number; coverForUserId: number | null }> {
   const prof = await storage.getHospitalistByUser(orgId, userId);
   const away = (prof && !prof.working) || (await isDnd(storage, userId));

@@ -184,6 +184,11 @@ export class LivePushTransport implements PushTransport {
     // Title plus its fixed kind (tag / loud / nav — finding 57). Content-free.
     const body = JSON.stringify({ title: payload.title, ...pushMetaFor(payload.title) });
     const expoBatch: ExpoPushMessage[] = [];
+    const expoIds: number[] = [];
+    // How each push went is recorded on its device row (alert reachability,
+    // findings 55 / 88) and a refusal is logged — the platform and status only,
+    // never the payload, the subscription or who it was for.
+    const mark = (id: number, ok: boolean) => storage().markDeviceTokenResult(id, ok).catch(() => {});
     const sends: Promise<unknown>[] = [];
     for (const t of tokens) {
       if (t.platform === "webpush") {
@@ -191,6 +196,7 @@ export class LivePushTransport implements PushTransport {
           try {
             const sub = JSON.parse(t.token) as webpush.PushSubscription;
             await withTimeout(Promise.resolve().then(() => this.webPushSend(sub, body)), ms);
+            await mark(t.id, true);
           } catch (err) {
             const status = (err as { statusCode?: number }).statusCode;
             // 404/410: the subscription expired or was revoked. 401/403: it
@@ -202,21 +208,50 @@ export class LivePushTransport implements PushTransport {
               await storage().deleteDeviceToken(userId, t.token).catch(() => {});
               deadPruned++;
               console.warn(`[push] dropped a browser push address the push service refused (${status}); total dropped since start: ${deadPruned}`);
-            } else if ((err as { timedOut?: boolean }).timedOut) {
-              console.warn(`[push] a browser push address did not answer within ${ms} ms (user ${userId}); skipped`);
+            } else {
+              // Kept (it may recover), but marked: the person is not reachable
+              // on this device until a push goes through again.
+              await mark(t.id, false);
+              if ((err as { timedOut?: boolean }).timedOut) {
+                console.warn(`[push] a browser push address did not answer within ${ms} ms (user ${userId}); skipped`);
+              } else {
+                console.warn(`[push] web push delivery failed (status ${typeof status === "number" ? status : "none"})`);
+              }
             }
-            // Everything else: swallow + continue (graceful degradation).
           }
         })());
       } else if (t.platform === "expo") {
         expoBatch.push(expoMessageFor(t.token, payload.title));
+        expoIds.push(t.id);
       }
       // Unknown platforms (raw FCM/APNs) are future transports.
     }
     if (expoBatch.length) {
-      sends.push(withTimeout(Promise.resolve().then(() => this.expoSend(expoBatch)), ms).catch(() => {
-        /* graceful degradation */
-      }));
+      sends.push((async () => {
+        let ok = false;
+        let tickets: Array<{ status?: string }> | null = null;
+        try {
+          const res = await withTimeout(Promise.resolve().then(() => this.expoSend(expoBatch)), ms);
+          const r = res as { ok?: boolean; json?: () => Promise<unknown> } | undefined;
+          // A fetch Response: its status, and Expo's per-message tickets.
+          if (r && typeof r.ok === "boolean") {
+            ok = r.ok;
+            if (ok && typeof r.json === "function") {
+              const body = (await withTimeout(r.json(), ms).catch(() => null)) as { data?: unknown } | null;
+              if (body && Array.isArray(body.data)) tickets = body.data as Array<{ status?: string }>;
+            }
+          } else {
+            ok = true; // an injected sender that resolved
+          }
+        } catch {
+          ok = false; /* graceful degradation */
+        }
+        if (!ok) console.warn("[push] native app push relay failed");
+        for (let i = 0; i < expoIds.length; i++) {
+          const ticketOk = tickets ? tickets[i]?.status === "ok" : ok;
+          await mark(expoIds[i]!, ok && ticketOk);
+        }
+      })());
     }
     await Promise.allSettled(sends);
   }

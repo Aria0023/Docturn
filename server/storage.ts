@@ -179,8 +179,8 @@ export const SIGN_IN_AUDIT_ACTIONS = ["auth.login", "auth.login_mfa", "sso.login
 /** Insert shape for a message; forwarding provenance is optional (NULL = original). */
 export type NewMessage = Omit<
   Message,
-  "id" | "createdAt" | "deletedAt" | "forwardedFrom"
-> & { forwardedFrom?: ForwardedFrom | null };
+  "id" | "createdAt" | "deletedAt" | "forwardedFrom" | "clientMessageId"
+> & { forwardedFrom?: ForwardedFrom | null; clientMessageId?: string | null };
 
 /** Thread page size: default when a caller names none, and the hard cap. */
 export const MESSAGE_PAGE_DEFAULT = 50;
@@ -1643,7 +1643,7 @@ export class DatabaseStorage implements IStorage {
     return this.db.transaction(async (tx) => {
       const [row] = await tx
         .insert(messages)
-        .values({ ...m, forwardedFrom: m.forwardedFrom ?? null })
+        .values({ ...m, forwardedFrom: m.forwardedFrom ?? null, clientMessageId: m.clientMessageId ?? null })
         .returning();
       if (attachments?.ids.length) {
         await tx
@@ -1676,6 +1676,20 @@ export class DatabaseStorage implements IStorage {
       }
       return row!;
     });
+  }
+  /** The sender's own message carrying this client id (send idempotency). */
+  async getMessageByClientId(orgId: number, senderId: number, clientMessageId: string) {
+    const [row] = await this.db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.organizationId, orgId),
+          eq(messages.senderId, senderId),
+          eq(messages.clientMessageId, clientMessageId),
+        ),
+      );
+    return row;
   }
   async getMessage(orgId: number, id: number) {
     const [row] = await this.db
@@ -3825,17 +3839,29 @@ export class DatabaseStorage implements IStorage {
   }
 
   // ── device tokens & sms ──────────────────────────────────────────────────────
-  async upsertDeviceToken(row: Omit<DeviceToken, "id" | "createdAt">) {
+  async upsertDeviceToken(row: Pick<DeviceToken, "organizationId" | "userId" | "token" | "platform">) {
+    const now = new Date();
     await this.db
       .insert(deviceTokens)
-      .values(row)
+      .values({ ...row, lastSeenAt: now })
       .onConflictDoUpdate({
         target: deviceTokens.token,
         // The device now belongs to this account — and to ITS organization: a
         // subscription re-registered by a user of another tenant must not keep
         // the previous tenant's organizationId (A.CON-SHO-68).
-        set: { userId: row.userId, organizationId: row.organizationId, platform: row.platform },
+        set: { userId: row.userId, organizationId: row.organizationId, platform: row.platform, lastSeenAt: now },
       });
+  }
+  /** How the last push to one device went (alert reachability, findings 55 / 88). */
+  async markDeviceTokenResult(id: number, ok: boolean) {
+    await this.db
+      .update(deviceTokens)
+      .set(ok ? { lastSuccessAt: new Date() } : { lastFailureAt: new Date() })
+      .where(eq(deviceTokens.id, id));
+  }
+  /** Every device token of one organization (alert reachability report). */
+  async listOrgDeviceTokens(orgId: number) {
+    return this.db.select().from(deviceTokens).where(eq(deviceTokens.organizationId, orgId));
   }
   async deleteDeviceToken(userId: number, token: string) {
     await this.db

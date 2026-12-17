@@ -665,3 +665,88 @@ describe("web client realtime (jsdom, real store.js + api-bridge.js)", () => {
     expect(seen.wrong).toBe(0);
   });
 });
+
+/* Finding 138: the server stored a message but the answer to the POST was lost
+   (connection reset). The thread must show it ONCE, as sent — never also a
+   "Not sent" bubble — and a Retry must repeat the same client id so the server
+   answers with its stored copy instead of storing it twice. */
+describe("web client send idempotency (finding 138)", () => {
+  function lossyServer(h: Harness, opts: { frame: boolean }) {
+    const store: any[] = [];
+    let drop = true;
+    const orig = h.w.fetch;
+    h.w.fetch = (url: string, init: any = {}) => {
+      const u = new URL(url, "https://app.test/");
+      if (u.pathname === "/api/messaging/send" && (init.method || "GET").toUpperCase() === "POST") {
+        const body = JSON.parse(init.body);
+        h.reqs.push({ method: "POST", path: u.pathname, body });
+        let row = store.find((m) => m.clientMessageId && m.clientMessageId === body.clientMessageId);
+        const replay = !!row;
+        if (!row) {
+          row = { ...msg(500 + store.length, body.conversationId, CHEN.id, body.content, { priority: body.priority, at: Date.now() }), clientMessageId: body.clientMessageId ?? null };
+          store.push(row);
+          h.threads[body.conversationId] = [...(h.threads[body.conversationId] || []), row];
+          if (opts.frame) setTimeout(() => h.sockets[0].emit({ type: "MESSAGE_RECEIVED", message: row }), 0);
+        }
+        if (drop) { drop = false; return Promise.reject(new h.w.TypeError("Failed to fetch")); }
+        const text = JSON.stringify({ ...row, ...(replay ? { replayed: true } : {}) });
+        return Promise.resolve({ status: replay ? 200 : 201, ok: true, statusText: "", text: () => Promise.resolve(text), headers: { get: () => "application/json" } });
+      }
+      return orig(url, init);
+    };
+    return store;
+  }
+  const bubbles = (h: Harness, text: string) => (h.convo(1).messages || []).filter((m: any) => m.text === text);
+
+  it("the reply is lost but the live frame arrives: one bubble, sent, no 'Not sent'", async () => {
+    const h = await boot({ threads: { 1: [], 2: [] } });
+    h.w.DT.actions.openConversation(1);
+    const store = lossyServer(h, { frame: true });
+    await h.w.DT.actions.sendMessage(1, "BP 80/40 please come", "stat", []);
+    await sleep(300);
+    expect(store).toHaveLength(1);
+    const b = bubbles(h, "BP 80/40 please come");
+    expect(b).toHaveLength(1);
+    expect(b[0].local).toBeFalsy();
+    expect(b.some((m: any) => m.receipt === "failed")).toBe(false);
+  });
+
+  it("the reply is lost and no frame comes: the thread is re-read and the stored copy replaces 'Not sent'", async () => {
+    const h = await boot({ threads: { 1: [], 2: [] } });
+    h.w.DT.actions.openConversation(1);
+    const store = lossyServer(h, { frame: false });
+    await h.w.DT.actions.sendMessage(1, "call me", "routine", []);
+    await until(() => bubbles(h, "call me").length === 1 && !bubbles(h, "call me")[0].local, 3000);
+    expect(store).toHaveLength(1);
+  });
+
+  it("Retry after a lost reply sends the same client id, and the server's copy is not duplicated", async () => {
+    const h = await boot({ threads: { 1: [], 2: [] } });
+    h.w.DT.actions.openConversation(1);
+    // Keep the thread re-read from finding it, so the "Not sent" bubble stays and the person taps Retry.
+    h.routes.hideThread = (req) => /^\/api\/messaging\/conversations\/1\/messages/.test(req.path) ? { status: 200, body: [] } : undefined;
+    const store = lossyServer(h, { frame: false });
+    await h.w.DT.actions.sendMessage(1, "retry me", "urgent", []);
+    await sleep(100);
+    const failed = bubbles(h, "retry me").find((m: any) => m.local);
+    expect(failed && failed.receipt).toBe("failed");
+    await h.w.DT.actions.retryMessage(failed.localId);
+    await sleep(100);
+    const sends = h.reqs.filter((r) => r.method === "POST" && r.path === "/api/messaging/send");
+    expect(sends).toHaveLength(2);
+    expect(sends[0]!.body.clientMessageId).toMatch(/^[A-Za-z0-9_-]{8,80}$/);
+    expect(sends[1]!.body.clientMessageId).toBe(sends[0]!.body.clientMessageId);
+    expect(store).toHaveLength(1);
+    expect(bubbles(h, "retry me")).toHaveLength(1);
+    expect(bubbles(h, "retry me")[0].local).toBeFalsy();
+  });
+
+  it("two different messages carry different client ids", async () => {
+    const h = await boot({ threads: { 1: [], 2: [] } });
+    await h.w.DT.actions.sendMessage(1, "one", "routine", []);
+    await h.w.DT.actions.sendMessage(1, "two", "routine", []);
+    const ids = h.reqs.filter((r) => r.path === "/api/messaging/send").map((r) => r.body.clientMessageId);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+});

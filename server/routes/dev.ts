@@ -1,3 +1,4 @@
+import { isIanaTimeZone } from "@shared/schema";
 import type { Express } from "express";
 import { z } from "zod";
 import {
@@ -47,6 +48,9 @@ import { getDb, getHandle, lastDbRecovery } from "../db.js";
 import { liveHubBus, liveSocketStats } from "../ws/index.js";
 import { ssoRequiredForOrg } from "./sso.js";
 import { storage } from "../storage.js";
+import { setModule } from "../modules.js";
+import { MFA_REQUIRED_MODULE } from "../auth.js";
+import { isRealPhiMode } from "../phi-preflight.js";
 import { sql } from "drizzle-orm";
 import { INSTANCE_ID } from "../instance.js";
 import { getRateLimitState, getSessionStoreState } from "../config.js";
@@ -108,15 +112,9 @@ async function auditSsoBreakGlass(orgId: number, developerId: number, details: R
 const NO_CONTROL = /^[^\u0000-\u001f\u007f-\u009f]*$/;
 export const ORG_CODE_RE = /^[A-Z0-9]{2,8}$/;
 
-export function isIanaTimeZone(tz: string): boolean {
-  if (tz !== "UTC" && !/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){1,2}$/.test(tz)) return false;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-}
+// One rule for a real IANA time zone, shared with a director's own change
+// (PATCH /api/org/config — shared/schema.ts).
+export { isIanaTimeZone } from "@shared/schema";
 
 const orgName = z.string().trim().min(1).max(160).regex(NO_CONTROL);
 const orgCode = z
@@ -350,13 +348,19 @@ export function registerDevRoutes(app: Express) {
       } else {
         org = await storage().createOrganization(fields);
       }
+      // Secure by default (finding 44): on a real-patient instance a new
+      // hospital starts with two-step sign-in REQUIRED for its directors and
+      // ER directors (the "privileged" scope — the default scope). Synthetic
+      // instances are unchanged. The operator can still switch it off.
+      const mfaByDefault = isRealPhiMode();
+      if (mfaByDefault) await setModule(org.id, MFA_REQUIRED_MODULE, true, me.id);
       await appendAudit({
         organizationId: org.id,
         userId: me.id,
         action: "dev.org_create",
         resourceType: "organization",
         resourceId: org.id,
-        details: { code: org.code, name: org.name, ...(director ? { firstDirectorId: director.id } : {}) },
+        details: { code: org.code, name: org.name, ...(director ? { firstDirectorId: director.id } : {}), ...(mfaByDefault ? { mfaRequired: true } : {}) },
         riskLevel: "medium",
       });
       if (director) {

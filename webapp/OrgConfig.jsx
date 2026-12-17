@@ -225,6 +225,8 @@ function OrgConfig({ scope, org }) {
         </Card>
       )}
 
+      {/* DocTurn's support contact, shown on every hospital's Help (finding 126; webapp/DirectorSetup.jsx). */}
+      {tab === "security" && isEnt && typeof SupportContactCard === "function" && <SupportContactCard />}
       {tab === "integrations" && isEnt && typeof IntegrationsOverview === "function" && <IntegrationsOverview />}
       {tab === "integrations" && !isEnt && typeof IntegrationsPanel === "function" && (
         org && org.id != null

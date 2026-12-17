@@ -254,6 +254,7 @@
 <script type="text/babel" data-lazy src="/ScheduleSync.jsx"></script>
 <script type="text/babel" src="/OnCallBoard.jsx"></script>
 <script type="text/babel" src="/AccountSettings.jsx"></script>
+<script type="text/babel" src="/DirectorSetup.jsx"></script>
 <script type="text/babel" data-lazy src="/DemoAccess.jsx"></script>
 <script type="text/babel" src="/Handoffs.jsx"></script>
 <script type="text/babel" src="/StaffDashboard.jsx"></script>
@@ -322,6 +323,7 @@ const NAV = {
     // has, so every role needs a route to it (director / ER director reach the
     // same screen through SettingsTabs).
     { id: "appearance", label: "Appearance", icon: "palette" },
+    { id: "help",      label: "Help", icon: "life-buoy" },
     { id: "account",   label: "Settings", icon: "settings" },
   ],
   staff: [
@@ -333,6 +335,7 @@ const NAV = {
     { id: "directory", label: "Directory", icon: "contact" },
     { id: "compliance", label: "My audit trail", icon: "shield-check" },
     { id: "appearance", label: "Appearance", icon: "palette" },
+    { id: "help",      label: "Help", icon: "life-buoy" },
     { id: "account",   label: "Settings", icon: "settings" },
   ],
   er_doctor: [
@@ -344,6 +347,7 @@ const NAV = {
     { id: "directory", label: "Directory", icon: "contact" },
     { id: "compliance", label: "My audit trail", icon: "shield-check" },
     { id: "appearance", label: "Appearance", icon: "palette" },
+    { id: "help",      label: "Help", icon: "life-buoy" },
     { id: "account",   label: "Settings", icon: "settings" },
   ],
   er_director: [
@@ -361,6 +365,7 @@ const NAV = {
     // Each of those screens is still routed by its own id (setNav) — they
     // just no longer take a line of the menu each.
     { id: "settings",   label: "Settings",   icon: "settings" },
+    { id: "help",       label: "Help",       icon: "life-buoy" },
     { id: "account",    label: "My settings", icon: "user" },
   ],
   director: [
@@ -378,6 +383,7 @@ const NAV = {
     // Each of those screens is still routed by its own id (setNav) — they
     // just no longer take a line of the menu each.
     { id: "settings",   label: "Settings",   icon: "settings" },
+    { id: "help",       label: "Help",       icon: "life-buoy" },
     { id: "account",    label: "My settings", icon: "user" },
   ],
   developer: [
@@ -445,6 +451,9 @@ const TOP = {
   enterprise: ["Platform", "Operations that span every organization"],
   users:      ["Users by organization", "Support directory — every user grouped by tenant"],
   permissions: ["Roles & permissions", "What each role may do, per hospital"],
+  alerts:     ["Alerts", "Who will be alerted when DocTurn is closed"],
+  security:   ["Security", "Sign-in rules for your hospital"],
+  help:       ["Help", "What to do, and who to ask"],
 };
 
 // Toasts are informational only (no buttons), so the fixed wrapper takes NO
@@ -892,9 +901,12 @@ function App() {
     });
   }
   // Messages carries the unread count; Dashboard the admission requests
-  // waiting for this person's answer (findings 0 / 56).
+  // waiting for this person's answer (findings 0 / 56); Directory the count of
+  // people waiting for approval (findings 47 / 99).
+  const waitingApproval = (role === "director" || role === "er_director") && window.approvalsWaiting ? window.approvalsWaiting(st) : 0;
   const navItems = composed.map((it) => it.id === "messages" ? { ...it, badge: DT.unreadMessages() || undefined }
-    : it.id === "dashboard" && DT.pendingOffers ? { ...it, badge: DT.pendingOffers() || undefined } : it);
+    : it.id === "dashboard" && DT.pendingOffers ? { ...it, badge: DT.pendingOffers() || undefined }
+    : it.id === "directory" && waitingApproval ? { ...it, badge: waitingApproval } : it);
   const meta = ROLE_META[role];
 
   const message = (person) => { a.startConversation(person); a.setNav("messages"); };
@@ -958,6 +970,9 @@ function App() {
   }
   else if (nav === "broadcasts") screen = <Broadcasts onSend={a.sendBroadcast} broadcasts={st.broadcasts} />;
   else if (nav === "account") screen = <AccountSettings onLock={lockByHand} />;
+  else if (nav === "help" && window.HelpScreen) screen = <HelpScreen />;
+  else if (nav === "alerts" && (role === "director" || role === "er_director") && window.AlertReachScreen) screen = <AlertReachScreen />;
+  else if (nav === "security" && role === "director" && window.DirectorSecurityScreen) screen = <DirectorSecurityScreen />;
   else if (nav === "quick-responses") screen = <QuickResponses />;
   else if (nav === "compliance-monitor") screen = <ComplianceMonitor />;
   else if (nav === "compliance" && role === "developer") screen = <ComplianceOverview onOpenOrg={(code) => { a.selectOrg(code); a.setNav("settings"); }} />;
@@ -1012,6 +1027,9 @@ function App() {
   if (nav === "dashboard" && role !== "developer" && window.MyConsultRequests) {
     screen = <React.Fragment><MyConsultRequests />{window.MySentConsults ? <MySentConsults /> : null}{screen}</React.Fragment>;
   }
+  // A new hospital's director: what is left to set up (finding 43). Outside
+  // the screen's error boundary, so it stays even if a dashboard panel fails.
+  const setupCard = nav === "dashboard" && role === "director" && window.SetupChecklistCard ? <SetupChecklistCard /> : null;
   // …and on every other screen a lasting badge says a consult is waiting.
   if (role !== "developer" && role !== "staff" && window.ConsultWaitingBadge) {
     screen = <React.Fragment><ConsultWaitingBadge hidden={nav === "dashboard"} onOpen={() => a.setNav("dashboard")} />{screen}</React.Fragment>;
@@ -1053,15 +1071,25 @@ function App() {
           <div style={{ flex: 1, minWidth: 0 }}>
             <h1 style={{ fontSize: 16, fontWeight: 700, lineHeight: 1.15, margin: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{topTitle}</h1>
           </div>
+          {role === "hospitalist" && st.myProvider && (
+            <button type="button" data-mobile-shift onClick={st.myProviderSaving ? undefined : a.toggleOnShift} aria-pressed={!!st.myProvider.working} aria-disabled={st.myProviderSaving ? "true" : undefined}
+              title={st.myProvider.working ? "On shift: tap to end your shift" : "Off shift: tap to start your shift"}
+              style={{ height: 44, padding: "0 12px", borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "var(--card)", cursor: "pointer", display: "flex", alignItems: "center", gap: 7, flex: "none", fontSize: 13, fontWeight: 600, fontFamily: "inherit", color: "var(--foreground)", opacity: st.myProviderSaving ? 0.6 : 1 }}>
+              <StatusDot status={st.myProvider.working ? "online" : "offline"} pulse={!!st.myProvider.working} />
+              {st.myProvider.working ? "On shift" : "Off shift"}
+            </button>
+          )}
           <button type="button" onClick={lockByHand} title="Lock" aria-label="Lock app" style={{ width: 44, height: 44, borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "var(--card)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flex: "none" }}><Icon name="lock" size={19} /></button>
         </header>
         {impersonationBanner}
         <ConnectionBanner />
         <StatBanner />
+        {window.UpdateReadyBar && <UpdateReadyBar />}
+        {window.ApprovalsWaitingNotice && nav !== "approvals" && nav !== "directory" && <ApprovalsWaitingNotice />}
         <CodeBanner nav={nav} onOpen={() => a.setNav("codes")} />
         <LiveDemoTicker ld={st.liveDemo} />
         <StoryCard ld={st.liveDemo} role={role} onControl={a.storyControl} onSet={a.setLiveDemo} onNav={a.setNav} />
-        <main style={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: nav === "messages" ? "hidden" : "auto", background: nav === "messages" ? "var(--card)" : "var(--secondary)", paddingBottom: TABBAR_TOTAL }}><ErrorBoundary key={nav}>{st.__restoring ? null : screen}</ErrorBoundary></main>
+        <main style={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: nav === "messages" ? "hidden" : "auto", background: nav === "messages" ? "var(--card)" : "var(--secondary)", paddingBottom: TABBAR_TOTAL }}>{!st.__restoring && setupCard}<ErrorBoundary key={nav}>{st.__restoring ? null : screen}</ErrorBoundary></main>
 
         {/* Bottom tab bar: full-bleed background, content inset by the side
             safe areas in landscape (A.CON-NEE-2), tab row above the home indicator. */}
@@ -1095,7 +1123,7 @@ function App() {
               <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
                 <Sidebar fill role={role} nav={navItems} active={nav} onNav={(id) => { a.setNav(id); setDrawer(false); }} me={st.me} onLogout={a.logout} compact={false} appName={st.theme.appName} />
               </div>
-              {st.syntheticData !== false && (
+              {st.syntheticData !== false && st.demoOrg && (
               <div style={{ flex: "none", borderTop: "1px solid var(--border)", padding: 12 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--muted-foreground)", marginBottom: 8 }}>Demo as role</div>
                 <div style={{ overflowX: "auto" }}><RoleSwitcher role={role} onChange={(r) => { a.setRole(r); setDrawer(false); }} /></div>
@@ -1127,7 +1155,7 @@ function App() {
           working={role === "hospitalist" && st.myProvider ? !!st.myProvider.working : undefined}
           onToggleWorking={role === "hospitalist" && nav === "dashboard" && st.myProvider && !st.myProviderSaving ? a.toggleOnShift : undefined}
           onLock={lockByHand}
-          right={st.syntheticData !== false ? <React.Fragment>
+          right={st.syntheticData !== false && st.demoOrg ? <React.Fragment>
             <button type="button" className="dt-hide-narrow" onClick={() => window.open("/", "docturn_mobile_preview", "width=402,height=860,menubar=no,toolbar=no,location=no")}
               title="Preview this app at phone size — the same full app your clinicians install on their phones (Add to Home Screen)"
               style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 32, padding: "0 11px", borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>
@@ -1140,10 +1168,12 @@ function App() {
         {impersonationBanner}
         <ConnectionBanner />
         <StatBanner />
+        {window.UpdateReadyBar && <UpdateReadyBar />}
+        {window.ApprovalsWaitingNotice && nav !== "approvals" && nav !== "directory" && <ApprovalsWaitingNotice />}
         <CodeBanner nav={nav} onOpen={() => a.setNav("codes")} />
         <LiveDemoTicker ld={st.liveDemo} />
         <StoryCard ld={st.liveDemo} role={role} onControl={a.storyControl} onSet={a.setLiveDemo} onNav={a.setNav} />
-        <main style={{ flex: 1, minWidth: 0, background: nav === "messages" ? "var(--card)" : "var(--secondary)" }}><ErrorBoundary key={nav}>{st.__restoring ? null : screen}</ErrorBoundary></main>
+        <main style={{ flex: 1, minWidth: 0, background: nav === "messages" ? "var(--card)" : "var(--secondary)" }}>{!st.__restoring && setupCard}<ErrorBoundary key={nav}>{st.__restoring ? null : screen}</ErrorBoundary></main>
       </div>
       </div>
       <Toast toast={st.__toast} />

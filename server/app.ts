@@ -424,6 +424,18 @@ export function createApp(opts: CreateAppOptions = {}): Express {
   // route runs: malformed → 404 JSON instead of NaN reaching the database.
   registerNumericParams(app);
 
+  // Every API answer names the web client build this server serves (finding
+  // 64), so an app left open across a deploy learns that an update is ready
+  // and can offer it. The build id is public (it is in the shell's
+  // <meta name="docturn-build">); nothing else is added.
+  app.use("/api", (req, res, next) => {
+    const serving = req.app.locals.webapp as { version?: () => string } | undefined;
+    if (serving && typeof serving.version === "function") {
+      try { res.setHeader("X-DocTurn-Build", serving.version()); } catch { /* not served */ }
+    }
+    next();
+  });
+
   registerRoutes(app);
 
   // Unknown API / WS paths answer with the SAME JSON shape every real route
