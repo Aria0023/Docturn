@@ -335,9 +335,16 @@ export const messages = pgTable("messages", {
   // Provenance of a forwarded message: where it came from and who wrote it.
   // NULL for an original message. Ids + a display name + a timestamp only.
   forwardedFrom: jsonb("forwarded_from").$type<ForwardedFrom | null>(),
+  // The sending device's own id for this message (POST /api/messaging/send
+  // clientMessageId). A repeat of the same send — a Retry after the answer was
+  // lost — returns the stored copy instead of storing it twice. Unique per
+  // sender within the organization; NULL for server-made messages.
+  clientMessageId: text("client_message_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   deletedAt: timestamp("deleted_at"),
 }, (t) => ({
+  // Send idempotency (finding 138); mirrored in server/db.ts.
+  clientId: uniqueIndex("messages_client_id_uniq").on(t.organizationId, t.senderId, t.clientMessageId),
   // Thread pages are keyset-paginated by id (A.CON-SHO-65); mirrored in server/db.ts.
   conversationPage: index("messages_conversation_id_idx").on(t.conversationId, t.id),
   // Per-organization usage counts (developer console); mirrored in server/db.ts.
@@ -2167,6 +2174,9 @@ export const groupMemberSchema = z.object({ userId: dbId });
 
 export const MESSAGE_PRIORITY = ["routine", "urgent", "stat"] as const;
 
+/** A client-generated message id: 8–80 letters, digits, "-" or "_". */
+export const CLIENT_MESSAGE_ID = z.string().regex(/^[A-Za-z0-9_-]{8,80}$/);
+
 export const sendMessageSchema = z.object({
   conversationId: dbId,
   // Empty allowed so a message can be attachment-only. The send route rejects a
@@ -2174,6 +2184,9 @@ export const sendMessageSchema = z.object({
   content: z.string().max(20_000).default(""),
   priority: z.enum(MESSAGE_PRIORITY).default("routine"),
   attachmentIds: z.array(dbId).max(10).optional(),
+  // The device's own id for this message, repeated on Retry: the server stores
+  // a message once per (sender, id) and answers a repeat with that message.
+  clientMessageId: CLIENT_MESSAGE_ID.optional(),
 });
 
 // Base64 upload of a single attachment (see the attachments route's mime

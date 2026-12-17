@@ -373,6 +373,10 @@ CREATE TABLE IF NOT EXISTS messages (
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'routine';
 -- Forwarding provenance ({messageId, senderId, senderName, conversationId, sentAt}); NULL = original.
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS forwarded_from JSONB;
+-- Send idempotency (finding 138): the device's own id for a message; a Retry
+-- with the same id returns the stored copy. NULLs never collide.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS client_message_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS messages_client_id_uniq ON messages(organization_id, sender_id, client_message_id);
 -- Thread pages are keyset-paginated by id within a conversation (A.CON-SHO-65).
 CREATE INDEX IF NOT EXISTS messages_conversation_id_idx ON messages(conversation_id, id);
 

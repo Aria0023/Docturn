@@ -18,7 +18,7 @@ import {
 import { appendAudit, logPhiAccess } from "../audit.js";
 import { requireModule, isModuleEnabled } from "../modules.js";
 import { currentUser, requireAuth } from "../rbac.js";
-import { sessionIsBorrowed } from "../auth.js";
+import { isUniqueViolation, sessionIsBorrowed } from "../auth.js";
 import { recordDelivered } from "../services/delivery.js";
 import { isDnd, resolveCovering } from "../services/escalation.js";
 import {
@@ -1661,20 +1661,46 @@ export function registerMessagingRoutes(app: Express) {
       return res.status(409).json({ error: "recipient_deactivated", userIds: deactivated });
     }
 
+    // A repeat of a send this server already stored (the device's Retry
+    // after the answer was lost — finding 138): the stored copy, 200, and no
+    // second alert. Only ever the CALLER's own message, in this conversation.
+    const clientMessageId = parsed.data.clientMessageId ?? null;
+    const replay = (prior: Message) => {
+      if (prior.conversationId !== convo.id) {
+        return res.status(409).json({ error: "client_message_id_reused" });
+      }
+      return res.status(200).json({ ...prior, replayed: true });
+    };
+    if (clientMessageId) {
+      const prior = await storage().getMessageByClientId(me.organizationId, me.id, clientMessageId);
+      if (prior) return replay(prior);
+    }
+
     // The message, its attachment links (only the uploader's own still-
     // unlinked attachments in this org are claimed) and every participant's
     // delivery row are ONE write: all of it, or none.
-    const message = await storage().createMessageDelivered(
-      {
-        conversationId: convo.id,
-        organizationId: me.organizationId,
-        senderId: me.id,
-        content: parsed.data.content,
-        priority: parsed.data.priority,
-      },
-      convo.participantIds,
-      parsed.data.attachmentIds?.length ? { ids: parsed.data.attachmentIds, uploaderId: me.id } : undefined,
-    );
+    let message: Message;
+    try {
+      message = await storage().createMessageDelivered(
+        {
+          conversationId: convo.id,
+          organizationId: me.organizationId,
+          senderId: me.id,
+          content: parsed.data.content,
+          priority: parsed.data.priority,
+          clientMessageId,
+        },
+        convo.participantIds,
+        parsed.data.attachmentIds?.length ? { ids: parsed.data.attachmentIds, uploaderId: me.id } : undefined,
+      );
+    } catch (err) {
+      // Two copies of the same send raced: the other one was stored first.
+      if (clientMessageId && isUniqueViolation(err)) {
+        const prior = await storage().getMessageByClientId(me.organizationId, me.id, clientMessageId);
+        if (prior) return replay(prior);
+      }
+      throw err;
+    }
 
     // DND forwarding, WS fan-out + push (see fanOutMessage).
     const forwardedTo = await fanOutMessage(me, convo, message, true);

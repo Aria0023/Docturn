@@ -1126,6 +1126,9 @@
       // A message that arrived without rows has, by definition, just arrived.
       unreadByMe: !mine && (hasRows ? !!own && !own.readAt : true),
       attachments: m.attachments || [],
+      // My own device's id for a message I sent (send idempotency): ties the
+      // stored copy to the outbox entry that sent it, whatever answer was lost.
+      clientId: mine ? (m.clientMessageId || null) : null,
       // Provenance of a forwarded message ({messageId, senderName, sentAt, ...}).
       forwardedFrom: m.forwardedFrom || null,
       // Per-recipient delivery state (group threads: "Seen by N · Acked by M").
@@ -1702,6 +1705,16 @@
   function mergeOutbox(convoId, serverMsgs) {
     var mine = outbox.filter(function (o) { return o.convoId === convoId && o.owner === meId; });
     if (!mine.length) return serverMsgs;
+    // The server stored it (its copy carries this entry's client id), even if
+    // the answer to the POST was lost: it is sent — never also "Not sent".
+    var landed = mine.filter(function (o) {
+      return o.clientId && serverMsgs.some(function (m) { return m.me && m.clientId === o.clientId; });
+    });
+    if (landed.length) {
+      outbox = outbox.filter(function (o) { return landed.indexOf(o) < 0; });
+      mine = mine.filter(function (o) { return landed.indexOf(o) < 0; });
+      if (!mine.length) return serverMsgs;
+    }
     var claimed = {};
     var extra = mine.filter(function (o) {
       if (o.status !== "sending") return true;
@@ -1740,7 +1753,9 @@
   function postOutbox(o) {
     o.status = "sending"; o.reason = null; o.at = o.at || Date.now();
     refreshOutbox(o.convoId);
-    var body = { conversationId: Number(o.convoId), content: o.text, priority: o.priority };
+    // The same client id on every attempt: a Retry after a lost answer is
+    // answered with the stored copy, never stored (and alerted) twice.
+    var body = { conversationId: Number(o.convoId), content: o.text, priority: o.priority, clientMessageId: o.clientId };
     var ids = o.attachments.map(function (a) { return a.id; }).filter(function (n) { return n != null; });
     if (ids.length) body.attachmentIds = ids;
     return api("POST", "/api/messaging/send", body).then(function (res) {
@@ -1771,13 +1786,29 @@
       }
       return { ok: true, message: res };
     }).catch(function (e) {
-      if (outbox.indexOf(o) < 0) return { ok: false };
+      // Already shown as sent: its stored copy arrived (live frame) meanwhile.
+      if (outbox.indexOf(o) < 0) return { ok: true, landed: true };
       o.status = "failed"; o.reason = sendFailure(e, o);
       if (moduleRefused(e)) refreshModulesAfterRefusal(); // stale priority chips go away
       refreshOutbox(o.convoId);
+      // The connection dropped: the server may have stored it before the answer
+      // was lost. Re-read this thread once; if its copy is there, the "Not
+      // sent" bubble goes away (mergeOutbox) and Retry is never needed.
+      if (o.reason.code === "offline") refreshThread(o.convoId);
       DT.set(function (s) { s.__toast = { tone: "rejected", title: "Message not sent", msg: o.reason.text.replace(/^Not sent — /, "") }; return s; });
       return { ok: false, reason: o.reason };
     });
+  }
+  // A per-message id this device makes up (random; never derived from the
+  // text). The server keeps one message per (sender, id).
+  function newClientMessageId() {
+    try { if (window.crypto && typeof window.crypto.randomUUID === "function") return "c-" + window.crypto.randomUUID(); } catch (e) { /* fall through */ }
+    var hex = "";
+    try {
+      var b = new Uint8Array(16); window.crypto.getRandomValues(b);
+      for (var i = 0; i < b.length; i++) hex += (b[i] < 16 ? "0" : "") + b[i].toString(16);
+    } catch (e) { hex = Date.now().toString(16) + Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2); }
+    return "c-" + hex.slice(0, 40);
   }
   function findOutbox(localId) { return outbox.find(function (o) { return o.localId === localId; }) || null; }
   // Retry a failed message as-is, or (when only its priority was refused) as routine.
@@ -3838,7 +3869,7 @@
       .filter(function (a) { return a.id != null; });
     if (!t && !atts.length) return Promise.resolve({ ok: false });
     var pri = priority === "stat" || priority === "urgent" ? priority : "routine";
-    var o = { localId: "local-" + (++outboxSeq) + "-" + Date.now(), owner: meId, convoId: id, text: t, priority: pri, attachments: atts, at: Date.now(), status: "sending", reason: null };
+    var o = { localId: "local-" + (++outboxSeq) + "-" + Date.now(), clientId: newClientMessageId(), owner: meId, convoId: id, text: t, priority: pri, attachments: atts, at: Date.now(), status: "sending", reason: null };
     outbox.push(o);
     DT.set(function (s) {
       s.conversations = (s.conversations || []).map(function (c) { return c.id === id && c.unread ? Object.assign({}, c, { unread: 0 }) : c; });
