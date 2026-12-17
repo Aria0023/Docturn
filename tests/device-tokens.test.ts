@@ -11,7 +11,7 @@ import { createTestApp, login, type TestContext } from "./helpers.js";
  */
 
 const sub = (n: string) =>
-  JSON.stringify({ endpoint: "https://push.example/send/" + n, expirationTime: null, keys: { p256dh: "BKey" + n, auth: "auth" + n } });
+  JSON.stringify({ endpoint: "https://fcm.googleapis.com/fcm/send/send/" + n, expirationTime: null, keys: { p256dh: "BKey" + n, auth: "auth" + n } });
 
 describe("device tokens (web push)", () => {
   let ctx: TestContext;

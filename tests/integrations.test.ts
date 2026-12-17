@@ -385,7 +385,7 @@ describe("integration switches are enforced server-side", () => {
   it("push off → no VAPID key, no device registration, and no delivery to that org's devices", async () => {
     const chenId = ctx.seedResult.userIds.chen!;
     const { agent: chen } = await login(ctx.app, { username: "chen" });
-    const sub = { endpoint: "https://push.example/e1", keys: { p256dh: "k", auth: "a" } };
+    const sub = { endpoint: "https://fcm.googleapis.com/fcm/send/e1", keys: { p256dh: "k", auth: "a" } };
     await chen.post("/api/mobile/device-tokens").send({ token: JSON.stringify(sub), platform: "webpush" }).expect(201);
     await (await director()).patch("/api/integrations/push").send({ enabled: false }).expect(200);
     expect((await chen.get("/api/push/vapid-key")).body).toEqual({ error: "module_disabled", module: "integration.push" });

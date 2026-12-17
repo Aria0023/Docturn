@@ -86,7 +86,27 @@ export interface PoolStats {
  * Overall status from measured facts only. "degraded" names each reason; the
  * route answers at all only while the process is up, so there is no "down".
  */
-export function assessHealth(input: { dbOk: boolean; api: ApiLatencySummary; pool: PoolStats | null }): {
+/** Plain names for the background jobs, for the console's issue lines. */
+const JOB_LABELS: Record<string, string> = {
+  "expiry": "Admission-request time-outs",
+  "autoclean": "Automatic clean-up",
+  "amion-sync": "Amion schedule sync",
+  "epic-sync": "Epic schedule sync",
+  "stat-escalation": "STAT re-alert and escalation",
+  "unread-reminder": "Unread-message reminders",
+  "retention": "Record retention purge",
+  "seat-snapshot": "Billing seat count",
+};
+
+export function assessHealth(input: {
+  dbOk: boolean;
+  api: ApiLatencySummary;
+  pool: PoolStats | null;
+  /** Background-job health in this process (server/services/job-leases.ts). */
+  jobs?: Array<{ name: string; stalled: boolean; overruns: number; lastOutcome: string | null }>;
+  /** Set when the trial database was found damaged and replaced at start-up. */
+  dbRecovery?: { at: string; keptAt: string | null } | null;
+}): {
   status: "operational" | "degraded";
   issues: string[];
 } {
@@ -98,6 +118,18 @@ export function assessHealth(input: { dbOk: boolean; api: ApiLatencySummary; poo
   }
   if (input.pool && input.pool.waiting > 0) {
     issues.push(`${input.pool.waiting} quer${input.pool.waiting === 1 ? "y" : "ies"} waiting for a database connection`);
+  }
+  for (const j of input.jobs ?? []) {
+    const label = JOB_LABELS[j.name] ?? j.name;
+    if (j.stalled) issues.push(`${label} is stuck: its current run has not finished in time`);
+    else if (j.lastOutcome === "overran") issues.push(`${label} had a run that did not finish in time (${j.overruns} since start)`);
+    else if (j.lastOutcome === "failed" || j.lastOutcome === "claim_failed") issues.push(`${label} failed on its last run`);
+  }
+  if (input.dbRecovery) {
+    issues.push(
+      `The database was found damaged at start-up and was replaced with a fresh demo database` +
+        (input.dbRecovery.keptAt ? " (the damaged copy was kept)" : "") + ". Earlier messages and patients are not in this one.",
+    );
   }
   return { status: issues.length ? "degraded" : "operational", issues };
 }

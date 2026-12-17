@@ -89,7 +89,9 @@ export async function runAutoClean(olderThanHours = 24): Promise<number> {
 
 export function startAutoCleanLoop(intervalMs = 3600_000, olderThanHours = 24) {
   if (cleanTimer) return;
-  cleanTimer = startLeasedInterval("autoclean", intervalMs, () => runAutoClean(olderThanHours));
+  // A boot run (finding 100): on a host that restarts more often than hourly
+  // the sweep would otherwise never run at all.
+  cleanTimer = startLeasedInterval("autoclean", intervalMs, () => runAutoClean(olderThanHours), { bootDelayMs: Math.min(60_000, intervalMs) });
 }
 
 export function stopAutoCleanLoop() {

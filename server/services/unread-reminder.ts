@@ -4,7 +4,7 @@ import { isModuleEnabled } from "../modules.js";
 import { storage, type DatabaseStorage } from "../storage.js";
 import { isDnd } from "./escalation.js";
 import { startLeasedInterval, type LeasedTimer } from "./job-leases.js";
-import { notificationDeps } from "./notifications.js";
+import { notificationDeps, pushInBackground } from "./notifications.js";
 
 /**
  * Unread-message reminder sweep (PerfectServe parity #5, module
@@ -69,7 +69,7 @@ export async function runUnreadReminderSweep(
         if (await isDnd(s, user.id)) continue;
         const oldest = await s.oldestUnreadFor(org.id, user.id, new Date(now.getTime() - every), respectDone);
         if (!oldest) continue;
-        await deps.push.send(user.id, { title: UNREAD_REMINDER_TITLE }).catch(() => {});
+        pushInBackground(user.id, { title: UNREAD_REMINDER_TITLE }, "unread-reminder");
         await s.markReminded(org.id, user.id, now);
         reminded++;
       }

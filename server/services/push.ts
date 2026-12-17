@@ -17,8 +17,9 @@ import { expoMessageFor, type ExpoPushMessage } from "./push-channels.js";
  * or patient data): Apple/Google/Expo don't sign BAAs for push content, so no
  * PHI may transit them. The app fetches the real content over TLS on open.
  *
- * Dead subscriptions (404/410 from the push service) are pruned so the token
- * store doesn't accumulate corpses.
+ * Dead subscriptions (404/410 from the push service, or 401/403 for one made
+ * under a previous push key) are pruned so the token store doesn't accumulate
+ * corpses. Every send is bounded by a timeout (PUSH_SEND_TIMEOUT_MS).
  */
 
 export interface PushSenders {
@@ -27,6 +28,64 @@ export interface PushSenders {
     payload: string,
   ) => Promise<unknown>;
   expoSend?: (messages: ExpoPushMessage[]) => Promise<unknown>;
+  /** Give up on one send after this long (default PUSH_SEND_TIMEOUT_MS, 5 s). */
+  timeoutMs?: number;
+}
+
+/**
+ * How long one push send may take before it is abandoned. A push service that
+ * accepts the connection and never answers must never hold up the caller —
+ * the STAT sweep, an admission request, a code activation (finding 83).
+ */
+export function pushSendTimeoutMs(): number {
+  const n = Number(process.env.PUSH_SEND_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : 5000;
+}
+
+/** Reject after `ms` — and stop holding the event loop when the send wins. */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const t = new Promise<never>((_, rej) => {
+    timer = setTimeout(() => rej(Object.assign(new Error("push send timed out"), { timedOut: true })), ms);
+    timer.unref?.();
+  });
+  return Promise.race([p, t]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * The push services a browser subscription can legitimately point at
+ * (Chrome/Edge/Android → FCM, Firefox → Mozilla autopush, Safari → Apple,
+ * legacy Edge → Windows WNS). Anything else — a loopback address, a private
+ * host, a listener that never answers — is refused at registration, so one
+ * signed-in user cannot point the server's alerting at an address of their
+ * choosing (finding 83).
+ */
+const WEB_PUSH_HOSTS: readonly RegExp[] = [
+  /^fcm\.googleapis\.com$/,
+  /^android\.googleapis\.com$/,
+  /^updates\.push\.services\.mozilla\.com$/,
+  /^(?:[a-z0-9-]+\.)*push\.apple\.com$/,
+  /^(?:[a-z0-9-]+\.)*notify\.windows\.com$/,
+];
+export function isAllowedWebPushEndpoint(endpoint: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:" || u.port !== "" || u.username || u.password) return false;
+  return WEB_PUSH_HOSTS.some((re) => re.test(u.hostname.toLowerCase()));
+}
+
+/** Is a stored web-push token a JSON subscription on a known push service? */
+export function isAllowedWebPushToken(token: string): boolean {
+  try {
+    const sub = JSON.parse(token) as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
+    return typeof sub.endpoint === "string" && isAllowedWebPushEndpoint(sub.endpoint);
+  } catch {
+    return false;
+  }
 }
 
 let vapidPublicKey: string | null = null;
@@ -76,14 +135,22 @@ export function getVapidPublicKey(): string | null {
 
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 
+let deadPruned = 0;
+/** How many refused / expired push addresses have been dropped since boot. */
+export function prunedPushTokenCount(): number {
+  return deadPruned;
+}
+
 export class LivePushTransport implements PushTransport {
   private readonly webPushSend: NonNullable<PushSenders["webPushSend"]>;
   private readonly expoSend: NonNullable<PushSenders["expoSend"]>;
+  private readonly timeoutMs: number | undefined;
 
   constructor(senders: PushSenders = {}) {
+    this.timeoutMs = senders.timeoutMs;
     this.webPushSend =
       senders.webPushSend ??
-      ((sub, payload) => webpush.sendNotification(sub, payload));
+      ((sub, payload) => webpush.sendNotification(sub, payload, { timeout: this.limit() }));
     this.expoSend =
       senders.expoSend ??
       (async (msgs) =>
@@ -93,9 +160,19 @@ export class LivePushTransport implements PushTransport {
           body: JSON.stringify(
             msgs.map((m) => ({ ...m, sound: "default" })),
           ),
+          signal: AbortSignal.timeout(this.limit()),
         }));
   }
 
+  private limit(): number {
+    return this.timeoutMs ?? pushSendTimeoutMs();
+  }
+
+  /**
+   * Every device is sent to at once, and each send is bounded by the timeout:
+   * one address that never answers neither delays this user's other devices
+   * nor holds the caller longer than the timeout.
+   */
   async send(userId: number, payload: { title: string }): Promise<void> {
     // Push switched off for the recipient's org (Settings → Integrations):
     // nothing leaves for Apple/Google/Expo. Tokens are kept, so switching it
@@ -103,31 +180,42 @@ export class LivePushTransport implements PushTransport {
     const user = await storage().getUserById(userId);
     if (!user || !(await pushAllowedForOrg(user.organizationId))) return;
     const tokens = await storage().listDeviceTokens(userId);
+    const ms = this.limit();
     const expoBatch: ExpoPushMessage[] = [];
+    const sends: Promise<unknown>[] = [];
     for (const t of tokens) {
       if (t.platform === "webpush") {
-        try {
-          const sub = JSON.parse(t.token) as webpush.PushSubscription;
-          await this.webPushSend(sub, JSON.stringify({ title: payload.title }));
-        } catch (err) {
-          const status = (err as { statusCode?: number }).statusCode;
-          if (status === 404 || status === 410) {
-            // Subscription expired/revoked — prune it.
-            await storage().deleteDeviceToken(userId, t.token).catch(() => {});
+        sends.push((async () => {
+          try {
+            const sub = JSON.parse(t.token) as webpush.PushSubscription;
+            await withTimeout(Promise.resolve().then(() => this.webPushSend(sub, JSON.stringify({ title: payload.title }))), ms);
+          } catch (err) {
+            const status = (err as { statusCode?: number }).statusCode;
+            // 404/410: the subscription expired or was revoked. 401/403: it
+            // was made under a push key this server no longer signs with (a
+            // key change), so it can never be delivered to again — the
+            // browser resubscribes under the current key on its next visit
+            // (findings 58/94). Ids only in the log.
+            if (status === 404 || status === 410 || status === 401 || status === 403) {
+              await storage().deleteDeviceToken(userId, t.token).catch(() => {});
+              deadPruned++;
+              console.warn(`[push] dropped a browser push address the push service refused (${status}); total dropped since start: ${deadPruned}`);
+            } else if ((err as { timedOut?: boolean }).timedOut) {
+              console.warn(`[push] a browser push address did not answer within ${ms} ms (user ${userId}); skipped`);
+            }
+            // Everything else: swallow + continue (graceful degradation).
           }
-          // Everything else: swallow + continue (graceful degradation).
-        }
+        })());
       } else if (t.platform === "expo") {
         expoBatch.push(expoMessageFor(t.token, payload.title));
       }
       // Unknown platforms (raw FCM/APNs) are future transports.
     }
     if (expoBatch.length) {
-      try {
-        await this.expoSend(expoBatch);
-      } catch {
+      sends.push(withTimeout(Promise.resolve().then(() => this.expoSend(expoBatch)), ms).catch(() => {
         /* graceful degradation */
-      }
+      }));
     }
+    await Promise.allSettled(sends);
   }
 }

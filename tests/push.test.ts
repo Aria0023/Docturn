@@ -13,7 +13,7 @@ describe("push notifications", () => {
   it("routes stored tokens to the right channel with content-free payloads", async () => {
     const chenId = ctx.seedResult.userIds.chen!;
     const { agent: chen } = await login(ctx.app, { username: "chen" });
-    const sub = { endpoint: "https://push.example/e1", keys: { p256dh: "k", auth: "a" } };
+    const sub = { endpoint: "https://fcm.googleapis.com/fcm/send/e1", keys: { p256dh: "k", auth: "a" } };
     await chen
       .post("/api/mobile/device-tokens")
       .send({ token: JSON.stringify(sub), platform: "webpush" })
@@ -49,7 +49,7 @@ describe("push notifications", () => {
   it("prunes web-push subscriptions the push service reports dead (410)", async () => {
     const chenId = ctx.seedResult.userIds.chen!;
     const { agent: chen } = await login(ctx.app, { username: "chen" });
-    const sub = { endpoint: "https://push.example/dead", keys: { p256dh: "k", auth: "a" } };
+    const sub = { endpoint: "https://fcm.googleapis.com/fcm/send/dead", keys: { p256dh: "k", auth: "a" } };
     await chen
       .post("/api/mobile/device-tokens")
       .send({ token: JSON.stringify(sub), platform: "webpush" })

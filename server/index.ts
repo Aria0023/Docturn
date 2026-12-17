@@ -6,7 +6,7 @@ import type { RequestHandler } from "express";
 import { createApp } from "./app.js";
 import { getRateLimitState, getSessionStoreState, resolveTrustProxy } from "./config.js";
 import { insecureIssuersAllowed } from "./sso/connection.js";
-import { initDbWithRecovery, withBootLock, type DbHandle } from "./db.js";
+import { DatabaseUnusableError, initDbWithRecovery, withBootLock, type DbHandle } from "./db.js";
 import { INSTANCE_ID } from "./instance.js";
 import { DatabaseStorage, setStorage } from "./storage.js";
 import {
@@ -31,7 +31,8 @@ import { startSeatSnapshotLoop } from "./billing/seats.js";
 import { initWebPush, LivePushTransport } from "./services/push.js";
 import { configureNotifications } from "./services/notifications.js";
 import { initBus } from "./services/bus.js";
-import { releaseInstanceLeases, stopAllLeasedTimers } from "./services/job-leases.js";
+import { releaseDeadHolderLeases, releaseInstanceLeases, stopAllLeasedTimers } from "./services/job-leases.js";
+import { startupProblemSentence, StartupRefusal, operatorAccountExists } from "./startup.js";
 import { installGracefulShutdown } from "./shutdown.js";
 import { attachWebSocket } from "./ws/index.js";
 import { installLogScrubber, loggableError } from "./log-safe.js";
@@ -142,6 +143,16 @@ async function main() {
     console.error("[db] seed/ensure failed:", e);
   }
 
+  // A real-patient server with no operator account answers "ok" on every
+  // health check while nobody can ever sign in to create a hospital
+  // (finding 101). Refuse to start, and say how to fix it.
+  if (!synthetic && !(await operatorAccountExists(new DatabaseStorage(handle.db)))) {
+    throw new StartupRefusal(
+      "No operator account exists, so nobody could sign in to set up a hospital. " +
+        "Set PLATFORM_ADMIN_PASSWORD to a strong password of at least 12 characters and start the server again — the operator account `dev` is created from it.",
+    );
+  }
+
   // Which peers' X-Forwarded-* headers to believe. Default: a reverse proxy on
   // THIS host (loopback) — Caddy in production, cloudflared/ngrok in dev. A hop
   // count would let any direct client forge its address (and so its rate-limit
@@ -184,6 +195,9 @@ async function main() {
     closeDb: () => handle.close(),
   });
 
+  // Leases a crashed predecessor left behind are taken over now, so the jobs
+  // run at once instead of waiting out a dead process (finding 100).
+  await releaseDeadHolderLeases().catch((e) => console.error("[jobs] could not check for leases left by a stopped process", (e as Error)?.message ?? e));
   // Every loop below fires on every instance but RUNS on one: each tick
   // claims its row in job_leases first (server/services/job-leases.ts).
   startExpiryLoop();
@@ -279,6 +293,11 @@ function dbBootNotes(h: DbHandle): string[] {
 }
 
 main().catch((err) => {
-  console.error("Fatal startup error:", err);
+  // One plain sentence first, so the cause is readable without an engineer
+  // (finding 101); the technical detail follows on its own line.
+  console.error("\nDocTurn did not start: " + startupProblemSentence(err) + "\n");
+  if (!(err instanceof StartupRefusal) && !(err instanceof DatabaseUnusableError)) {
+    console.error("Technical detail:", loggableError(err));
+  }
   process.exit(1);
 });

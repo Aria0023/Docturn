@@ -3,7 +3,7 @@ import { storage } from "../storage.js";
 import { appendAudit } from "../audit.js";
 import { getNotificationProfile } from "../config.js";
 import { isModuleEnabled } from "../modules.js";
-import { notificationDeps } from "./notifications.js";
+import { notificationDeps, pushInBackground } from "./notifications.js";
 import { startLeasedInterval, type LeasedTimer } from "./job-leases.js";
 import { smsAllowedForOrg } from "../integrations/gates.js";
 import {
@@ -193,9 +193,9 @@ export async function runStatEscalationSweep(
         userId: row.userId,
         at: realertedAt.toISOString(),
       });
-      await deps.push
-        .send(row.userId, { title: "STAT message awaiting your acknowledgement" })
-        .catch(() => {});
+      // Never awaited: one push address that never answers must not stall
+      // the sweep for every other hospital's STAT (finding 83).
+      pushInBackground(row.userId, { title: "STAT message awaiting your acknowledgement" }, "escalation");
       realerted++;
     }
 
@@ -285,9 +285,7 @@ export async function runStatEscalationSweep(
           // NEVER through MESSAGE_ACK: nobody acknowledged anything, and a
           // covering provider who is a thread member already has a delivery
           // row a client would stamp "acknowledged" (A.CON-MIN-18).
-          await deps.push
-            .send(coveringId, { title: "Escalated STAT message needs attention" })
-            .catch(() => {});
+          pushInBackground(coveringId, { title: "Escalated STAT message needs attention" }, "escalation");
           escalated++;
         }
       }

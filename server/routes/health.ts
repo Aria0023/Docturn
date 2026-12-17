@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import { sql } from "drizzle-orm";
-import { getDb, getHandle } from "../db.js";
+import { getDb, getHandle, lastDbRecovery } from "../db.js";
+import { jobHealth } from "../services/job-leases.js";
 import { isShuttingDown } from "../shutdown.js";
 
 export function registerHealthRoutes(app: Express) {
@@ -26,6 +27,11 @@ export function registerHealthRoutes(app: Express) {
       //               trusted X-Forwarded-Proto). In production the session
       //               cookie is Secure, so if a curl through the proxy shows
       //               false here, logins will be refused (insecure_transport).
+      // Background jobs whose current run is stuck (finding 83) and a damaged
+      // trial database replaced at start-up (finding 141) are reported here
+      // rather than hidden behind ok:true. Job names and a time only.
+      const stalledJobs = jobHealth().filter((j) => j.stalled).map((j) => j.name);
+      const rec = lastDbRecovery();
       res.json({
         ok: true,
         db: "up",
@@ -33,6 +39,8 @@ export function registerHealthRoutes(app: Express) {
         storage: h.storage,
         durable: h.durable,
         secure: req.secure,
+        jobs: stalledJobs.length ? { ok: false, stalled: stalledJobs } : { ok: true },
+        ...(rec ? { replacedDamagedDatabaseAt: rec.at } : {}),
       });
     } catch {
       res.status(503).json({ ok: false, db: "down" });

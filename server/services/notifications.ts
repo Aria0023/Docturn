@@ -62,6 +62,23 @@ export function notificationDeps(): NotificationDeps {
 }
 
 /**
+ * Send a content-free push WITHOUT waiting for it. Every alerting path (the
+ * STAT sweep, an admission request, a code activation, the unread reminder)
+ * uses this: a push service that never answers must never hold up the request
+ * or the sweep that asked for it (finding 83). Failures are logged by kind
+ * only (the transport bounds each send with its own timeout).
+ */
+export function pushInBackground(userId: number, payload: { title: string }, from = "notify"): void {
+  let p: Promise<void>;
+  try {
+    p = Promise.resolve(deps.push.send(userId, payload));
+  } catch (err) {
+    p = Promise.reject(err);
+  }
+  p.catch((err) => console.error(`[${from}] push failed`, (err as Error)?.message ?? err));
+}
+
+/**
  * Tell every client in the org that assignment state changed (accept / reject /
  * reassign / cancel / expire / create), so the ER's sent board, the director's
  * board and hospitalists' pending lists all re-hydrate to the new truth. The
@@ -148,13 +165,7 @@ export async function notifyAssignment(
   }
 
   // 2. Content-free push wake-up (no PHI).
-  for (const userId of targetUserIds) {
-    try {
-      await deps.push.send(userId, { title: "New assignment" });
-    } catch (err) {
-      console.error("[notify] push failed", err);
-    }
-  }
+  for (const userId of targetUserIds) pushInBackground(userId, { title: "New assignment" });
 
   // 3 & 4. Schedule ack-gated escalation per the org delivery profile.
   const profile = await getNotificationProfile(assignment.organizationId);

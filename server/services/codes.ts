@@ -15,7 +15,7 @@ import type {
 import { getNotificationProfile } from "../config.js";
 import { smsAllowedForOrg } from "../integrations/gates.js";
 import { isDnd, resolveCovering } from "./escalation.js";
-import { notificationDeps } from "./notifications.js";
+import { notificationDeps, pushInBackground } from "./notifications.js";
 
 /**
  * Code protocols: Code Stroke, Code STEMI and whatever else a hospital runs
@@ -201,14 +201,8 @@ async function alertUsers(userIds: number[], act: Pick<CodeActivation, "id" | "p
   } catch (err) {
     console.error("[codes] ws alert failed", err);
   }
-  for (const userId of userIds) {
-    try {
-      // The protocol's name only — never the patient.
-      await push.send(userId, { title: `${act.protocolName} activated` });
-    } catch (err) {
-      console.error("[codes] push failed", err);
-    }
-  }
+  // The protocol's name only — never the patient. Never awaited (finding 83).
+  for (const userId of userIds) pushInBackground(userId, { title: `${act.protocolName} activated` }, "codes");
 }
 
 /** Tell every open screen in the org to re-read the codes (ids only). */

@@ -89,8 +89,15 @@ fi
 # Hospital integration credentials (Settings → Integrations) are encrypted with
 # INTEGRATION_KEY; without a usable key the app refuses to store them.
 IK=$(sed -n 's/^INTEGRATION_KEY="\(.*\)"$/\1/p' "$TMP")
+# A real-patient instance (SYNTHETIC_DATA not "true") refuses to START without
+# it (server/phi-preflight.ts), so a missing key here would only become a
+# restart loop: stop now with the fix instead (finding 101).
 if [[ -z "$IK" ]]; then
-  echo "WARNING: INTEGRATION_KEY is not in SSM — hospitals cannot save Amion/Epic credentials (put /docturn/prod/INTEGRATION_KEY as a SecureString: openssl rand -hex 32)." >&2
+  if grep -q '^SYNTHETIC_DATA="true"$' "$TMP"; then
+    echo "WARNING: INTEGRATION_KEY is not in SSM — hospitals cannot save Amion/Epic credentials (put /docturn/prod/INTEGRATION_KEY as a SecureString: openssl rand -hex 32)." >&2
+  else
+    die "INTEGRATION_KEY is not in SSM — a real-patient server will not start without it. Put /docturn/prod/INTEGRATION_KEY as a SecureString (openssl rand -hex 32)."
+  fi
 elif [[ ! "$IK" =~ ^[0-9a-fA-F]{64}$ && ${#IK} -lt 32 ]]; then
   die "INTEGRATION_KEY must be 64 hex chars or at least 32 characters (openssl rand -hex 32)"
 fi

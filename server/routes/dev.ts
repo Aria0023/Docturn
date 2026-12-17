@@ -40,7 +40,7 @@ import {
   PROCESS_STARTED_AT,
   type PoolStats,
 } from "../services/request-metrics.js";
-import { getDb, getHandle } from "../db.js";
+import { getDb, getHandle, lastDbRecovery } from "../db.js";
 import { liveHubBus, liveSocketStats } from "../ws/index.js";
 import { ssoRequiredForOrg } from "./sso.js";
 import { storage } from "../storage.js";
@@ -48,7 +48,7 @@ import { sql } from "drizzle-orm";
 import { INSTANCE_ID } from "../instance.js";
 import { getRateLimitState, getSessionStoreState } from "../config.js";
 import { getBus } from "../services/bus.js";
-import { JOB_NAMES, leasedTimers } from "../services/job-leases.js";
+import { JOB_NAMES, jobHealth, leasedTimers } from "../services/job-leases.js";
 import { isShuttingDown } from "../shutdown.js";
 
 /**
@@ -1175,7 +1175,8 @@ export function registerDevRoutes(app: Express) {
           }
         : null;
       const api = apiLatencySummary();
-      const { status, issues } = assessHealth({ dbOk, api, pool });
+      const jobs = jobHealth();
+      const { status, issues } = assessHealth({ dbOk, api, pool, jobs, dbRecovery: lastDbRecovery() });
       res.json({
         status,
         issues,
@@ -1187,6 +1188,7 @@ export function registerDevRoutes(app: Express) {
         database: { ok: dbOk, roundTripMs: dbOk ? roundTripMs : null, storage: h.storage, pool },
         api,
         websocket: liveSocketStats(),
+        jobs,
       });
     },
   );

@@ -3,7 +3,7 @@ import { deviceTokenSchema } from "@shared/schema";
 import { logPhiAccess } from "../audit.js";
 import { currentUser, requireAuth } from "../rbac.js";
 import { storage } from "../storage.js";
-import { getVapidPublicKey } from "../services/push.js";
+import { getVapidPublicKey, isAllowedWebPushToken } from "../services/push.js";
 
 /**
  * Mobile endpoints: the caller's own org (safe fields only), compact
@@ -68,6 +68,11 @@ export function registerMobileRoutes(app: Express) {
     const me = currentUser(req);
     const parsed = deviceTokenSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "validation_error" });
+    // A browser subscription must point at a real push service — never an
+    // address of the caller's choosing (finding 83).
+    if (parsed.data.platform === "webpush" && !isAllowedWebPushToken(parsed.data.token)) {
+      return res.status(400).json({ error: "validation_error", message: "Not a push-service address." });
+    }
     await storage().upsertDeviceToken({
       organizationId: me.organizationId,
       userId: me.id,

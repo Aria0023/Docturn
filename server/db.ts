@@ -76,13 +76,29 @@ export function setHandle(h: DbHandle): void {
   handle = h;
 }
 
+let dbRecovery: { at: string; keptAt: string | null } | null = null;
 /**
- * Open the database and apply the schema, self-healing a corrupted on-disk
- * PGlite store. A hard kill of the dev server can leave ./.pglite in a state
- * where PGlite's WASM aborts on init ("_pg_initdb"), which previously made the
- * server fail to boot entirely. For the in-process dev database we recover by
- * deleting the directory and recreating it; the caller reseeds. Real Postgres
- * (DATABASE_URL) is never auto-wiped.
+ * Set when this process found its on-disk trial database damaged at start-up
+ * and replaced it (finding 141). The console and /api/health say so for the
+ * life of the process — it is never silent.
+ */
+export function lastDbRecovery(): { at: string; keptAt: string | null } | null {
+  return dbRecovery;
+}
+
+/** Thrown at start-up when the database cannot be opened and must not be replaced. */
+export class DatabaseUnusableError extends Error {}
+
+/**
+ * Open the database and apply the schema, recovering a damaged on-disk PGlite
+ * store on a SYNTHETIC (demo / trial) instance only. A hard kill of the dev
+ * server can leave ./.pglite in a state where PGlite's WASM aborts on init
+ * ("_pg_initdb"). Recovery MOVES the damaged directory aside to
+ * `<dir>.damaged-<timestamp>` (never deletes it), logs the kept path at error
+ * level, and records the event for /api/health and the console; the caller
+ * reseeds the demo. On a real-patient instance (SYNTHETIC_DATA=false) nothing
+ * is ever replaced: start-up stops with a plain explanation. Real Postgres
+ * (DATABASE_URL) is never touched.
  */
 export async function initDbWithRecovery(): Promise<{ handle: DbHandle; recovered: boolean }> {
   const dir = process.env.DATABASE_URL ? undefined : (process.env.PGLITE_DIR ?? "./.pglite");
@@ -113,11 +129,33 @@ export async function initDbWithRecovery(): Promise<{ handle: DbHandle; recovere
     return { handle: h, recovered: false };
   } catch (err) {
     if (!dir) throw err; // real Postgres — don't touch the user's data
-    console.error("[db] dev database is corrupt or schema-stale — recovering by recreating " + dir + ":", err);
     try { await handle?.close(); } catch { /* the corrupt handle may throw on close */ }
     resetHandle();
-    const { rm } = await import("node:fs/promises");
-    await rm(dir, { recursive: true, force: true });
+    if (process.env.SYNTHETIC_DATA === "false") {
+      throw new DatabaseUnusableError(
+        `The database in ${dir} could not be opened (it may be damaged, or from a different version). ` +
+          "This is a real-patient instance, so it was left exactly as it is and the server did not start. " +
+          "Restore it from a backup, or move it aside yourself, then start again.",
+      );
+    }
+    const { rename, stat } = await import("node:fs/promises");
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    let keptAt: string | null = `${dir}.damaged-${stamp}`;
+    try {
+      await stat(dir);
+      await rename(dir, keptAt);
+    } catch {
+      keptAt = null; // nothing on disk to keep (or it could not be moved)
+    }
+    dbRecovery = { at: new Date().toISOString(), keptAt };
+    console.error(
+      "[db] ============================================================\n" +
+        `[db] THE DEMO DATABASE IN ${dir} COULD NOT BE OPENED AND HAS BEEN REPLACED.\n` +
+        (keptAt ? `[db] The damaged copy was kept at ${keptAt} — nothing was deleted.\n` : "") +
+        "[db] A fresh demo database is being created; earlier messages and patients are not in it.\n" +
+        "[db] ============================================================",
+      (err as Error)?.message ?? err,
+    );
     const h = getHandle();
     await h.ensureSchema();
     return { handle: h, recovered: true };

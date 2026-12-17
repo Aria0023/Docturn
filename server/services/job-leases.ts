@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import { INSTANCE_ID } from "../instance.js";
 import { storage } from "../storage.js";
 
@@ -73,6 +74,30 @@ export async function runLeasedTick(
   }
 }
 
+/**
+ * Per-job health in this process (finding 83): when each job last finished a
+ * tick, how it ended, and how many ticks overran their interval and were
+ * abandoned. Read by /api/health and the developer console, so a stalled job
+ * is visible instead of silently "operational".
+ */
+export interface JobHealth {
+  name: JobName;
+  intervalMs: number;
+  lastOutcome: TickOutcome | "overran" | null;
+  lastRanAt: string | null;
+  lastSuccessAt: string | null;
+  overruns: number;
+  /** A tick is in progress and has run longer than its interval. */
+  stalled: boolean;
+}
+const health = new Map<JobName, JobHealth & { startedAt: number | null }>();
+export function jobHealth(): JobHealth[] {
+  const now = Date.now();
+  return [...health.values()]
+    .map(({ startedAt, ...h }) => ({ ...h, stalled: startedAt != null && now - startedAt > h.intervalMs }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export interface LeasedTimer {
   name: JobName;
   stop(): void;
@@ -93,14 +118,46 @@ export function startLeasedInterval(
 ): LeasedTimer {
   const existing = active.get(name);
   if (existing) return existing;
+  const h: JobHealth & { startedAt: number | null } = { name, intervalMs, lastOutcome: null, lastRanAt: null, lastSuccessAt: null, overruns: 0, stalled: false, startedAt: null };
+  health.set(name, h);
+  // Each run gets a generation: a run abandoned by the watchdog may still
+  // settle later, and must not then clear the guard of the run after it.
+  let generation = 0;
   let running = false;
   const fire = () => {
     if (running) return; // never two overlapping runs in one process
     running = true;
+    const mine = ++generation;
+    h.startedAt = Date.now();
+    // Watchdog: a tick that never finishes (a hung network call inside it)
+    // used to block every later tick of this job for the life of the process
+    // — the STAT sweep stopped for every hospital (finding 83). After one full
+    // interval the run is abandoned (its lease has lapsed by then too), the
+    // overrun is logged and counted, and the next tick runs on schedule.
+    const watchdog = setTimeout(() => {
+      if (generation !== mine || !running) return;
+      h.overruns++;
+      h.lastOutcome = "overran";
+      console.error(`[jobs] ${name} tick did not finish within ${intervalMs} ms; abandoned so the next tick can run (overruns since start: ${h.overruns})`);
+      running = false;
+      h.startedAt = null;
+    }, intervalMs);
+    watchdog.unref?.();
     runLeasedTick(name, intervalMs, tick, opts.holder)
-      .then((o) => opts.onOutcome?.(o))
+      .then((o) => {
+        if (generation === mine) {
+          h.lastOutcome = o;
+          h.lastRanAt = new Date().toISOString();
+          if (o === "ran" || o === "skipped") h.lastSuccessAt = h.lastRanAt;
+        }
+        opts.onOutcome?.(o);
+      })
       .finally(() => {
-        running = false;
+        clearTimeout(watchdog);
+        if (generation === mine) {
+          running = false;
+          h.startedAt = null;
+        }
       });
   };
   const interval = setInterval(fire, intervalMs);
@@ -127,6 +184,37 @@ export function leasedTimers(): JobName[] {
 /** Stop every timer (graceful shutdown). */
 export function stopAllLeasedTimers(): void {
   for (const t of [...active.values()]) t.stop();
+}
+
+/**
+ * At boot: give back leases a previous, now-dead process left behind, so the
+ * jobs run at once instead of waiting out the dead holder's lease (finding
+ * 100). Only holders this process can PROVE are gone are released: its own id
+ * (a platform-assigned id that survived the restart — the old process is this
+ * one's predecessor), or this host's `<host>-<pid>-…` id whose pid no longer
+ * exists. A live sibling instance is never touched.
+ */
+export async function releaseDeadHolderLeases(selfId: string = INSTANCE_ID): Promise<number> {
+  const now = Date.now();
+  const host = hostname().slice(0, 40);
+  const dead = new Set<string>();
+  for (const l of await storage().listJobLeases()) {
+    if (new Date(l.leaseUntil).getTime() <= now || !l.holder) continue;
+    if (l.holder === selfId) { dead.add(l.holder); continue; }
+    const m = l.holder.startsWith(host + "-") ? /^(\d+)-[0-9a-f]{8}$/.exec(l.holder.slice(host.length + 1)) : null;
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (pid === process.pid) continue;
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ESRCH") dead.add(l.holder);
+    }
+  }
+  let n = 0;
+  for (const holder of dead) n += await storage().releaseJobLeases(holder);
+  if (n) console.log(`[jobs] took over ${n} background-job lease(s) left by a process that is no longer running`);
+  return n;
 }
 
 /** Give back every lease this instance holds (graceful shutdown). */

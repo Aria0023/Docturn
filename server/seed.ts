@@ -536,6 +536,9 @@ async function ensureDemoUsers(
  * databases seeded before the platform org existed (it migrates the legacy
  * in-tenant `dev` account out into the platform org).
  */
+/** Platform-org setting: a salted hash of the PLATFORM_ADMIN_PASSWORD value last applied. */
+const ADMIN_PW_APPLIED_KEY = "platformAdminPasswordApplied";
+
 export async function ensurePlatform(storage: DatabaseStorage): Promise<boolean> {
   let changed = false;
   let platform = await storage.getOrganizationByCode(PLATFORM_ORG.code);
@@ -565,11 +568,21 @@ export async function ensurePlatform(storage: DatabaseStorage): Promise<boolean>
     // account, so honour it even when the account already exists. Without this
     // the variable silently did nothing on any already-seeded database (every
     // persistent deployment after its first boot): the operator sets the secret,
-    // redeploys, and still cannot sign in — with no clue why. Aligning the
-    // stored hash with the configured secret is the opposite of a silent
-    // rotation: it is the operator's own value, applied where they asked.
+    // redeploys, and still cannot sign in — with no clue why.
+    //
+    // But it is applied ONCE per value (finding 90): a salted hash of the
+    // value last applied is kept, and while the setting still holds that same
+    // value a restart leaves the account alone — so a password the operator
+    // then changes in the app is not put back at every deploy. A NEW value in
+    // the setting is applied (once); PLATFORM_ADMIN_PASSWORD_RESET=1 re-applies
+    // the current one on purpose (a forgotten password).
     if (strongEnvPassword) {
+      const applied = (await storage.getOrgSetting(platform.id, ADMIN_PW_APPLIED_KEY)) as string | null;
+      const sameValueAsLastApplied = typeof applied === "string" && applied && (await verifyPassword(envPassword, applied));
+      const forceReset = /^(1|true|yes)$/i.test(process.env.PLATFORM_ADMIN_PASSWORD_RESET ?? "");
+      if (sameValueAsLastApplied && !forceReset) return changed;
       const alreadyCurrent = await verifyPassword(envPassword, dev.passwordHash);
+      await storage.setOrgSetting(platform.id, ADMIN_PW_APPLIED_KEY, await hashPassword(envPassword), null as unknown as number);
       if (!alreadyCurrent) {
         // A credential rotation: stamp passwordChangedAt so any session that
         // survived the restart (a shared store) is invalidated like any other
@@ -617,6 +630,9 @@ export async function ensurePlatform(storage: DatabaseStorage): Promise<boolean>
   // Outside the gate (local/dev synthetic instances) fall back to the demo
   // password so `npm run dev` keeps working with zero configuration.
   const rootPassword = envPassword || demoPassword();
+  if (envPassword) {
+    await storage.setOrgSetting(platform.id, ADMIN_PW_APPLIED_KEY, await hashPassword(envPassword), null as unknown as number);
+  }
   await storage.createUser({
     organizationId: platform.id,
     username: "dev",

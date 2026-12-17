@@ -325,7 +325,9 @@ let timer: LeasedTimer | null = null;
 /** Hourly; each tick claims the "retention" lease first (one instance purges). */
 export function startRetentionLoop(intervalMs = 3600_000) {
   if (timer) return;
-  timer = startLeasedInterval("retention", intervalMs, () => runMessageRetentionSweep());
+  // A boot run (finding 100): a host that restarts more often than hourly
+  // would otherwise never purge.
+  timer = startLeasedInterval("retention", intervalMs, () => runMessageRetentionSweep(), { bootDelayMs: Math.min(90_000, intervalMs) });
 }
 export function stopRetentionLoop() {
   if (timer) {
