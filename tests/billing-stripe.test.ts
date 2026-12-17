@@ -456,12 +456,16 @@ describe("the integration card", () => {
     await dev.patch(`/api/dev/modules/${ctx.seedResult.orgId}`).send({ id: "billing", enabled: true }).expect(200);
     await dev.patch(`/api/dev/modules/${ctx.seedResult.orgId}`).send({ id: "billing.stripe", enabled: true }).expect(200);
     invalidateModules();
+    // Stripe is DocTurn's own invoicing, not a hospital's integration
+    // (finding 134): a director gets "not found"; the operator tests it.
     const { agent: director } = await login(ctx.app, { username: "director" });
-    const ok = await director.post("/api/integrations/stripe/test").expect(200);
+    await director.post("/api/integrations/stripe/test").expect(404);
+    const url = `/api/integrations/stripe/test?orgId=${ctx.seedResult.orgId}`;
+    const ok = await dev.post(url).expect(200);
     expect(ok.body.ok, JSON.stringify(ok.body).slice(0, 200)).toBe(true);
 
     process.env.STRIPE_SECRET_KEY = ["sk", "test", "wrongkey000000000000"].join("_");
-    const bad = await director.post("/api/integrations/stripe/test").expect(200);
+    const bad = await dev.post(url).expect(200);
     expect(bad.body.ok).toBe(false);
     // The message relays Stripe's own words about the REQUEST, never the key.
     expect(String(bad.body.message)).not.toContain("sk_");

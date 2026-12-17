@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import supertest from "supertest";
 import { createApp } from "../server/app.js";
-import { ACCOUNT_RATE_LIMIT, REGISTER_RATE_LIMIT, getRateLimitState } from "../server/config.js";
+import { ACCOUNT_IP_RATE_LIMIT, REGISTER_RATE_LIMIT, getRateLimitState } from "../server/config.js";
 import { createTestApp, DEV_PASSWORD, type TestContext } from "./helpers.js";
 
 /**
@@ -67,9 +67,10 @@ describe("limiter store selection", () => {
     expect(getRateLimitState()).toMatchObject({ enabled: true, store: "database" });
     const wrong = (app: typeof a) =>
       supertest(app).post("/api/login").send({ orgCode: "ISPN", username: "chen", password: "not-it" });
-    const half = Math.floor(ACCOUNT_RATE_LIMIT.max / 2);
+    // From one address the per-account-and-address budget binds first.
+    const half = Math.floor(ACCOUNT_IP_RATE_LIMIT.max / 2);
     for (let i = 0; i < half; i++) expect((await wrong(a)).status).toBe(401);
-    for (let i = half; i < ACCOUNT_RATE_LIMIT.max; i++) expect((await wrong(b)).status).toBe(401);
+    for (let i = half; i < ACCOUNT_IP_RATE_LIMIT.max; i++) expect((await wrong(b)).status).toBe(401);
     // The budget is spent across both instances: the next guess, on either, is refused.
     const blockedOnA = await wrong(a);
     expect(blockedOnA.status).toBe(429);

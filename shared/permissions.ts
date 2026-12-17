@@ -77,11 +77,18 @@ export const CAPABILITIES: readonly CapabilityDef[] = [
     routes: [{ method: "PATCH", path: "/api/assignments/:id/cancel", modules: ["routing.assignments"] }],
   },
   {
-    id: "patient.boardEdit", group: "Admissions & patients", label: "Edit or remove a patient on the board",
-    does: "Change a patient row on the patient board, or take it off.",
-    roles: ["director", "er_director"],
+    id: "patient.boardEdit", group: "Admissions & patients", label: "Edit a patient's details",
+    does: "Change a patient row on the patient board. An ER physician only corrects room, complaint and ESI on their own patient while its request is still waiting.",
+    roles: ["director", "er_director", "er_doctor"],
     routes: [
       { method: "PATCH", path: "/api/patients/:id" },
+    ],
+  },
+  {
+    id: "patient.boardRemove", group: "Admissions & patients", label: "Remove a patient from the board",
+    does: "Take a patient row off the patient board.",
+    roles: ["director", "er_director"],
+    routes: [
       { method: "DELETE", path: "/api/patients/:id" },
     ],
   },

@@ -139,10 +139,16 @@ describe("demo leftovers stay on the demo (findings 84, 85, 86, 97)", () => {
   });
 
   it("97: the operator console has no 'Demo access' page on a real deployment", async () => {
-    const real = await boot({ synthetic: false, as: "developer" });
+    // The owner's console offers Demo access from its Settings page.
+    // The console's own data is not under test here: its reads answer 503.
+    const DEV_DOWN = (p: string) => p.startsWith("/api/dev/") ? { status: 503, body: {} } : undefined;
+    const real = await boot({ synthetic: false, as: "developer", routes: DEV_DOWN });
+    real.w.DT.actions.setNav("owner-settings");
+    await until(() => /Your account and this device/.test(real.text()), 4000, "owner settings (real)");
     expect(real.text()).not.toMatch(/Demo access/);
-    const demo = await boot({ synthetic: true, as: "developer" });
-    expect(demo.text()).toMatch(/Demo access/);
+    const demo = await boot({ synthetic: true, as: "developer", routes: DEV_DOWN });
+    demo.w.DT.actions.setNav("owner-settings");
+    await until(() => /Demo access/.test(demo.text()), 4000, "Demo access on the demo");
   });
 });
 

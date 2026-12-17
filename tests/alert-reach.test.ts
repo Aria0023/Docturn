@@ -13,7 +13,7 @@ let ctx: TestContext;
 beforeEach(async () => { ctx = await createTestApp(); });
 afterEach(async () => { vi.restoreAllMocks(); await ctx.handle.close(); });
 
-const SUB = (n: string) => JSON.stringify({ endpoint: "https://push.example/" + n, keys: { p256dh: "k", auth: "a" } });
+const SUB = (n: string) => JSON.stringify({ endpoint: "https://fcm.googleapis.com/fcm/send/" + n, keys: { p256dh: "k", auth: "a" } });
 
 describe("alert reachability", () => {
   it("a clinician's own status: none until a push-capable device is registered", async () => {
