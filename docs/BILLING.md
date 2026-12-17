@@ -462,7 +462,8 @@ the renewal date. Instead, per invoice: ensure a **Customer** for the hospital
 (remembered on the contract), create one **Invoice Item** per line of our
 invoice, create a Stripe **Invoice** with `collection_method: "send_invoice"`
 and `days_until_due` from the contract — the ACH / PO / net-30 path hospitals
-actually use — and finalize it.
+actually use — and finalize it. An invoice with a payment already recorded on it is not sent
+(`409 has_payments`): Stripe would ask for the whole total again.
 
 ### What is sent, and why it is not PHI
 

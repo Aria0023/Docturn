@@ -1274,6 +1274,10 @@ export function registerDevBillingRoutes(app: Express) {
     }
     if (inv.status !== "issued") return res.status(409).json({ error: "not_issued", status: inv.status });
     if (inv.stripeInvoiceId) return res.status(409).json({ error: "already_pushed", stripeInvoiceId: inv.stripeInvoiceId });
+    // Stripe would ask for the whole total; part of it has already arrived.
+    if ((inv.paidCents ?? 0) > 0) {
+      return res.status(409).json({ error: "has_payments", message: "A payment is already recorded on this invoice, so Stripe would ask for the whole amount again. Collect the balance by hand." });
+    }
 
     const org = await storage().getOrganization(inv.organizationId);
     const contract = await storage().getOrgContract(inv.organizationId);

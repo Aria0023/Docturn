@@ -279,7 +279,7 @@ function BillingSettings() {
       <Card>
         <BillTitle icon="receipt" title="Billing" sub="Switched off for your organization" />
         <BillNote tone="plain" icon="circle-pause" attr="data-billing-module-off">
-          Billing is not switched on for this organization. Nothing is billed and nothing here is served — ask DocTurn if you expected to see it.
+          Billing is not switched on for this organization, so this screen shows nothing — ask DocTurn if you expected to see your plan or invoices here.
         </BillNote>
       </Card>
       </>
