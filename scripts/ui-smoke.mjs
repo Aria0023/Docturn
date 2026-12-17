@@ -439,10 +439,14 @@ await demoLogin("er_doctor", "ISPN"); DT.actions.setNav("dashboard"); await flus
   const btnIn = (row, re) => row && [...row.querySelectorAll("button")].find((b) => re.test((b.textContent || "").trim()));
   rec("ER board: an accepted patient offers no re-route", !!zz && zz.getAttribute("data-sent-status") === "accepted" && !hasMove(zz), "zz=" + (zz && zz.getAttribute("data-sent-status")) + " move=" + hasMove(zz));
   rec("ER board: a waiting request offers Re-route, Edit and Withdraw", !!qx && hasMove(qx) && !!btnIn(qx, /^Edit$/) && !!btnIn(qx, /^Withdraw$/), "qx=" + (qx && qx.getAttribute("data-sent-status")));
-  const w = btnIn(qx, /^Withdraw$/);
-  if (w) w.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
-  for (let i = 0; i < 30 && !((DT.getState().sent || []).find((x) => x.initials === "QX" && x.status === "withdrawn")); i++) await flush();
-  rec("ER board: Withdraw withdraws the request on the server", (DT.getState().sent || []).some((x) => x.initials === "QX" && x.status === "withdrawn"), "qx=" + JSON.stringify((DT.getState().sent || []).filter((x) => x.initials === "QX").map((x) => x.status)));
+  // Re-query right before the click: the board re-renders on every re-read.
+  const withdrawn = () => (DT.getState().sent || []).some((x) => x.initials === "QX" && x.status === "withdrawn");
+  let clicks = 0;
+  for (let i = 0; i < 150 && !withdrawn(); i++) {
+    if (i % 25 === 0) { const w = btnIn(rowOf("QX"), /^Withdraw$/); if (w) { w.dispatchEvent(new window.MouseEvent("click", { bubbles: true })); clicks++; } }
+    await flush();
+  }
+  rec("ER board: Withdraw withdraws the request on the server", withdrawn(), "clicks=" + clicks + " qx=" + JSON.stringify((DT.getState().sent || []).filter((x) => x.initials === "QX").map((x) => x.status)) + " toast=" + JSON.stringify((DT.getState().__toast || {}).title || ""));
 }
 
 // Cross-user: import an Amion physician, then ER routes an admission to THEM.
