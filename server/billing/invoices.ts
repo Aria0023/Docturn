@@ -18,10 +18,11 @@
  *     asks what it is paying for: the most people it had on the system.
  *  3. **Nothing is ever recomputed retroactively.** An issued invoice is
  *     immutable except for its status; generation reads the contract AS IT IS
- *     NOW. A mid-term plan change therefore lands on the NEXT invoice, never
- *     on one already issued — which is exactly the proration rule the UI and
- *     the docs state. The only correction path is void-and-reissue, and a void
- *     keeps its number forever.
+ *     NOW, and the price in effect when an invoice is generated applies to
+ *     its whole period (there is no split at the day a price changed). An
+ *     invoice already issued is never changed by a later price change. The
+ *     only correction path is void-and-reissue, and a void keeps its number
+ *     forever.
  *
  * "Paid" is never a guess. It is either the operator's own action (their user
  * id, a timestamp, audited) or a Stripe webhook event id. There is no third
@@ -30,6 +31,7 @@
 import {
   addDays,
   bpsToPercentText,
+  daysInclusive,
   formatCents,
   measurePeriod,
   percentOfCents,
@@ -147,10 +149,10 @@ export function invoiceTaxCents(lines: readonly { amountCents: number; kind?: st
 }
 
 type ContractForInvoice = Pick<OrgContract, "committedSeats" | "priceOverrideCents" | "term"> &
-  Partial<Pick<OrgContract, "rolePriceOverrides" | "trialFree" | "status" | "endDate" | "discountBps" | "taxRateBps">>;
+  Partial<Pick<OrgContract, "rolePriceOverrides" | "trialPriceCents" | "status" | "endDate" | "discountBps" | "taxRateBps">>;
 type PlanForInvoice = Pick<BillingPlan, "name" | "perSeatPriceCents" | "currency"> &
   Partial<Pick<BillingPlan, "rolePrices">>;
-type SnapshotForInvoice = Pick<SeatSnapshot, "snapshotDate" | "seatCount"> & Partial<Pick<SeatSnapshot, "breakdown">>;
+type SnapshotForInvoice = Pick<SeatSnapshot, "snapshotDate" | "seatCount"> & Partial<Pick<SeatSnapshot, "breakdown" | "suspended">>;
 
 /**
  * Build the lines for one period.
@@ -173,9 +175,15 @@ type SnapshotForInvoice = Pick<SeatSnapshot, "snapshotDate" | "seatCount"> & Par
  *     the commitment, the unused committed accounts are on this line too: a
  *     commitment is a floor on the head count, at the standard price.
  *
- * FREE TRIAL — only when the contract says `trialFree` AND its status is
- * `trial`: days up to the contract's end date (every day, when it has none)
- * are a 0 line that says so, and only the days after it are charged.
+ * TRIAL — while the contract's status is `trial`, days up to its end date
+ * (every day, when it has none) are charged at the contract's TRIAL PRICE,
+ * and with no trial price they are a 0 line that says so: a trial creates no
+ * charge unless the operator typed a price for it. Only the days after the
+ * end date are charged at the normal price.
+ *
+ * SUSPENDED DAYS — a day the snapshots record as suspended (the hospital was
+ * suspended at every check that day) is not charged: each charged stretch is
+ * reduced in proportion to its suspended days, and the line says how many.
  *
  * Then the discount, and the tax (see `recomputeInvoice`).
  */
@@ -191,30 +199,51 @@ export function generateInvoiceLines(
   const termWord = contract.term === "annual" ? "annual" : "monthly";
   const billedSeats = Math.max(contract.committedSeats, peak);
 
+  // Days the snapshots record as suspended are not charged.
+  const suspendedDays = new Set(snapshots.filter((s) => s.suspended).map((s) => s.snapshotDate));
+  const measure = (from: string, to: string) => {
+    const m = measurePeriod(from, to);
+    const total = daysInclusive(from, to);
+    let off = 0;
+    for (const d of suspendedDays) if (d >= from && d <= to) off++;
+    if (off === 0 || total === 0) return { thirtieths: m.thirtieths, text: m.text };
+    return {
+      // In proportion: a month fully suspended charges nothing, whatever its length.
+      thirtieths: (m.thirtieths * (total - off)) / total,
+      text: `${m.text}, less ${off} suspended day${off === 1 ? "" : "s"} (${total - off} of ${total} days charged)`,
+    };
+  };
+
   // What part of the period is charged.
   let thirtieths = 30;
   let periodText = "";
   if (period) {
     let chargeFrom: string | null = period.periodStart;
-    if (contract.trialFree && contract.status === "trial") {
-      const freeThrough = contract.endDate && contract.endDate < period.periodEnd ? contract.endDate : period.periodEnd;
-      if (freeThrough >= period.periodStart) {
+    if (contract.status === "trial") {
+      const trialThrough = contract.endDate && contract.endDate < period.periodEnd ? contract.endDate : period.periodEnd;
+      if (trialThrough >= period.periodStart) {
+        const trialCents = contract.trialPriceCents ?? 0;
+        const tm = measure(period.periodStart, trialThrough);
+        const amount = trialCents > 0 ? proratedCents(billedSeats, trialCents, tm.thirtieths) : 0;
         lines.push({
           description:
-            `${plan.name} — free trial, ${period.periodStart} to ${freeThrough}: ` +
-            `${billedSeats} account${billedSeats === 1 ? "" : "s"}, no charge`,
+            trialCents > 0
+              ? `${plan.name} — trial, ${period.periodStart} to ${trialThrough}: ${billedSeats} account${billedSeats === 1 ? "" : "s"} — ` +
+                `${tm.text} at ${formatCents(trialCents, plan.currency)} per account per month (trial price)`
+              : `${plan.name} — free trial, ${period.periodStart} to ${trialThrough}: ` +
+                `${billedSeats} account${billedSeats === 1 ? "" : "s"}, no charge`,
           quantity: billedSeats,
-          unitCents: 0,
-          amountCents: 0,
+          unitCents: trialCents,
+          amountCents: amount,
           citedDates: [...dates],
           kind: "trial",
         });
-        chargeFrom = freeThrough < period.periodEnd ? addDays(freeThrough, 1) : null;
+        chargeFrom = trialThrough < period.periodEnd ? addDays(trialThrough, 1) : null;
       }
     }
     if (chargeFrom === null) thirtieths = 0;
     else {
-      const m = measurePeriod(chargeFrom, period.periodEnd);
+      const m = measure(chargeFrom, period.periodEnd);
       thirtieths = m.thirtieths;
       periodText =
         ` — ${m.text}` + (chargeFrom !== period.periodStart ? ` after the trial (${chargeFrom} to ${period.periodEnd})` : "");

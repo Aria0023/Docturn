@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import supertest from "supertest";
 import { createTestApp, login, type TestContext } from "./helpers.js";
-import { countBillableSeats } from "../server/billing/seats.js";
+import { countAccountSeats } from "../server/billing/seats.js";
 import { invalidateModules, setModule } from "../server/modules.js";
 import { resolveCovering } from "../server/services/escalation.js";
 
@@ -186,7 +186,7 @@ describe("billing — reactivating an account is creating a seat", () => {
       perSeatPriceCents: 1500,
       currency: "USD",
     });
-    const seats = (await countBillableSeats(ctx.storage, orgId())).total;
+    const seats = (await countAccountSeats(ctx.storage, orgId())).total;
     await ctx.storage.upsertOrgContract({
       organizationId: orgId(),
       planId: plan.id,
@@ -372,12 +372,12 @@ describe("a director changes a person's role in place", () => {
   });
 
   it("ER physician → hospitalist gets a rotation profile; the seat count does not move", async () => {
-    const before = (await countBillableSeats(ctx.storage, orgId())).total;
+    const before = (await countAccountSeats(ctx.storage, orgId())).total;
     const erDoc = (await ctx.storage.getUserByUsername(orgId(), "er.doc"))!;
     const director = await as("director");
     expect((await director.post(`/api/accounts/${erDoc.id}/role`).send({ role: "hospitalist" })).status).toBe(200);
     expect(await ctx.storage.getHospitalistByUser(orgId(), erDoc.id)).toBeTruthy();
-    expect((await countBillableSeats(ctx.storage, orgId())).total).toBe(before);
+    expect((await countAccountSeats(ctx.storage, orgId())).total).toBe(before);
   });
 
   it("is the hospitalist director's alone: never an ER director's, never on yourself, never to or from developer", async () => {

@@ -255,3 +255,17 @@ export async function sendStripeInvoice(config: StripePlatformConfig, stripeInvo
     idempotencyKey,
   );
 }
+
+/**
+ * VOID a Stripe invoice we created, so the hospital can no longer pay it
+ * there. Called when the operator voids our invoice; keyed on our invoice so
+ * a retry is answered with the first result instead of acting twice.
+ */
+export async function voidStripeInvoice(config: StripePlatformConfig, stripeInvoiceId: string, idempotencyKey?: string) {
+  return call<{ id: string; status: string }>(
+    config,
+    "/v1/invoices/" + encodeURIComponent(stripeInvoiceId) + "/void",
+    {},
+    idempotencyKey,
+  );
+}

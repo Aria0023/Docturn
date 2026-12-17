@@ -210,3 +210,64 @@ export async function directorModuleDecision(
   const { contract, plan } = await resolveContract(db, orgId);
   return moduleAllowedForDirector(contract, plan, moduleId);
 }
+
+export type BillingWindow =
+  | { ok: true; periodStart: string; periodEnd: string; clamped: boolean }
+  | { ok: false; code: "contract_cancelled" | "contract_expired" | "outside_contract" | "period_too_long"; message: string };
+
+/** The longest period one invoice may cover. A year, whatever the term. */
+export const MAX_INVOICE_PERIOD_DAYS = 366;
+
+/**
+ * THE DAYS AN INVOICE MAY CHARGE (docs/BILLING.md §5, "Only contract days").
+ * An invoice covers only days the hospital was under its contract:
+ *
+ *   • a contract marked CANCELLED or EXPIRED is refused outright — nothing
+ *     is invoiced against it, whatever the period;
+ *   • otherwise the period is CLAMPED to the contract's own start and end
+ *     dates, and a period with no day inside them is refused;
+ *   • whatever is left may be at most a year.
+ *
+ * An end date that has simply passed is not a refusal: the contract's last
+ * month can still be invoiced, for the days up to its end date.
+ */
+export function contractBillingWindow(
+  contract: Pick<OrgContract, "status" | "startDate" | "endDate">,
+  periodStart: string,
+  periodEnd: string,
+): BillingWindow {
+  if (contract.status === "cancelled") {
+    return {
+      ok: false,
+      code: "contract_cancelled",
+      message: "This hospital's contract is cancelled, so nothing can be invoiced. If that is wrong, change the contract's status first.",
+    };
+  }
+  if (contract.status === "expired") {
+    return {
+      ok: false,
+      code: "contract_expired",
+      message: "This hospital's contract is marked expired, so nothing can be invoiced. If that is wrong, change the contract's status first.",
+    };
+  }
+  const from = periodStart > contract.startDate ? periodStart : contract.startDate;
+  const to = contract.endDate && contract.endDate < periodEnd ? contract.endDate : periodEnd;
+  if (from > to) {
+    return {
+      ok: false,
+      code: "outside_contract",
+      message:
+        `The contract runs ${contract.endDate ? `from ${contract.startDate} to ${contract.endDate}` : `from ${contract.startDate}, with no end date`}; ` +
+        `no day from ${periodStart} to ${periodEnd} falls inside it, so there is nothing to invoice.`,
+    };
+  }
+  const days = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
+  if (days > MAX_INVOICE_PERIOD_DAYS) {
+    return {
+      ok: false,
+      code: "period_too_long",
+      message: `One invoice covers at most a year. ${from} to ${to} is ${days} days — invoice it in parts.`,
+    };
+  }
+  return { ok: true, periodStart: from, periodEnd: to, clamped: from !== periodStart || to !== periodEnd };
+}

@@ -16,6 +16,7 @@ import { startStatEscalationLoop, stopStatEscalationLoop } from "../server/servi
 import { startUnreadReminderLoop, stopUnreadReminderLoop } from "../server/services/unread-reminder.js";
 import { startRetentionLoop, stopRetentionLoop } from "../server/services/retention.js";
 import { startSeatSnapshotLoop, stopSeatSnapshotLoop } from "../server/billing/seats.js";
+import { startBillingCycleLoop, stopBillingCycleLoop } from "../server/billing/cycle.js";
 
 /**
  * E1 multi-instance safety — background-job leases (docs/ENTERPRISE_READINESS.md).
@@ -154,6 +155,7 @@ describe("job leases — two instances never run the same tick", () => {
     startUnreadReminderLoop();
     startRetentionLoop();
     startSeatSnapshotLoop();
+    startBillingCycleLoop();
     expect(leasedTimers()).toEqual([...JOB_NAMES].sort());
     stopExpiryLoop();
     stopAutoCleanLoop();
@@ -163,6 +165,7 @@ describe("job leases — two instances never run the same tick", () => {
     stopUnreadReminderLoop();
     stopRetentionLoop();
     stopSeatSnapshotLoop();
+    stopBillingCycleLoop();
     expect(leasedTimers()).toEqual([]);
   });
 });

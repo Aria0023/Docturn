@@ -257,11 +257,12 @@ try {
     await nav(h.page, "billing", 2800);
     const s = await screen(h.page);
     rec(`H[${width}]: the plan is shown with its status`, !!s.plan && /Check Plan/.test(s.plan), (s.plan || "").slice(0, 90));
-    rec(`H[${width}]: accounts in use vs committed, WITH the snapshot date`, !!s.seatsLive && /in use of \d+ in your contract/.test(s.plan + " " + (await h.page.evaluate(() => document.querySelector("[data-billing-seats]").innerText.replace(/\s+/g, " ")))) && /\d{4}-\d{2}-\d{2}/.test(s.snapshot || ""), JSON.stringify({ live: s.seatsLive, snapshot: (s.snapshot || "").slice(0, 60) }));
+    rec(`H[${width}]: billed accounts vs committed, WITH the snapshot date`, !!s.seatsLive && /billed accounts · \d+ in your contract/.test(s.plan + " " + (await h.page.evaluate(() => document.querySelector("[data-billing-seats]").innerText.replace(/\s+/g, " ")))) && /\d{4}-\d{2}-\d{2}/.test(s.snapshot || ""), JSON.stringify({ live: s.seatsLive, snapshot: (s.snapshot || "").slice(0, 60) }));
     rec(`H[${width}]: the invoice is listed with the status the server gave it`, s.invoices.length >= 1 && s.invoices[0].status === "paid", JSON.stringify(s.invoices.map((i) => [i.number, i.status])));
     rec(`H[${width}]: it says WHERE the Paid came from`, /recorded by DocTurn/i.test(s.invoices[0] ? s.invoices[0].text : ""), (s.invoices[0] ? s.invoices[0].text : "").slice(0, 110));
     rec(`H[${width}]: with Stripe not configured it says the operator does this by hand`, !!s.collection && /by hand/i.test(s.collection), (s.collection || "").slice(0, 110));
-    rec(`H[${width}]: the proration rule is stated`, !!s.proration && /next invoice/i.test(s.proration), (s.proration || "").slice(0, 100));
+    rec(`H[${width}]: the price rule is stated truthfully (no proration claim)`, !!s.proration && /price in effect when it is made/i.test(s.proration) && !/prorat/i.test(s.proration), (s.proration || "").slice(0, 100));
+    rec(`H[${width}]: the billed-account rule is stated`, /signed in at least once/.test(await h.page.evaluate(() => (document.querySelector("[data-seats-rule]") || {}).textContent || "")));
     rec(`H[${width}]: the billing contact is editable and ≥16px`, s.contact === "A. Bursar" && s.smallText.length === 0, JSON.stringify({ contact: s.contact, smallText: s.smallText }));
     rec(`L[${width}]: no horizontal overflow on the full screen`, s.doc <= s.vw, JSON.stringify({ doc: s.doc, vw: s.vw }));
     rec(`L[${width}]: every button ≥44px and inside the viewport`, s.small.length === 0 && s.outside.length === 0, [...s.small, ...s.outside].join(" | "));

@@ -64,7 +64,26 @@ reset by an unrelated edit to the contract.
 ## 2. What a billable seat is
 
 > A **billable seat** is a user in a tenant organization who is **not
-> deactivated** and whose role is **not `developer`**.
+> deactivated**, whose role is **not `developer`**, and who has **signed in
+> at least once** (`users.first_signed_in_at`).
+
+An account nobody has ever used is **not billed**: a name imported from an
+on-call schedule (`server/services/amion.ts` creates one per provider, with a
+password nobody has), an invitation never taken up, a SCIM account whose
+person never signed in. `first_signed_in_at` is stamped once, at the single
+sign-in chokepoint (`passport.serializeUser` in `server/auth.ts`) — password,
+second factor and single sign-on alike — and **never** by the operator's
+borrowed portal session (impersonation / manage-org), which is not the
+account holder signing in. When the column first arrives on an existing
+database it is filled once from the completed sign-ins already in the audit
+trail. Both billing screens state the rule in words (`BILLABLE_SEAT_RULE`).
+
+**What the seat LIMIT counts is wider.** The entitlement check ("this
+hospital may have N accounts", §1) counts every active account, signed in or
+not (`isAccountSeat` / `countAccountSeats`), so a director at the commitment
+cannot get round it by creating accounts nobody has used yet. Both screens
+show the two numbers separately: accounts billed, and accounts never signed in
+(not billed, but counted toward the contract's number).
 
 Written once, in one function — `isBillableSeat` in `server/billing/seats.ts`,
 over `BILLABLE_SEAT_ROLES` in `shared/billing.ts`, which is derived from
@@ -105,6 +124,24 @@ Consequences, both deliberate:
 An unknown `organizations.timezone` falls back to UTC rather than throwing away
 the whole sweep; the row records the timezone it used.
 
+### A suspended hospital accrues nothing
+
+While an organization is suspended (developer console → Organizations) the
+sweep writes its day as **suspended** with a count of 0
+(`seat_snapshots.suspended`). A day is a suspended day only if the hospital
+was suspended at **every** hourly check that day — a check that found it in
+service keeps its count. An invoice does not charge suspended days: each
+charged stretch is reduced in proportion (a month fully suspended charges
+nothing, whatever its length) and the line says "less N suspended days". The
+console marks the hospital **Suspended — not accruing** and leaves it out of
+the monthly estimate.
+
+Its background jobs pause too, and resume by themselves when it is
+reactivated: unread-message reminders, STAT re-alerts and escalation, and the
+scheduled Amion and Epic schedule syncs. (Assignment and consult expiry are
+not paused — nobody in a suspended hospital can sign in to answer either
+way.)
+
 Every tenant is snapshotted whether or not the `billing` module is on, so the
 day the operator puts a hospital on a contract there is already history to
 invoice from. A seat count and a role breakdown are not PHI.
@@ -124,7 +161,25 @@ committed seats, optional price override, PO number, billing contact name and
 email, status (`trial` | `active` | `past_due` | `cancelled` | `expired`),
 `past_due_at`, net terms (`days_until_due`), and the Stripe fields.
 
-* A **trial is a plan with an end date**, not a special mode.
+* A **trial is a plan with an end date**, not a special mode. A trial
+  **creates no charge** unless the operator types a **trial price** on the
+  contract (`trial_price_cents`, per account per month): while the status is
+  `trial`, days up to the end date are a "free trial … no charge" line, or a
+  line at the trial price. (The older "Trial is free" switch, `trial_free`, is
+  no longer read.)
+* **Two operators, one contract.** The form sends back the version it was
+  opened with (`expectedUpdatedAt`); a save over someone else's newer change is
+  refused, `409 contract_changed`, with a plain sentence, and nothing changes.
+* **Dates** are picked from a calendar. A date the server cannot read is
+  refused naming the field ("Start date: use a real date such as 2026-12-01");
+  every billing form answers `{ error, field, message }`.
+* **Changing a plan's price** reprices every hospital on it whose contract
+  does not fix its own price. The server refuses the change, `409
+  confirm_reprice`, naming how many hospitals and which, until the request
+  repeats that number (`confirmRepriceCount`); the console asks "This changes
+  the price for N hospitals … Confirm, or create a new plan instead". The
+  operator's trail records the old and new price, and **each affected
+  hospital's own trail** gets `billing.contract_repriced` with both.
 * `expired` is computed **on read** from the end date, so a contract can never
   look live because a timer was down.
 * Every operator write is audited **in the tenant's own trail** at medium risk
@@ -181,9 +236,14 @@ never stop a director adding a clinician.
 
 The real seat count (live, and the latest snapshot **with its date**), and one
 plain sentence: *"No billing contract is on file for this organization. Nothing
-is billed. DocTurn will tell you before that changes."* No invoice list, no
-plan name, no editable billing contact (it is a contract field), no price.
-Nothing is invented.
+is billed. DocTurn will tell you before that changes."* No plan name, no
+editable billing contact (it is a contract field), no price. Nothing is
+invented.
+
+A hospital taken off its contract that still has invoices issued earlier never
+reads "Nothing is billed" beside them: it reads *"No current contract is on
+file for this organization. The invoices below were issued under an earlier
+contract and stand as shown."*, with those invoices listed.
 
 ### An identity provider is never refused a seat
 
@@ -214,7 +274,35 @@ An invoice is generated from the contract and the seat snapshots, and it
   **above the commitment** at the same per-seat price. Over-committed usage is a
   line item, never a refusal.
 * With **no snapshot in the period** the generator refuses (409 `no_snapshots`)
-  rather than invent a count. There is nothing a line could cite.
+  rather than invent a count. There is nothing a line could cite. A
+  brand-new hospital does not have to wait for the hourly sweep: when today
+  (in the hospital's timezone) is inside the period, today's snapshot is taken
+  on the spot.
+
+### Only days under the contract
+
+One function (`server/billing/generate.ts`, used by the button and by the
+monthly cycle) decides what may be charged:
+
+* a contract whose status is **cancelled** or **expired** is refused outright
+  (409 `contract_cancelled` / `contract_expired`, with a plain sentence);
+* otherwise the period is **clamped to the contract's own start and end
+  dates** — the stored invoice period is the clamped one, and the console says
+  "Charged 16 Mar to 31 Mar only — the days under the contract"; a period with
+  no day inside them is refused (`outside_contract`);
+* what is left may be at most **a year** (`period_too_long`);
+* a total larger than an invoice can hold ($21,474,836.47) is a plain `400
+  amount_too_large`, never a database error; ids past 32 bits are a `400`
+  naming the field.
+
+An end date that has simply passed is not a refusal: the contract's last
+month can still be invoiced, up to its end date. Issuing re-checks: a draft is
+not issued when the hospital is no longer on a contract (`409 no_contract`) or
+its contract is cancelled or expired.
+
+**Taking a hospital off its contract** voids its open drafts (reason "The
+hospital was taken off its contract before this draft was issued", audited
+each). Issued and paid invoices stay as they are.
 
 ### A period is invoiced once
 
@@ -222,7 +310,9 @@ Generating an invoice whose period overlaps a **draft, issued or paid**
 invoice of the same hospital is refused — `409 period_already_invoiced`,
 naming the invoice in the way — so the same seats cannot be billed twice by a
 second click or a mistyped date. A **voided** invoice does not block: voiding
-is how a period is corrected and billed again.
+is how a period is corrected and billed again. When the invoice in the way has
+been paid, the refusal says so and points to a refund or credit note — never
+"void it first", which a paid invoice cannot be.
 
 ### Invoice numbers are gap-free and never reused
 
@@ -235,32 +325,99 @@ gap-free and the hospital's records still line up.
 
 ### Lifecycle
 
-`draft` → `issued` → `paid`, with `void` reachable from `draft` and `issued`.
+`draft` → `issued` → `paid`, with `void` reachable from `draft` and from an
+`issued` invoice nothing has been paid on. Every change of status is **one
+conditional statement** (`UPDATE … WHERE id = $1 AND status IN (…)`,
+`storage.transitionInvoice`); money movements run in a transaction with the
+invoice row locked (`SELECT … FOR UPDATE`). Two operators, or an operator and
+a Stripe webhook, can never both win: the loser is answered 409.
 
 * A **draft** is the operator's working copy. The hospital cannot download it,
   because it has not been issued to anybody.
 * **Issuing** stamps the time and computes the due date from the contract's net
   terms (`days_until_due`). An issued invoice is immutable except for its
   status.
-* **Void** requires a reason. It is the only correction path.
-* **Paid** has exactly two possible sources, both recorded on the row: the
-  operator's own action (`paid_source = 'operator'`, their user id, the time,
-  their payment reference) or a Stripe webhook event (`paid_source =
-  'stripe'`, the **event id** in `paid_reference`). There is no third source
-  and there are no mock invoices.
+* **Void** requires a reason. An invoice that was sent to Stripe is voided
+  **in Stripe first** (`POST /v1/invoices/:id/void`, idempotency key
+  `docturn-invoice-<id>-void`) so the hospital can no longer pay it there; if
+  Stripe refuses, nothing changes here (502, plain message). With Stripe not
+  configured on the server there is nothing to call. An invoice with a payment
+  recorded on it cannot be voided (`409 has_payments`).
+* **Payments.** Money received is recorded as a row in `billing_payments` —
+  the day it arrived, the amount, the payer's reference (**required**), who
+  recorded it. The amount defaults to the balance; less is a **partial
+  payment** and the invoice stays issued showing what is still owed (more than
+  the balance is refused). The invoice becomes **paid** when its payments
+  reach the total. `billing_invoices.paid_cents` is the running sum.
+* **Reversing a payment.** A payment recorded by mistake is reversed with a
+  reason (`POST …/payments/:id/reverse`): the row stays, marked reversed with
+  who, when and why; it stops counting; a paid invoice goes back to issued.
+  Audited `billing.payment_reversed` at **high** risk. (Today every operator
+  is a developer; when operator roles arrive this is an owner-only action.)
+* **Refunds and credit notes.** Against money already received, the operator
+  records a **refund** (money paid back) or a **credit note**, with a reason
+  — never more than was paid and not yet refunded (`POST …/refunds`). The
+  invoice keeps its status; it shows what was refunded or credited, and the
+  month-end export lists it.
+* **Paid** has exactly two possible sources, both recorded: the operator's own
+  payment rows (`paid_source = 'operator'`, their user id, their reference) or
+  a Stripe webhook event (`paid_source = 'stripe'`, the **event id** as the
+  reference). There is no third source and there are no mock invoices.
+* **Overdue.** An issued invoice is overdue the day after its due date (the
+  contract's net terms, set when it was issued), until it is paid or voided.
+  It is computed from the due date on every read, so it is never stale; the
+  hourly cycle also notes it once in the hospital's trail
+  (`billing.invoice_overdue`). The console has an **Overdue** list with days
+  late and the total owed, an Overdue tile, and an Overdue filter.
+
+Both money actions — **Issue** and **Record payment** — ask to confirm in a
+dialog that names the hospital, the invoice number and the amount.
 
 Every operator action — generate, issue, void, mark paid, change a plan or a
 contract — is audited **in the tenant's own trail** at medium risk.
 
-### Proration
+### A price change
 
-**A mid-term plan change is prorated on the NEXT invoice, never
-retroactively.** This is not a calculation DocTurn performs behind the scenes;
-it is what the mechanism does. Generation reads the contract **as it is now**,
-and an issued invoice is never recomputed. Change a price today and the
-already-issued invoice is untouched; the next one carries the new price. The
-only way to correct an issued invoice is to void it and reissue. Both billing
-screens say so.
+**Each invoice uses the price in effect when it is made, for its whole
+period.** There is no split at the day a price changed: change a price on 20
+December and the December invoice, made afterwards, charges the new price for
+all of December. An issued invoice is never recomputed; the only way to
+correct one is to void it and reissue (or, once paid, a refund or credit
+note). Both billing screens say exactly this. (An earlier wording said a
+change was "prorated on the next invoice"; nothing was ever split, so the
+claim was removed.)
+
+### The monthly cycle
+
+A job lease (`billing-cycle`, hourly, `server/billing/cycle.ts`) drafts — never
+issues, never sends — an invoice for **the calendar month that has just
+ended** for every contract, through the same generator as the button, so the
+same rules apply (contract days only, no cancelled or expired contract, no
+overlap). A month that already has any invoice, **even a voided one**, is left
+alone, so a draft the operator voided is not made again behind their back. A
+month that would charge nothing — a free trial, a hospital suspended all month
+— makes no draft. Drafts made this way say "made by the monthly cycle —
+review, then issue". The same tick notes overdue invoices.
+
+### Who to pay, and how
+
+Developer console → Billing → **Your business details**: business name,
+address, tax ID, billing email and payment instructions (bank / ACH, cheque
+address, payment link). Stored as one setting on the platform organization
+and printed on every printable invoice — the name at the top, the rest under
+it, and the instructions under "How to pay" (not on a void invoice). **A field
+left empty is simply not printed; there is no placeholder text.** With no
+business name the invoice is headed "DocTurn".
+
+### Month-end export
+
+Developer console → Billing → **Month-end export**, two dates, **Download
+CSV** (`GET /api/dev/billing/export?from=&to=`): one row per invoice **issued**
+in the period (including invoices of hospitals since deleted, from
+`retained_invoices`) with subtotal, tax, total, paid to date and balance, and
+one row per payment, refund and credit note **dated** in the period (reversed
+ones marked). At most about a year at a time. Every cell goes through
+`csvCell`; audited `billing.export` in the operator's own trail.
 
 ### The hospital's download
 
@@ -305,7 +462,8 @@ the renewal date. Instead, per invoice: ensure a **Customer** for the hospital
 (remembered on the contract), create one **Invoice Item** per line of our
 invoice, create a Stripe **Invoice** with `collection_method: "send_invoice"`
 and `days_until_due` from the contract — the ACH / PO / net-30 path hospitals
-actually use — and finalize it.
+actually use — and finalize it. An invoice with a payment already recorded on it is not sent
+(`409 has_payments`): Stripe would ask for the whole total again.
 
 ### What is sent, and why it is not PHI
 
@@ -372,8 +530,14 @@ mounts `express.raw` itself.
   or the invoice id we put in the metadata ourselves — never from anything the
   payload claims about an organization. An event whose customer and invoice
   disagree changes nothing.
-* `invoice.paid` → our invoice becomes paid with `paid_source = 'stripe'` and
-  the event id. `invoice.voided` → our invoice becomes void.
+* `invoice.paid` → the balance is recorded as one payment with the event id as
+  its reference, and our invoice becomes paid with `paid_source = 'stripe'`.
+  **For an invoice already voided here** the money is not ignored: the invoice
+  is flagged (`paid_after_void_at`, the event id), audited
+  `billing.stripe_paid_after_void` at high risk, and listed in the console
+  under **Needs your attention** — whether to refund it or reissue is the
+  owner's decision. `invoice.voided` → our invoice becomes void (unless a
+  payment is recorded on it).
   `invoice.payment_failed` → **the contract goes past due**, which starts 30
   days of warnings; the invoice stays issued, because it has not been paid.
 
@@ -419,37 +583,45 @@ order to switch billing on for a hospital.
 
 **Issue the first invoice**
 
-4. Check the hospital has at least one **seat snapshot** in the period you are
-   invoicing (it is written hourly for every tenant, in the hospital's own
-   timezone). Without one the generator refuses rather than invent a count.
-5. Under the hospital, enter the period and press **Generate draft**. Read the
-   lines: the committed accounts, and any accounts above the commitment with
-   the snapshot date(s) they peaked on.
-6. Press **Issue**. The number is already fixed; issuing sets the due date from
-   the net terms and makes the invoice downloadable by the hospital.
+4. Fill in **Your business details** once — they are printed on every
+   invoice.
+5. On the 1st of each month the server drafts last month's invoice for every
+   hospital on a contract. You can also make one by hand: under the hospital,
+   pick the period (the current month is filled in) and press **Generate
+   draft**. Only days under the contract are charged. Read the lines: the
+   committed accounts, and any accounts above the commitment with the snapshot
+   date(s) they peaked on.
+6. Press **Issue** and confirm the hospital and amount. The number is already
+   fixed; issuing sets the due date from the net terms and makes the invoice
+   downloadable by the hospital.
 
-**Mark it paid**
+**Record the payment**
 
-7. When the money arrives, press **Mark paid** and enter the payment reference
-   (cheque / ACH / wire). The row records your user id and the time, and the
-   action is audited in the hospital's own trail. This is the only way an
-   invoice becomes paid by hand — there is no "mark everything paid".
+7. When money arrives, open the invoice, enter the **date received**, the
+   **amount** (it starts at what is still owed; less is a partial payment) and
+   the **reference** (cheque / ACH / wire — required), press **Record
+   payment** and confirm. The row records your user id; the action is audited
+   in the hospital's own trail. A payment recorded by mistake is **Reversed**
+   with a reason. Money paid back, or a credit given, is recorded under
+   **Record a refund or credit note**.
+8. Watch the **Overdue** list. At month end, **Download CSV** under Month-end
+   export for your accountant.
 
 **Handle past due**
 
-8. Set the contract's status to `past_due`. The clock starts that moment: the
+9. Set the contract's status to `past_due`. The clock starts that moment: the
    hospital's directors and you see a warning from day one, with the number of
    days left, and **nothing else changes for 30 days**.
-9. After 30 days the only change is that the hospital cannot add a new account.
+10. After 30 days the only change is that the hospital cannot add a new account.
    Messaging, STAT alerts, escalation, broadcasts, admission routing, the
    on-call board, the schedule and sign-in are never affected — not during the
    grace period and not after it.
-10. When it is settled, set the status back to `active`. The grace clock is
+11. When it is settled, set the status back to `active`. The grace clock is
     cleared.
 
 **A wrong invoice**
 
-11. **Void** it with a reason and generate a new one. Never edit an issued
+12. **Void** it with a reason and generate a new one. Never edit an issued
     invoice: the number is kept forever, and the new invoice gets the next
     number in the sequence.
 
@@ -512,9 +684,14 @@ or a signed amount, never a total.
   split using the peak day's role breakdown; committed-but-unused accounts are
   charged at the standard price. With no role prices the invoice is the
   original committed + additional-accounts lines.
-- **Free trial (optional, off by default).** With `trialFree` on and the
-  contract's status `trial`, days up to the contract's end date are one 0 line
-  that says so; only the days after it are charged.
+- **Trial.** While the contract's status is `trial`, days up to its end date
+  are charged at the contract's trial price — and with no trial price, nothing
+  (one 0 line that says so). Only the days after the end date are charged at
+  the normal price (and an invoice never reaches past the end date anyway).
+- **Suspended days** are not charged (§2, "A suspended hospital accrues
+  nothing").
+- **Only contract days.** The period is clamped to the contract's dates; a
+  cancelled or expired contract is not invoiced (§5).
 - **Discount.** A percentage (0–100, two decimals) off the seat charges.
 - **Adjustments.** One-off credits (negative) or charges on a DRAFT only, after
   the discount. A credit that would make the invoice negative is refused.

@@ -5549,7 +5549,8 @@
       : (e && e.status === 403) ? "Your role cannot see or change billing."
       : (e && e.status === 402) ? ((e.body && e.body.message) || "A billing limit refused it — nothing was changed.")
       : (e && e.status === 409) ? ((e.body && e.body.message) || "The server refused it — nothing was changed.")
-      : (e && e.status === 400) ? "Check the values — the server refused them and nothing was changed."
+      : (e && e.status === 400) ? ((e.body && e.body.message) || "Check the values — the server refused them and nothing was changed.")
+      : (e && e.status === 502 && e.body && e.body.message) ? e.body.message
       : isNetworkError(e) ? "No connection — nothing was changed."
       : (fallback || "The server refused it — nothing was changed.");
     DT.set(function (s) { s.__toast = { tone: "rejected", title: title, msg: msg }; return s; });
@@ -5713,6 +5714,10 @@
           stripe: contracts.stripe || null,
           plans: (plans && plans.plans) || [],
           invoices: (invoices && invoices.invoices) || [],
+          invoiceTotals: (invoices && invoices.totals) || null,
+          // Money Stripe received for an invoice voided here — the owner decides.
+          attention: (invoices && invoices.attention) || [],
+          seatRule: contracts.seatRule || null,
           purchaseRequests: (r[3] && r[3].requests) || [],
           busy: false,
         };
@@ -5757,11 +5762,28 @@
   };
   DT.actions.clearDevContract = function (orgId) {
     return devBillingWrite(api("DELETE", "/api/dev/billing/contracts/" + Number(orgId)),
-      "Contract removed", "This hospital is unlimited and unbilled again.");
+      "Contract removed", "This hospital is unbilled again. Its draft invoices were voided; issued ones stay owed.");
   };
   DT.actions.generateInvoice = function (orgId, periodStart, periodEnd) {
-    return devBillingWrite(api("POST", "/api/dev/billing/invoices", { orgId: Number(orgId), periodStart: periodStart, periodEnd: periodEnd }),
-      "Draft invoice created", "Every line cites the seat snapshots it counted.");
+    devBillingBusy(true);
+    return api("POST", "/api/dev/billing/invoices", { orgId: Number(orgId), periodStart: periodStart, periodEnd: periodEnd }).then(function (v) {
+      var ch = v && v.charged;
+      DT.set(function (s) {
+        s.__toast = {
+          tone: "accepted",
+          title: "Draft invoice created",
+          msg: ch && ch.clamped
+            ? "Charged " + ch.periodStart + " to " + ch.periodEnd + " only — the days under the contract. Review it, then issue."
+            : "Every line cites the daily account counts it used. Review it, then issue.",
+        };
+        return s;
+      });
+      return DT.actions.loadDevBilling().then(function () { return v || true; });
+    }, function (e) {
+      devBillingBusy(false);
+      billingRefusal(e, "No invoice made");
+      return null;
+    });
   };
   DT.actions.issueInvoice = function (id) {
     return devBillingWrite(api("POST", "/api/dev/billing/invoices/" + Number(id) + "/issue", {}),
@@ -5799,9 +5821,24 @@
     });
   };
 
-  DT.actions.markInvoicePaid = function (id, reference) {
-    return devBillingWrite(api("POST", "/api/dev/billing/invoices/" + Number(id) + "/mark-paid", { reference: reference || null }),
-      "Invoice marked paid", "Recorded with your user id and the time, in the hospital's trail.");
+  /** Record money received: { reference, amountCents?, receivedOn? } (a bare string is a reference). */
+  DT.actions.markInvoicePaid = function (id, body) {
+    var b = typeof body === "string" || body == null ? { reference: body || "" } : body;
+    devBillingBusy(true);
+    return api("POST", "/api/dev/billing/invoices/" + Number(id) + "/mark-paid", b).then(function (v) {
+      var inv = v && v.invoice;
+      DT.set(function (s) {
+        s.__toast = inv && inv.status !== "paid"
+          ? { tone: "accepted", title: "Partial payment recorded", msg: "The invoice stays open for the balance still owed." }
+          : { tone: "accepted", title: "Invoice paid", msg: "Recorded with your name, the date and the reference, in the hospital's trail." };
+        return s;
+      });
+      return DT.actions.loadDevBilling().then(function () { return v || true; });
+    }, function (e) {
+      devBillingBusy(false);
+      billingRefusal(e, "Payment not recorded");
+      return null;
+    });
   };
 
   DT.actions.loadPin = function () {

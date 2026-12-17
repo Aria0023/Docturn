@@ -5,7 +5,9 @@ import { INVOICE_HTML_CSP, renderInvoiceHtml } from "../billing/invoice-html.js"
 import { invoiceCsvLines, invoiceTaxCents } from "../billing/invoices.js";
 import { effectivePerSeatCents, resolveContract } from "../billing/contracts.js";
 import { seatEntitlementFor } from "../billing/entitlements.js";
-import { seatUsageFor } from "../billing/seats.js";
+import { BILLABLE_SEAT_RULE, seatUsageFor } from "../billing/seats.js";
+import { loadBusinessDetails, type BusinessDetails } from "../billing/business.js";
+import { daysLate, isOverdue } from "../billing/cycle.js";
 import { stripeConfiguredForOrg } from "../billing/stripe-config.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
 import { storage } from "../storage.js";
@@ -46,6 +48,7 @@ export function registerBillingRoutes(app: Express) {
       db.listOrgInvoices(orgId, 100),
     ]);
     const stripe = await stripeConfiguredForOrg(db, orgId);
+    const issued = invoices.filter((i) => i.status !== "draft");
     res.json({
       orgId,
       /** Null means exactly that: no contract is on file, nothing is billed. */
@@ -61,11 +64,19 @@ export function registerBillingRoutes(app: Express) {
        * The hospital's OWN invoices, drafts excluded: a draft is the
        * operator's working copy and has been issued to nobody.
        */
-      invoices: invoices.filter((i) => i.status !== "draft").map(publicInvoice),
+      invoices: issued.map(publicInvoice),
+      /**
+       * Never "Nothing is billed" beside an invoice that was issued: with no
+       * contract but earlier invoices, the sentence says exactly that.
+       */
       notice: contract
         ? null
-        : "No billing contract is on file for this organization. Nothing is billed. " +
-          "DocTurn will tell you before that changes.",
+        : issued.length > 0
+          ? "No current contract is on file for this organization. The invoices below were issued under an earlier contract and stand as shown."
+          : "No billing contract is on file for this organization. Nothing is billed. " +
+            "DocTurn will tell you before that changes.",
+      /** Who is counted — the same rule the server applies (server/billing/seats.ts). */
+      seatRule: BILLABLE_SEAT_RULE,
       /**
        * When Stripe is not configured, the screen says in plain words who
        * issues an invoice and who marks it paid — because that is the truth.
@@ -78,7 +89,7 @@ export function registerBillingRoutes(app: Express) {
           },
       prorationNote:
         "Prices are per account per month. An invoice charges its whole months plus 1/30 of a month for each remaining day. " +
-        "A mid-term plan change is prorated on your NEXT invoice. Invoices already issued are never changed.",
+        "Each invoice uses the price in effect when it is made, for its whole period. Invoices already issued are never changed.",
     });
   });
 
@@ -144,7 +155,8 @@ export function registerBillingRoutes(app: Express) {
       details: { number: invoice.number, format },
       riskLevel: "low",
     });
-    sendInvoiceDownload(res, invoice, { orgName: org?.name ?? "", orgCode: org?.code ?? null, contract: contract ?? null }, format);
+    const seller = await loadBusinessDetails(storage());
+    sendInvoiceDownload(res, invoice, { orgName: org?.name ?? "", orgCode: org?.code ?? null, contract: contract ?? null, seller }, format);
   });
 }
 
@@ -166,7 +178,12 @@ export function invoiceDownloadFormat(raw: unknown): InvoiceDownloadFormat | nul
 export function sendInvoiceDownload(
   res: Response,
   invoice: BillingInvoice,
-  ctx: { orgName: string; orgCode: string | null; contract: Pick<OrgContract, "poNumber" | "billingContactName" | "billingContactEmail"> | null },
+  ctx: {
+    orgName: string;
+    orgCode: string | null;
+    contract: Pick<OrgContract, "poNumber" | "billingContactName" | "billingContactEmail"> | null;
+    seller?: BusinessDetails | null;
+  },
   format: InvoiceDownloadFormat,
 ) {
   res.setHeader("Cache-Control", "no-store");
@@ -182,6 +199,7 @@ export function sendInvoiceDownload(
         poNumber: ctx.contract?.poNumber ?? null,
         billingContactName: ctx.contract?.billingContactName ?? null,
         billingContactEmail: ctx.contract?.billingContactEmail ?? null,
+        seller: ctx.seller ?? null,
       }),
     );
     return;
@@ -202,7 +220,7 @@ export function publicContract(c: {
   committedSeats: number;
   priceOverrideCents?: number | null;
   rolePriceOverrides?: Record<string, number> | null;
-  trialFree?: boolean;
+  trialPriceCents?: number | null;
   discountBps?: number;
   taxRateBps?: number;
   poNumber: string | null;
@@ -211,6 +229,7 @@ export function publicContract(c: {
   status: string;
   pastDueAt: Date | null;
   daysUntilDue: number;
+  updatedAt?: Date | null;
 }) {
   return {
     id: c.id,
@@ -222,7 +241,8 @@ export function publicContract(c: {
     /** This hospital's own prices and terms — what its invoices are computed from. */
     priceOverrideCents: c.priceOverrideCents ?? null,
     rolePriceOverrides: c.rolePriceOverrides ?? null,
-    trialFree: !!c.trialFree,
+    /** Per account per month during the trial; null = the trial is free. */
+    trialPriceCents: c.trialPriceCents ?? null,
     discountPercent: (c.discountBps ?? 0) / 100,
     taxRatePercent: (c.taxRateBps ?? 0) / 100,
     poNumber: c.poNumber,
@@ -232,6 +252,8 @@ export function publicContract(c: {
     /** When the past-due clock started, so the grace period is auditable. */
     pastDueAt: c.pastDueAt ? c.pastDueAt.toISOString() : null,
     daysUntilDue: c.daysUntilDue,
+    /** Sent back with an edit, so a save over someone else's newer change is refused. */
+    updatedAt: c.updatedAt ? c.updatedAt.toISOString() : null,
   };
 }
 
@@ -263,7 +285,11 @@ export function publicInvoice(i: {
   paidReference: string | null;
   stripeInvoiceId: string | null;
   voidReason: string | null;
+  paidCents?: number;
+  refundedCents?: number;
+  autoGenerated?: boolean;
 }) {
+  const paidCents = i.paidCents ?? 0;
   return {
     id: i.id,
     number: i.number,
@@ -287,6 +313,15 @@ export function publicInvoice(i: {
     paidReference: i.paidReference,
     stripeInvoiceId: i.stripeInvoiceId,
     voidReason: i.voidReason,
+    /** Money received so far (partial payments add up), and what is still owed. */
+    paidCents,
+    balanceCents: i.status === "void" ? 0 : Math.max(0, i.totalCents - paidCents),
+    refundedCents: i.refundedCents ?? 0,
+    /** Issued and past its due date. Computed on every read, so never stale. */
+    overdue: isOverdue(i),
+    daysLate: isOverdue(i) ? daysLate(i) : 0,
+    /** Drafted by the server's monthly cycle rather than by hand. */
+    autoGenerated: !!i.autoGenerated,
   };
 }
 

@@ -3,6 +3,7 @@ import { storage } from "../storage.js";
 import { appendAudit } from "../audit.js";
 import { getNotificationProfile } from "../config.js";
 import { isModuleEnabled } from "../modules.js";
+import { isOrgSuspended } from "../org-suspension.js";
 import { notificationDeps, pushInBackground } from "./notifications.js";
 import { startLeasedInterval, type LeasedTimer } from "./job-leases.js";
 import { smsAllowedForOrg } from "../integrations/gates.js";
@@ -161,7 +162,9 @@ export async function runStatEscalationSweep(
    try {
     let on = enabledByOrg.get(row.organizationId);
     if (on === undefined) {
-      on = await isModuleEnabled(row.organizationId, ESCALATION_MODULE);
+      // A SUSPENDED organization's escalations pause (nobody there can sign
+      // in to answer); they resume when it is reactivated.
+      on = !(await isOrgSuspended(row.organizationId)) && (await isModuleEnabled(row.organizationId, ESCALATION_MODULE));
       enabledByOrg.set(row.organizationId, on);
       if (!on && !loggedOff.has(row.organizationId)) {
         loggedOff.add(row.organizationId);

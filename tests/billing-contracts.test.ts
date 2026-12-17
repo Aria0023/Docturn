@@ -111,7 +111,7 @@ describe("org contracts — operator-managed, one per hospital", () => {
 
     const none = await dev.get(`/api/dev/billing/contracts/${orgId}`).expect(200);
     expect(none.body.contract).toBe(null);
-    expect(none.body.seats.live.total).toBeGreaterThan(0);
+    expect(none.body.seats.accounts).toBeGreaterThan(0);
 
     const put = await dev
       .put(`/api/dev/billing/contracts/${orgId}`)
@@ -346,7 +346,7 @@ describe("the billing module itself", () => {
     expect(on.body.contract).toBe(null);
     expect(on.body.billed).toBe(false);
     expect(String(on.body.notice)).toMatch(/no billing contract/i);
-    expect(on.body.seats.live.total).toBeGreaterThan(0);
+    expect(on.body.seats.accounts).toBeGreaterThan(0);
     expect(on.body.invoices).toEqual([]);
   });
 

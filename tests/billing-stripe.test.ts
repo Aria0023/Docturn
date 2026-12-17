@@ -334,6 +334,44 @@ describe("webhooks", () => {
     expect(row.paidReference).toBe("evt_paid_1");
   });
 
+  it("70: voiding an invoice sent to Stripe voids it IN Stripe first; a Stripe refusal changes nothing here", async () => {
+    const { dev, invoice } = await issuedInvoice();
+    await dev.post(`/api/dev/billing/invoices/${invoice.id}/stripe`).expect(200);
+    const stripeId = (await ctx.storage.getInvoice(invoice.id))!.stripeInvoiceId!;
+    stub.voidFails = true;
+    const refused = await dev.post(`/api/dev/billing/invoices/${invoice.id}/void`).send({ reason: "wrong period" }).expect(502);
+    expect(refused.body).toMatchObject({ error: "stripe_failed", stage: "void" });
+    expect((await ctx.storage.getInvoice(invoice.id))!.status).toBe("issued");
+    stub.voidFails = false;
+    stub.requests.length = 0;
+    const ok = await dev.post(`/api/dev/billing/invoices/${invoice.id}/void`).send({ reason: "wrong period" }).expect(200);
+    expect(ok.body.stripe).toBe("voided");
+    expect(stub.requests.map((r) => r.path)).toContain(`/v1/invoices/${stripeId}/void`);
+    expect((await ctx.storage.getInvoice(invoice.id))!.status).toBe("void");
+  });
+
+  it("70: a Stripe payment for an invoice voided here is flagged for the owner, never ignored", async () => {
+    const { dev, invoice } = await issuedInvoice();
+    await dev.post(`/api/dev/billing/invoices/${invoice.id}/stripe`).expect(200);
+    const stripeId = (await ctx.storage.getInvoice(invoice.id))!.stripeInvoiceId!;
+    await dev.post(`/api/dev/billing/invoices/${invoice.id}/void`).send({ reason: "duplicate" }).expect(200);
+    await deliver({
+      id: "evt_after_void",
+      type: "invoice.paid",
+      data: { object: { id: stripeId, customer: stub.customers[0], metadata: { docturn_invoice_id: String(invoice.id) } } },
+    }).expect(200);
+    const row = (await ctx.storage.getInvoice(invoice.id))!;
+    expect(row.status).toBe("void");
+    expect(row.paidAfterVoidAt).toBeTruthy();
+    expect(row.paidAfterVoidReference).toBe("evt_after_void");
+    const list = (await dev.get("/api/dev/billing/invoices").expect(200)).body;
+    expect(list.attention.map((i: { id: number }) => i.id)).toEqual([invoice.id]);
+    const audit = (await ctx.storage.listAuditLogs(ctx.seedResult.orgId, 200)).find(
+      (r: { action: string }) => r.action === "billing.stripe_paid_after_void",
+    );
+    expect(audit?.riskLevel).toBe("high");
+  });
+
   it("invoice.payment_failed puts the CONTRACT past due — and nothing else changes", async () => {
     const { dev, invoice } = await issuedInvoice();
     await dev.post(`/api/dev/billing/invoices/${invoice.id}/stripe`).expect(200);

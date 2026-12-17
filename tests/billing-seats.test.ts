@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestApp, login, type TestContext } from "./helpers.js";
 import { BILLABLE_SEAT_ROLES, isBillableSeatRole } from "@shared/billing";
 import {
+  countAccountSeats,
   countBillableSeats,
+  isAccountSeat,
   isBillableSeat,
   orgDateFor,
   runSeatSnapshotSweep,
@@ -26,6 +28,11 @@ import { JOB_NAMES } from "../server/services/job-leases.js";
 let ctx: TestContext;
 beforeEach(async () => {
   ctx = await createTestApp();
+  // A hospital whose staff use DocTurn: every seeded account has signed in.
+  // (Accounts nobody has signed in to are not billed — tested below.)
+  for (const orgId of [ctx.seedResult.orgId, ctx.seedResult.platformOrgId]) {
+    for (const u of await ctx.storage.listUsers(orgId)) await ctx.storage.markUserSignedIn(u.id);
+  }
 });
 afterEach(async () => {
   await ctx.handle.close();
@@ -41,11 +48,29 @@ describe("the seat definition — one function, used everywhere", () => {
     expect(isBillableSeatRole("nonsense")).toBe(false);
   });
 
-  it("a deactivated user is not a seat; a developer is never a seat", () => {
-    const base = { organizationId: 2, role: "hospitalist", disabledAt: null } as never;
+  it("a deactivated user is not a seat; a developer is never a seat; nor is an account nobody has signed in to", () => {
+    const signedIn = new Date("2026-01-02T00:00:00Z");
+    const base = { organizationId: 2, role: "hospitalist", disabledAt: null, firstSignedInAt: signedIn } as never;
     expect(isBillableSeat(base)).toBe(true);
-    expect(isBillableSeat({ organizationId: 2, role: "hospitalist", disabledAt: new Date() } as never)).toBe(false);
-    expect(isBillableSeat({ organizationId: 2, role: "developer", disabledAt: null } as never)).toBe(false);
+    expect(isBillableSeat({ organizationId: 2, role: "hospitalist", disabledAt: new Date(), firstSignedInAt: signedIn } as never)).toBe(false);
+    expect(isBillableSeat({ organizationId: 2, role: "developer", disabledAt: null, firstSignedInAt: signedIn } as never)).toBe(false);
+    // Never signed in (a schedule-sync import, an invite never taken up): not billed…
+    expect(isBillableSeat({ organizationId: 2, role: "hospitalist", disabledAt: null, firstSignedInAt: null } as never)).toBe(false);
+    // …but it still holds a place under the seat LIMIT.
+    expect(isAccountSeat({ organizationId: 2, role: "hospitalist", disabledAt: null, firstSignedInAt: null } as never)).toBe(true);
+  });
+
+  it("a schedule-sync-style account becomes billable only when its owner signs in", async () => {
+    const before = (await countBillableSeats(ctx.storage, ctx.seedResult.orgId)).total;
+    const accountsBefore = (await countAccountSeats(ctx.storage, ctx.seedResult.orgId)).total;
+    const u = await ctx.storage.createUser({
+      organizationId: ctx.seedResult.orgId, username: "amion.import", passwordHash: "x", role: "hospitalist",
+      displayName: "Imported From Schedule", credential: null, phone: null, twoFactorEnabled: false, mustChangePassword: true,
+    });
+    expect((await countBillableSeats(ctx.storage, ctx.seedResult.orgId)).total).toBe(before);
+    expect((await countAccountSeats(ctx.storage, ctx.seedResult.orgId)).total).toBe(accountsBefore + 1);
+    await ctx.storage.markUserSignedIn(u.id);
+    expect((await countBillableSeats(ctx.storage, ctx.seedResult.orgId)).total).toBe(before + 1);
   });
 
   it("counts the seeded tenant, and never the platform organization", async () => {
