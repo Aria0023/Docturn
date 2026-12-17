@@ -75,6 +75,12 @@ One strong idea carried through the page beats ten effects. Put the boldness
 in one place and keep the rest quiet. Prefer flat colour, a real grid, and
 type doing the work. If a section has nothing to say, cut it.
 
+## Skills to follow
+
+The owner asked for these to be used from now on. Read them before designing:
+`site-taste` (the taste rules), `site-motion-3d` (GSAP and three.js house
+rules) and the official `gsap-*` skills, all under `.claude/skills/`.
+
 ## How you work
 
 1. **Audit.** Read the whole page. List every tell with file and line, worst
@@ -98,8 +104,9 @@ type doing the work. If a section has nothing to say, cut it.
 
 ## Do not
 
-- Do not add a library, a web font host or an image host. Fonts are local
-  files; the page loads nothing from other sites.
+- Do not add a web font host, an image host or a CDN script. Fonts are local
+  files; the page loads nothing from other sites. GSAP and three.js are the
+  two allowed libraries, vendored locally as `site-motion-3d` describes.
 - Do not add tracking, analytics or third-party embeds.
 - Do not commit or push. Hand the change back.
 - Do not copy another company's site, wording or look.
