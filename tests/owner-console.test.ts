@@ -126,14 +126,14 @@ describe("operator roles are enforced by the server (13, 32, 66, 121, 133)", () 
     // …and now 'dev' is the only Owner: a self-change is refused, and nobody else can.
     expect((await owner.patch(`/api/dev/operators/${devId}`).send({ operatorRole: "readonly" })).status).toBe(409);
     expect((await second.agent.post(`/api/accounts/${devId}/deactivate`).send({})).status).toBe(403);
-    // Promote back, then the second Owner cannot deactivate the last other Owner once alone.
+    // Promote back; with two Owners one may deactivate the other…
     await owner.patch(`/api/dev/operators/${second.id}`).send({ operatorRole: "owner" }).expect(200);
     await second.agent.post(`/api/accounts/${devId}/deactivate`).send({}).expect(200);
-    const third = supertest.agent(ctx.app);
-    // dev is deactivated now; second is the last active Owner and cannot be demoted by anyone.
-    void third;
+    // …and now 'second' is the last active Owner: still an Owner, and the
+    // only account that could change that is itself, which is refused.
     const row = (await getDb().select().from(users).where(eq(users.id, second.id)))[0]!;
     expect(row.operatorRole).toBe("owner");
+    expect((await second.agent.patch(`/api/dev/operators/${second.id}`).send({ operatorRole: "billing" })).status).toBe(409);
     // Restore dev for the rest of the file.
     await second.agent.post(`/api/accounts/${devId}/reactivate`).send({}).expect(200);
   });

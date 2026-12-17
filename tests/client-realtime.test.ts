@@ -655,7 +655,9 @@ describe("web client realtime (jsdom, real store.js + api-bridge.js)", () => {
     expect(h.convo(1).messages.find((m: any) => m.id === 102)).toMatchObject({ me: true });
     const seen = watchPerspective(h, "chen", DEV.id);
     h.setUser(CHEN);
-    await h.w.DT.actions.impersonate({ id: CHEN.id, role: "hospitalist", org: "ISPN" });
+    // View-as needs a stated reason (owner's console package); without one the
+    // console's reason dialog opens first.
+    await h.w.DT.actions.impersonate({ id: CHEN.id, role: "hospitalist", org: "ISPN" }, "Support request (test)");
     await until(() => h.state().session?.user === "chen" && !!h.convo(1));
     await sleep(100);
     expect(h.convo(1).messages.find((m: any) => m.id === 102)).toMatchObject({ me: false, unreadByMe: true });
