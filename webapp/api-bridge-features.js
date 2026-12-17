@@ -939,13 +939,16 @@
   DT.actions.loadDevBilling = function () {
     var keep = DT.getState().devBilling || {};
     var allPlans = get("/api/dev/billing/plans?archived=true").catch(function () { return null; });
+    var business = get("/api/dev/billing/business").catch(function () { return null; });
     return Promise.resolve(baseLoadDevBilling()).then(function (v) {
       if (!v) return v;
-      return allPlans.then(function (r) {
+      return Promise.all([allPlans, business]).then(function (both) {
+        var r = both[0], biz = both[1];
         DT.set(function (s) {
           if (!s.devBilling || !s.devBilling.tenants) return s;
           s.devBilling = Object.assign({}, s.devBilling, {
             plans: (r && r.plans) || s.devBilling.plans,
+            business: (biz && biz.business) || keep.business || null,
             featureResults: keep.featureResults || {},
             conversions: keep.conversions || {},
           });
@@ -956,8 +959,70 @@
     });
   };
 
+  /**
+   * A price change on a plan hospitals are on reprices each of them. The
+   * server refuses it first, naming how many; the operator confirms that
+   * number here and the request is sent again carrying it.
+   */
   DT.actions.updateBillingPlan = function (id, patch) {
-    return billWrite(api("PATCH", "/api/dev/billing/plans/" + Number(id), patch), "Plan saved", "Existing invoices are unchanged; the next invoice uses the new values.");
+    billBusy(true);
+    var send = function (body) { return api("PATCH", "/api/dev/billing/plans/" + Number(id), body); };
+    return send(patch).catch(function (e) {
+      if (!(e && e.status === 409 && e.body && e.body.error === "confirm_reprice")) throw e;
+      if (!window.confirm(e.body.message)) {
+        var stop = new Error("cancelled"); stop.cancelled = true; throw stop;
+      }
+      return send(Object.assign({}, patch, { confirmRepriceCount: e.body.count }));
+    }).then(function (v) {
+      billToast("accepted", "Plan saved", "Invoices already issued are unchanged; the next invoice for each hospital on this plan uses the new values. Each repriced hospital's audit trail records the change.");
+      return DT.actions.loadDevBilling().then(function () { return v || true; });
+    }, function (e) {
+      billBusy(false);
+      if (e && e.cancelled) { billToast("pending", "Plan not changed", "Nothing was saved. To charge new customers a different price, create a new plan."); return null; }
+      billToast("rejected", "Not saved", billWhy(e));
+      return null;
+    });
+  };
+  DT.actions.reverseInvoicePayment = function (id, paymentId, reason) {
+    return billWrite(api("POST", "/api/dev/billing/invoices/" + Number(id) + "/payments/" + Number(paymentId) + "/reverse", { reason: reason }),
+      "Payment reversed", "It stays on record as reversed, and the invoice shows what is still owed.");
+  };
+  DT.actions.recordInvoiceRefund = function (id, body) {
+    return billWrite(api("POST", "/api/dev/billing/invoices/" + Number(id) + "/refunds", body),
+      body && body.kind === "credit_note" ? "Credit note recorded" : "Refund recorded", "It is on the invoice and in the month-end export.");
+  };
+  DT.actions.saveBillingBusiness = function (body) {
+    return billWrite(api("PUT", "/api/dev/billing/business", body), "Business details saved", "They are printed on every invoice from now on.");
+  };
+  /** The month-end CSV: invoices issued and money moved between two days. */
+  DT.actions.downloadBillingExport = function (from, to) {
+    if (lockActive()) return Promise.reject(lockedError());
+    var headers = {};
+    var token = B.demoToken && B.demoToken();
+    if (token) headers.Authorization = "Bearer " + token;
+    var path = "/api/dev/billing/export?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to);
+    return fetch(path, { credentials: "include", headers: headers }).then(function (res) {
+      if (!res.ok) {
+        return res.text().then(function (t) {
+          var e = new Error("export_failed"); e.status = res.status;
+          try { e.body = JSON.parse(t); } catch (_) {}
+          throw e;
+        });
+      }
+      var m = ((res.headers.get("Content-Disposition")) || "").match(/filename="([^"]+)"/);
+      var name = m ? m[1] : "docturn-billing.csv";
+      return res.text().then(function (text) {
+        var url = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+        var link = document.createElement("a"); link.href = url; link.download = name;
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(function () { try { URL.revokeObjectURL(url); } catch (_) {} }, 1000);
+        billToast("accepted", "Export downloaded", name);
+        return { name: name };
+      });
+    }).catch(function (e) {
+      billToast("rejected", "Export failed", billWhy(e, "The server refused the export."));
+      return null;
+    });
   };
   DT.actions.archiveBillingPlan = function (id, archived) {
     return billWrite(api("PATCH", "/api/dev/billing/plans/" + Number(id), { archived: !!archived }),

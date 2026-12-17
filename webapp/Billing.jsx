@@ -73,6 +73,8 @@ function BillButton({ children, icon, onClick, disabled, primary, danger, dataAt
   );
 }
 
+const BILL_DAY = /^\d{4}-\d{2}-\d{2}$/;
+function billToday() { return new Date().toISOString().slice(0, 10); }
 // ≥16px so iOS Safari never zooms the page when the field is focused.
 const BILL_INPUT = { width: "100%", minHeight: 44, fontSize: 16, padding: "0 11px", borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)", fontFamily: "var(--font-sans)", boxSizing: "border-box" };
 
@@ -115,7 +117,7 @@ function BillTitle({ icon, title, sub }) {
 
 /* ── the hospital's own screen ──────────────────────────────────────────── */
 
-function SeatsCard({ seats, entitlement, committed }) {
+function SeatsCard({ seats, entitlement, committed, seatRule }) {
   const live = (seats && seats.live) || { total: 0, byRole: {} };
   const snap = seats && seats.snapshot;
   const roles = Object.keys(live.byRole || {}).sort();
@@ -125,9 +127,14 @@ function SeatsCard({ seats, entitlement, committed }) {
       <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
         <span data-seats-live style={{ fontSize: 28, fontWeight: 800, lineHeight: 1.1 }}>{live.total}</span>
         <span style={{ fontSize: 13.5, color: "var(--muted-foreground)" }}>
-          {committed === null || committed === undefined ? "in use" : "in use of " + committed + " in your contract"}
+          {committed === null || committed === undefined ? "billed accounts" : "billed accounts · " + committed + " in your contract"}
         </span>
       </div>
+      {seats && seats.neverSignedIn > 0 && (
+        <div data-seats-never-signed-in style={{ fontSize: 12.5, color: "var(--muted-foreground)", marginTop: 4 }}>
+          Plus {seats.neverSignedIn} account{seats.neverSignedIn === 1 ? "" : "s"} nobody has signed in to yet — not billed, but counted toward your contract's number of accounts.
+        </div>
+      )}
       {roles.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
           {roles.map((r) => (
@@ -142,10 +149,13 @@ function SeatsCard({ seats, entitlement, committed }) {
           ? "Last daily snapshot: " + snap.seatCount + " account" + (snap.seatCount === 1 ? "" : "s") + " on " + snap.snapshotDate + " (" + snap.timezone + "). An invoice line cites this date."
           : "No daily snapshot has been taken yet. An invoice line always cites the snapshot date it counted."}
       </div>
+      {seatRule && (
+        <div data-seats-rule style={{ fontSize: 12.5, color: "var(--muted-foreground)", marginTop: 6, lineHeight: 1.5 }}>{seatRule}</div>
+      )}
       {entitlement && entitlement.overageSeats > 0 && (
         <div style={{ marginTop: 10 }}>
           <BillNote tone="info" icon="plus" attr="data-seats-overage">
-            {entitlement.overageSeats} account{entitlement.overageSeats === 1 ? "" : "s"} above your contract. These appear as a line on your next invoice — they never stop anyone working.
+            {entitlement.overageSeats} account{entitlement.overageSeats === 1 ? "" : "s"} above your contract. Those that are billed appear as a line on your next invoice — they never stop anyone working.
           </BillNote>
         </div>
       )}
@@ -201,6 +211,19 @@ function InvoiceRows({ invoices, currency, onDownload, onPrint, busyId }) {
             <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 2 }}>
               {inv.periodStart} to {inv.periodEnd}{inv.dueOn ? " · due " + inv.dueOn : ""}
             </div>
+            {inv.overdue && (
+              <div data-invoice-overdue style={{ fontSize: 12, fontWeight: 700, color: "var(--status-rejected-fg)", marginTop: 2 }}>
+                Overdue — {inv.daysLate} day{inv.daysLate === 1 ? "" : "s"} past the due date
+              </div>
+            )}
+            {inv.status === "issued" && inv.paidCents > 0 && (
+              <div data-invoice-partial style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 2 }}>
+                {billMoney(inv.paidCents, inv.currency)} received · {billMoney(inv.balanceCents, inv.currency)} still owed
+              </div>
+            )}
+            {inv.refundedCents > 0 && (
+              <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 2 }}>{billMoney(inv.refundedCents, inv.currency)} refunded or credited</div>
+            )}
             {inv.status === "paid" && (
               <div data-invoice-paid-source style={{ fontSize: 12, color: "var(--status-accepted-fg)", marginTop: 2, overflowWrap: "anywhere" }}>
                 {inv.paidSource === "stripe" ? "Paid — recorded by Stripe" : "Paid — recorded by DocTurn"}
@@ -305,12 +328,12 @@ function BillingSettings() {
           </div>
         )}
         <div style={{ marginTop: 12, display: "grid", gap: 12 }}>
-          <SeatsCard seats={b.seats} entitlement={b.entitlement} committed={committed} />
+          <SeatsCard seats={b.seats} entitlement={b.entitlement} committed={committed} seatRule={b.seatRule} />
           {b.billed && <PlanCard plan={b.plan} contract={b.contract} view={b.view} perSeatCents={b.perSeatCents} />}
         </div>
       </Card>
 
-      {b.billed && (
+      {(b.billed || (b.invoices && b.invoices.length > 0)) && (
         <Card>
           <BillTitle icon="file-text" title="Invoices" sub="Issued by DocTurn — download any of them" />
           <InvoiceRows invoices={b.invoices} currency={b.currency} busyId={dl}
@@ -580,22 +603,27 @@ function ContractForm({ row, plans, onSave, onClear, onApplyFeatures, featureRes
     rolePrices: rolePriceFields(c && c.rolePriceOverrides),
     discount: c && c.discountPercent ? String(c.discountPercent) : "",
     tax: c && c.taxRatePercent ? String(c.taxRatePercent) : "",
-    trialFree: !!(c && c.trialFree),
+    trialPrice: c && c.trialPriceCents != null ? centsToDollars(c.trialPriceCents) : "",
     poNumber: (c && c.poNumber) || "",
     billingContactName: (c && c.billingContactName) || "",
     billingContactEmail: (c && c.billingContactEmail) || "",
     status: c ? c.status : "trial",
     daysUntilDue: c ? String(c.daysUntilDue) : "30",
   }));
+  // The contract's version when this form was opened (see the save below).
+  const [openedVersion] = React.useState(() => (c ? c.updatedAt || null : null));
   const up = (k) => (e) => setF(Object.assign({}, f, { [k]: e.target.value }));
   const sel = Object.assign({}, BILL_INPUT, { appearance: "auto" });
   const plan = plans.find((p) => String(p.id) === f.planId) || null;
   const override = f.priceOverride.trim() === "" ? null : dollarsToCents(f.priceOverride);
   const overrideBad = f.priceOverride.trim() !== "" && override === null;
+  const trialPrice = f.trialPrice.trim() === "" ? null : dollarsToCents(f.trialPrice);
+  const trialBad = f.trialPrice.trim() !== "" && trialPrice === null;
   const rolePrices = rolePricesFromFields(f.rolePrices);
   const discount = percentValue(f.discount);
   const tax = percentValue(f.tax);
-  const valid = !!f.planId && !overrideBad && rolePrices !== null && discount !== null && tax !== null;
+  const datesOk = BILL_DAY.test(f.startDate) && (!f.endDate || BILL_DAY.test(f.endDate));
+  const valid = !!f.planId && !overrideBad && !trialBad && rolePrices !== null && discount !== null && tax !== null && datesOk;
   const savedPlan = c ? plans.find((p) => p.id === c.planId) : null;
   return (
     <div data-contract-form={row.orgCode} style={{ borderTop: "1px solid var(--border)", marginTop: 11, paddingTop: 11, display: "grid", gap: 12, minWidth: 0 }}>
@@ -619,11 +647,11 @@ function ContractForm({ row, plans, onSave, onClear, onApplyFeatures, featureRes
         <BillField label="Committed accounts">
           <input data-contract-seats style={BILL_INPUT} inputMode="numeric" value={f.committedSeats} onChange={up("committedSeats")} />
         </BillField>
-        <BillField label="Start (YYYY-MM-DD)">
-          <input data-contract-start style={BILL_INPUT} value={f.startDate} onChange={up("startDate")} placeholder="2026-01-01" />
+        <BillField label="Start date" hint="Invoices never charge a day before it.">
+          <input data-contract-start type="date" style={BILL_INPUT} value={f.startDate} onChange={up("startDate")} />
         </BillField>
-        <BillField label="End (blank = open-ended)">
-          <input data-contract-end style={BILL_INPUT} value={f.endDate} onChange={up("endDate")} placeholder="" />
+        <BillField label="End date" hint="Leave empty for no end date. Invoices never charge a day after it.">
+          <input data-contract-end type="date" style={BILL_INPUT} value={f.endDate} onChange={up("endDate")} />
         </BillField>
         <BillField label="This hospital's price per account, per month" hint={"Leave blank to charge the plan's price" + (plan ? " (" + billMoney(plan.perSeatPriceCents, plan.currency) + ")" : "") + "."}>
           <input data-contract-override style={BILL_INPUT} inputMode="decimal" placeholder="blank = the plan's price" value={f.priceOverride} onChange={up("priceOverride")} />
@@ -649,21 +677,15 @@ function ContractForm({ row, plans, onSave, onClear, onApplyFeatures, featureRes
       </div>
       <RolePriceInputs values={f.rolePrices} attr="data-contract-role-price" what="the plan's price for that role"
         onChange={(v) => setF(Object.assign({}, f, { rolePrices: v }))} />
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-        <BillButton icon={f.trialFree ? "square-check-big" : "square"} dataAttr="data-contract-trial-free"
-          onClick={() => setF(Object.assign({}, f, { trialFree: !f.trialFree }))}>
-          {f.trialFree ? "Trial is free: ON" : "Trial is free: off"}
-        </BillButton>
-        <span style={{ fontSize: 12.5, color: "var(--muted-foreground)", flex: "1 1 220px", minWidth: 0 }}>
-          {f.trialFree
-            ? "While the status is trial, days up to the end date are invoiced at 0 with a line that says so."
-            : "A trial is invoiced at the normal price. Turn this on to invoice trial days at 0."}
-        </span>
-      </div>
-      {(overrideBad || rolePrices === null) && <BillNote tone="warn" icon="triangle-alert">A price must be an amount of money, such as 30 or 29.50 — or blank.</BillNote>}
+      <BillField label="Trial price per account, per month"
+        hint={"Leave empty and the trial is free: while the status is trial, days up to the end date are charged nothing. Type a price to charge it for the trial instead."}>
+        <input data-contract-trial-price style={BILL_INPUT} inputMode="decimal" placeholder="empty = free trial" value={f.trialPrice} onChange={up("trialPrice")} />
+      </BillField>
+      {!datesOk && <BillNote tone="warn" icon="triangle-alert">Pick the start date (and the end date, if there is one) from the calendar.</BillNote>}
+      {(overrideBad || trialBad || rolePrices === null) && <BillNote tone="warn" icon="triangle-alert">A price must be an amount of money, such as 30 or 29.50 — or blank.</BillNote>}
       {(discount === null || tax === null) && <BillNote tone="warn" icon="triangle-alert">Discount and tax are percentages from 0 to 100, with at most two decimals.</BillNote>}
       <BillNote tone="plain" icon="calendar-clock">
-        Prices are per account per month. An invoice charges its whole months, plus 1/30 of a month for each remaining day. A change here applies to the NEXT invoice; one already issued is never recomputed — void and reissue it instead.
+        Prices are per account per month. An invoice charges its whole months, plus 1/30 of a month for each remaining day, and only days between the start and end dates. Each invoice uses the price in effect when it is made, for its whole period; one already issued is never recomputed — void and reissue it instead.
       </BillNote>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <BillButton primary icon="save" dataAttr="data-contract-save" disabled={busy || !valid}
@@ -677,14 +699,18 @@ function ContractForm({ row, plans, onSave, onClear, onApplyFeatures, featureRes
             rolePriceOverrides: rolePrices && Object.keys(rolePrices).length ? rolePrices : null,
             discountPercent: discount,
             taxRatePercent: tax,
-            trialFree: f.trialFree,
+            trialPriceCents: trialPrice,
             poNumber: f.poNumber.trim() || null,
             billingContactName: f.billingContactName.trim() || null,
             billingContactEmail: f.billingContactEmail.trim() || null,
             status: f.status,
             daysUntilDue: Number(f.daysUntilDue),
+            // The version this form was opened with: a save over someone
+            // else's newer change is refused by the server.
+            expectedUpdatedAt: openedVersion,
           })}>{busy ? "Saving…" : c ? "Save contract" : "Put on contract"}</BillButton>
-        {c && <BillButton danger icon="trash-2" dataAttr="data-contract-clear" disabled={busy} onClick={onClear}>Take off contract</BillButton>}
+        {c && <BillButton danger icon="trash-2" dataAttr="data-contract-clear" disabled={busy}
+          onClick={() => { if (window.confirm("Take " + row.orgName + " off its contract? Any draft invoices are voided. Invoices already issued stay owed.")) onClear(); }}>Take off contract</BillButton>}
       </div>
       {c && savedPlan && (
         <div data-plan-features-panel style={{ border: "1px solid var(--border)", borderRadius: "var(--radius-md)", padding: 11, display: "grid", gap: 8, minWidth: 0 }}>
@@ -740,18 +766,71 @@ function InvoiceLines({ inv, onRemove, busy }) {
   );
 }
 
-function InvoiceActions({ inv, onIssue, onVoid, onPaid, onStripe, onCsv, onPrint, onAdjust, stripeOn, busy }) {
+function PaymentRows({ inv, busy, onReverse }) {
+  const [rev, setRev] = React.useState({ id: 0, reason: "" });
+  const pays = inv.payments || [];
+  if (pays.length === 0) return null;
+  const KIND = { payment: "Payment", refund: "Refund", credit_note: "Credit note" };
+  return (
+    <div data-invoice-payments style={{ display: "grid", gap: 6, marginTop: 6, minWidth: 0 }}>
+      {pays.map((p) => (
+        <div key={p.id} data-payment={p.id} data-payment-reversed={p.reversed ? "true" : "false"}
+          style={{ fontSize: 12.5, borderLeft: "3px solid var(--border)", paddingLeft: 8, minWidth: 0, opacity: p.reversed ? 0.7 : 1 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <span style={{ fontWeight: 700, textDecoration: p.reversed ? "line-through" : "none" }}>
+              {KIND[p.kind] || p.kind} {billMoney(p.amountCents, p.currency)}
+            </span>
+            <span style={{ color: "var(--muted-foreground)", overflowWrap: "anywhere" }}>
+              {p.receivedOn}{p.reference ? " · " + p.reference : ""}{p.source === "stripe" ? " · recorded by Stripe" : ""}{p.note ? " · " + p.note : ""}
+            </span>
+            {!p.reversed && onReverse && p.source !== "stripe" && (
+              <BillButton icon="undo-2" dataAttr="data-payment-reverse" disabled={busy}
+                onClick={() => setRev({ id: rev.id === p.id ? 0 : p.id, reason: "" })}>{rev.id === p.id ? "Keep it" : "Reverse"}</BillButton>
+            )}
+          </div>
+          {p.reversed && <div style={{ color: "var(--muted-foreground)" }}>Reversed{p.reversalReason ? " — " + p.reversalReason : ""}</div>}
+          {rev.id === p.id && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 8, alignItems: "end", marginTop: 6 }}>
+              <BillField label="Why is it being reversed?" hint="Recorded in the hospital's audit trail.">
+                <input data-payment-reverse-reason style={BILL_INPUT} value={rev.reason} onChange={(e) => setRev({ id: rev.id, reason: e.target.value })} placeholder="Recorded against the wrong invoice" />
+              </BillField>
+              <BillButton danger icon="undo-2" dataAttr="data-payment-reverse-confirm" disabled={busy || rev.reason.trim().length < 3}
+                onClick={() => {
+                  if (!window.confirm("Reverse the " + billMoney(p.amountCents, p.currency) + " " + (KIND[p.kind] || "").toLowerCase() + " on " + inv.number + "? It stays on record as reversed" + (p.kind === "payment" ? ", and the invoice is owed again." : "."))) return;
+                  Promise.resolve(onReverse(p.id, rev.reason.trim())).then((ok) => { if (ok) setRev({ id: 0, reason: "" }); });
+                }}>Reverse it</BillButton>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function InvoiceActions({ inv, orgName, onIssue, onVoid, onPaid, onReverse, onRefund, onStripe, onCsv, onPrint, onAdjust, stripeOn, busy }) {
   const [reason, setReason] = React.useState("");
-  const [ref, setRef] = React.useState("");
+  const balance = inv.balanceCents != null ? inv.balanceCents : inv.totalCents - (inv.paidCents || 0);
+  const [pay, setPay] = React.useState(() => ({ on: billToday(), amount: centsToDollars(balance), reference: "" }));
+  const [ref, setRef] = React.useState({ kind: "refund", amount: "", reason: "", reference: "" });
   const [adj, setAdj] = React.useState({ description: "", amount: "" });
   const adjCents = dollarsToCents(adj.amount, true);
   const adjOk = adj.description.trim().length >= 3 && adjCents !== null && adjCents !== 0;
+  const payCents = dollarsToCents(pay.amount);
+  const payOk = BILL_DAY.test(pay.on) && pay.reference.trim().length > 0 && payCents !== null && payCents > 0 && payCents <= balance;
+  const refundable = (inv.paidCents || 0) - (inv.refundedCents || 0);
+  const refCents = dollarsToCents(ref.amount);
+  const refOk = refCents !== null && refCents > 0 && refCents <= refundable && ref.reason.trim().length >= 3;
+  const money = (c) => billMoney(c, inv.currency);
+  const who = orgName || "this hospital";
   return (
     <div style={{ display: "grid", gap: 8, marginTop: 8, minWidth: 0 }}>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        {inv.status === "draft" && <BillButton primary icon="send" dataAttr="data-invoice-issue" disabled={busy} onClick={onIssue}>Issue</BillButton>}
-        {(inv.status === "issued") && (
-          <BillButton primary icon="circle-check-big" dataAttr="data-invoice-paid" disabled={busy} onClick={() => onPaid(ref.trim() || null)}>Mark paid</BillButton>
+        {inv.status === "draft" && (
+          <BillButton primary icon="send" dataAttr="data-invoice-issue" disabled={busy}
+            onClick={() => {
+              if (!window.confirm("Issue " + inv.number + " to " + who + " for " + money(inv.totalCents) + "? Its due date is set from the contract's net terms, the hospital can then download it, and it can no longer be edited.")) return;
+              onIssue();
+            }}>Issue</BillButton>
         )}
         {/* Stripe is the COLLECTION rail, so this only appears for an invoice
             that has been issued, when Stripe is configured and this hospital's
@@ -766,11 +845,8 @@ function InvoiceActions({ inv, onIssue, onVoid, onPaid, onStripe, onCsv, onPrint
         )}
         {onCsv && <BillButton icon="download" dataAttr="data-dev-invoice-csv" onClick={onCsv}>CSV</BillButton>}
         {onPrint && <BillButton icon="printer" dataAttr="data-dev-invoice-print" title="Opens the printable invoice — use your browser's Print to save it as a PDF" onClick={onPrint}>Print / PDF</BillButton>}
-        {(inv.status === "draft" || inv.status === "issued") && (
-          <BillButton danger icon="ban" dataAttr="data-invoice-void" disabled={busy || reason.trim().length < 3} onClick={() => onVoid(reason.trim())}
-            title={reason.trim().length < 3 ? "Give a reason first" : undefined}>Void</BillButton>
-        )}
       </div>
+      <PaymentRows inv={inv} busy={busy} onReverse={onReverse} />
       {inv.status === "draft" && onAdjust && (
         <div data-adjust-form style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, alignItems: "end" }}>
           <BillField label="Credit or extra charge — description">
@@ -783,15 +859,78 @@ function InvoiceActions({ inv, onIssue, onVoid, onPaid, onStripe, onCsv, onPrint
             onClick={() => Promise.resolve(onAdjust(adj.description.trim(), adjCents)).then((ok) => { if (ok) setAdj({ description: "", amount: "" }); })}>Add line</BillButton>
         </div>
       )}
-      {inv.status === "issued" && (
-        <BillField label="Payment reference (cheque / ACH / wire)" hint="Recorded with your user id and the time. This is the only way an invoice becomes Paid by hand.">
-          <input data-invoice-ref style={BILL_INPUT} value={ref} onChange={(e) => setRef(e.target.value)} />
-        </BillField>
+      {inv.status === "issued" && balance > 0 && (
+        <div data-payment-form style={{ border: "1px solid var(--border)", borderRadius: "var(--radius-md)", padding: 10, display: "grid", gap: 10, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 700 }}>Record a payment received</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, alignItems: "end" }}>
+            <BillField label="Date received">
+              <input data-invoice-paid-on type="date" style={BILL_INPUT} value={pay.on} onChange={(e) => setPay(Object.assign({}, pay, { on: e.target.value }))} />
+            </BillField>
+            <BillField label="Amount received" hint={"Still owed: " + money(balance) + ". Less is recorded as a partial payment."}>
+              <input data-invoice-paid-amount style={BILL_INPUT} inputMode="decimal" value={pay.amount} onChange={(e) => setPay(Object.assign({}, pay, { amount: e.target.value }))} />
+            </BillField>
+            <BillField label="Payment reference (cheque / ACH / wire)" hint="Required. Recorded with your name and the time.">
+              <input data-invoice-ref style={BILL_INPUT} value={pay.reference} onChange={(e) => setPay(Object.assign({}, pay, { reference: e.target.value }))} />
+            </BillField>
+          </div>
+          {pay.amount.trim() !== "" && payCents !== null && payCents > balance && <BillNote tone="warn" icon="triangle-alert">That is more than the {money(balance)} still owed.</BillNote>}
+          <div>
+            <BillButton primary icon="circle-check-big" dataAttr="data-invoice-paid" disabled={busy || !payOk}
+              title={!pay.reference.trim() ? "Enter the payment reference first" : undefined}
+              onClick={() => {
+                const full = payCents === balance;
+                if (!window.confirm("Record " + money(payCents) + " received from " + who + " on " + pay.on + " for " + inv.number + " (reference " + pay.reference.trim() + ")? " +
+                  (full ? "This pays it in full." : "It stays open with " + money(balance - payCents) + " still owed."))) return;
+                Promise.resolve(onPaid({ amountCents: payCents, receivedOn: pay.on, reference: pay.reference.trim() })).then((ok) => {
+                  if (ok) setPay({ on: billToday(), amount: centsToDollars(Math.max(0, balance - payCents)), reference: "" });
+                });
+              }}>Record payment</BillButton>
+          </div>
+        </div>
       )}
-      {(inv.status === "draft" || inv.status === "issued") && (
-        <BillField label="Void reason">
-          <input data-invoice-void-reason style={BILL_INPUT} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why this invoice is void" />
-        </BillField>
+      {refundable > 0 && onRefund && (
+        <div data-refund-form style={{ border: "1px solid var(--border)", borderRadius: "var(--radius-md)", padding: 10, display: "grid", gap: 10, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 700 }}>Record a refund or credit note</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, alignItems: "end" }}>
+            <BillField label="What">
+              <select data-refund-kind style={Object.assign({}, BILL_INPUT, { appearance: "auto" })} value={ref.kind} onChange={(e) => setRef(Object.assign({}, ref, { kind: e.target.value }))}>
+                <option value="refund">Refund (money paid back)</option>
+                <option value="credit_note">Credit note</option>
+              </select>
+            </BillField>
+            <BillField label="Amount" hint={"At most " + money(refundable) + "."}>
+              <input data-refund-amount style={BILL_INPUT} inputMode="decimal" value={ref.amount} onChange={(e) => setRef(Object.assign({}, ref, { amount: e.target.value }))} />
+            </BillField>
+            <BillField label="Reason">
+              <input data-refund-reason style={BILL_INPUT} value={ref.reason} onChange={(e) => setRef(Object.assign({}, ref, { reason: e.target.value }))} placeholder="Outage credit under the service agreement" />
+            </BillField>
+            <BillField label="Reference (optional)">
+              <input data-refund-reference style={BILL_INPUT} value={ref.reference} onChange={(e) => setRef(Object.assign({}, ref, { reference: e.target.value }))} />
+            </BillField>
+          </div>
+          <div>
+            <BillButton icon="receipt" dataAttr="data-refund-record" disabled={busy || !refOk}
+              onClick={() => {
+                if (!window.confirm("Record a " + (ref.kind === "refund" ? "refund" : "credit note") + " of " + money(refCents) + " to " + who + " against " + inv.number + "?")) return;
+                Promise.resolve(onRefund({ kind: ref.kind, amountCents: refCents, reason: ref.reason.trim(), reference: ref.reference.trim() || null })).then((ok) => {
+                  if (ok) setRef({ kind: "refund", amount: "", reason: "", reference: "" });
+                });
+              }}>Record</BillButton>
+          </div>
+        </div>
+      )}
+      {(inv.status === "draft" || (inv.status === "issued" && !(inv.paidCents > 0))) && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10, alignItems: "end" }}>
+          <BillField label="Void reason">
+            <input data-invoice-void-reason style={BILL_INPUT} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why this invoice is void" />
+          </BillField>
+          <BillButton danger icon="ban" dataAttr="data-invoice-void" disabled={busy || reason.trim().length < 3}
+            title={reason.trim().length < 3 ? "Give a reason first" : undefined}
+            onClick={() => {
+              if (!window.confirm("Void " + inv.number + " (" + money(inv.totalCents) + ", " + who + ")? Its number is kept and never reused." + (inv.stripeInvoiceId ? " It is voided in Stripe as well, so it can no longer be paid there." : ""))) return;
+              onVoid(reason.trim());
+            }}>Void</BillButton>
+        </div>
       )}
     </div>
   );
@@ -799,7 +938,13 @@ function InvoiceActions({ inv, onIssue, onVoid, onPaid, onStripe, onCsv, onPrint
 
 function TenantRow({ row, plans, invoices, actions, busy, stripeOn, featureResult }) {
   const [open, setOpen] = React.useState(false);
-  const [gen, setGen] = React.useState({ periodStart: "", periodEnd: "" });
+  // The current calendar month, pre-filled; the server charges only the days
+  // inside the contract's own dates.
+  const [gen, setGen] = React.useState(() => {
+    const t = billToday();
+    const end = new Date(Date.UTC(Number(t.slice(0, 4)), Number(t.slice(5, 7)), 0)).toISOString().slice(0, 10);
+    return { periodStart: t.slice(0, 8) + "01", periodEnd: end };
+  });
   const ent = row.view || {};
   return (
     <div data-tenant={row.orgCode} data-tenant-status={ent.status || "unbilled"}
@@ -810,17 +955,23 @@ function TenantRow({ row, plans, invoices, actions, busy, stripeOn, featureResul
             <span style={{ fontSize: 14, fontWeight: 700, overflowWrap: "anywhere" }}>{row.orgName}</span>
             <span style={{ fontSize: 12, fontWeight: 700, color: "var(--muted-foreground)" }}>{row.orgCode}</span>
             <BillBadge status={row.contract ? (ent.status || "active") : "unbilled"} />
+            {row.suspended && (
+              <span data-tenant-suspended style={{ fontSize: 12, fontWeight: 700, padding: "2px 9px", borderRadius: "var(--radius-full)", background: "var(--status-rejected-bg)", color: "var(--status-rejected-fg)" }}>
+                Suspended — not accruing
+              </span>
+            )}
           </div>
           <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", marginTop: 3 }}>
             <span data-tenant-seats>{(row.seats && row.seats.live && row.seats.live.total) || 0}</span>
-            {row.contract ? " of " + row.contract.committedSeats + " accounts" : " accounts · unlimited and unbilled"}
+            {row.contract ? " billed · " + row.contract.committedSeats + " committed" : " billed accounts · unlimited and unbilled"}
+            {row.seats && row.seats.neverSignedIn > 0 ? " · " + row.seats.neverSignedIn + " never signed in (not billed)" : ""}
             {row.overageSeats > 0 ? " · " + row.overageSeats + " over" : ""}
             {row.seats && row.seats.snapshot ? " · snapshot " + row.seats.snapshot.snapshotDate : " · no snapshot yet"}
           </div>
         </div>
         <div style={{ flex: "none", textAlign: "right" }}>
           <div data-tenant-monthly style={{ fontSize: 15, fontWeight: 700 }}>{row.monthlyCents == null ? "—" : billMoney(row.monthlyCents, row.plan && row.plan.currency)}</div>
-          <div style={{ fontSize: 11.5, color: "var(--muted-foreground)" }}>{row.contract ? "per month · " + row.contract.term + " term" : "not billed"}</div>
+          <div style={{ fontSize: 11.5, color: "var(--muted-foreground)" }}>{row.contract ? "a month at today's accounts · " + row.contract.term + " term" : "not billed"}</div>
         </div>
         <BillButton icon={open ? "chevron-up" : "pencil"} dataAttr="data-tenant-open" onClick={() => setOpen(!open)}>
           {open ? "Close" : row.contract ? "Contract" : "Set up"}
@@ -829,7 +980,7 @@ function TenantRow({ row, plans, invoices, actions, busy, stripeOn, featureResul
       {ent.warning && <div style={{ marginTop: 10 }}><BillNote tone="warn" icon="triangle-alert">{ent.warning}</BillNote></div>}
       {open && (
         <>
-          <ContractForm key={row.contract ? row.contract.id + ":" + row.contract.planId : "none"} row={row} plans={plans} busy={busy} featureResult={featureResult}
+          <ContractForm key={row.contract ? row.contract.id + ":" + row.contract.planId + ":" + (row.contract.updatedAt || "") : "none"} row={row} plans={plans} busy={busy} featureResult={featureResult}
             onSave={(body) => actions.saveContract(row.orgId, body)}
             onClear={() => actions.clearContract(row.orgId)}
             onApplyFeatures={() => actions.applyPlanFeatures(row.orgId)} />
@@ -837,10 +988,16 @@ function TenantRow({ row, plans, invoices, actions, busy, stripeOn, featureResul
             <div style={{ fontSize: 13.5, fontWeight: 700 }}>Invoices</div>
             {!row.contract && <BillNote tone="plain" icon="info">Put this hospital on a contract before generating an invoice.</BillNote>}
             {row.contract && (
+              <BillNote tone="plain" icon="calendar-range" attr="data-gen-contract-days">
+                Only days under the contract are charged: {row.contract.endDate ? "from " + row.contract.startDate + " to " + row.contract.endDate : "from " + row.contract.startDate + " on"}.
+                A period reaching outside it is shortened to it. The server also drafts each month's invoice for you on the 1st — you review and issue it.
+              </BillNote>
+            )}
+            {row.contract && (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10, alignItems: "end" }}>
-                <BillField label="Period start"><input data-gen-start style={BILL_INPUT} value={gen.periodStart} onChange={(e) => setGen({ periodStart: e.target.value, periodEnd: gen.periodEnd })} placeholder="2026-03-01" /></BillField>
-                <BillField label="Period end"><input data-gen-end style={BILL_INPUT} value={gen.periodEnd} onChange={(e) => setGen({ periodStart: gen.periodStart, periodEnd: e.target.value })} placeholder="2026-03-31" /></BillField>
-                <BillButton primary icon="file-plus" dataAttr="data-gen-invoice" disabled={busy || !gen.periodStart || !gen.periodEnd}
+                <BillField label="Period start"><input data-gen-start type="date" style={BILL_INPUT} value={gen.periodStart} onChange={(e) => setGen({ periodStart: e.target.value, periodEnd: gen.periodEnd })} /></BillField>
+                <BillField label="Period end"><input data-gen-end type="date" style={BILL_INPUT} value={gen.periodEnd} onChange={(e) => setGen({ periodStart: gen.periodStart, periodEnd: e.target.value })} /></BillField>
+                <BillButton primary icon="file-plus" dataAttr="data-gen-invoice" disabled={busy || !BILL_DAY.test(gen.periodStart) || !BILL_DAY.test(gen.periodEnd)}
                   onClick={() => actions.generateInvoice(row.orgId, gen.periodStart.trim(), gen.periodEnd.trim())}>Generate draft</BillButton>
               </div>
             )}
@@ -850,8 +1007,26 @@ function TenantRow({ row, plans, invoices, actions, busy, stripeOn, featureResul
                   <span style={{ fontSize: 13.5, fontWeight: 700 }}>{inv.number}</span>
                   <BillBadge status={inv.status} map={INV_STATUS} />
                   <span style={{ fontSize: 12, color: "var(--muted-foreground)" }}>{inv.periodStart} → {inv.periodEnd}</span>
+                  {inv.autoGenerated && inv.status === "draft" && <span data-dev-invoice-auto style={{ fontSize: 12, color: "var(--muted-foreground)" }}>made by the monthly cycle — review, then issue</span>}
                   <span data-dev-invoice-total style={{ marginLeft: "auto", fontSize: 14, fontWeight: 700 }}>{billMoney(inv.totalCents, inv.currency)}</span>
                 </div>
+                {inv.overdue && (
+                  <div data-dev-invoice-overdue style={{ fontSize: 12, fontWeight: 700, color: "var(--status-rejected-fg)", marginTop: 4 }}>
+                    Overdue — {inv.daysLate} day{inv.daysLate === 1 ? "" : "s"} past {inv.dueOn}
+                  </div>
+                )}
+                {inv.status === "issued" && inv.paidCents > 0 && (
+                  <div data-dev-invoice-partial style={{ fontSize: 12, marginTop: 4 }}>
+                    {billMoney(inv.paidCents, inv.currency)} received · <b>{billMoney(inv.balanceCents, inv.currency)} still owed</b>
+                  </div>
+                )}
+                {inv.paidAfterVoid && (
+                  <div style={{ marginTop: 6 }}>
+                    <BillNote tone="warn" icon="triangle-alert" attr="data-dev-invoice-paid-after-void">
+                      Stripe reported a payment for this invoice after it was voided here (event {inv.paidAfterVoid.reference}). The money arrived — refund it in Stripe or issue a replacement invoice.
+                    </BillNote>
+                  </div>
+                )}
                 <InvoiceLines inv={inv} busy={busy} onRemove={(i) => actions.removeInvoiceAdjustment(inv.id, i)} />
                 {inv.status === "paid" && (
                   <div style={{ fontSize: 12, color: "var(--status-accepted-fg)", marginTop: 4, overflowWrap: "anywhere" }}>
@@ -861,10 +1036,12 @@ function TenantRow({ row, plans, invoices, actions, busy, stripeOn, featureResul
                 {inv.status === "void" && inv.voidReason && (
                   <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 4, overflowWrap: "anywhere" }}>Void — {inv.voidReason}</div>
                 )}
-                <InvoiceActions inv={inv} busy={busy} stripeOn={stripeOn}
+                <InvoiceActions key={inv.id + ":" + inv.status + ":" + (inv.paidCents || 0)} inv={inv} orgName={row.orgName} busy={busy} stripeOn={stripeOn}
                   onIssue={() => actions.issueInvoice(inv.id)}
                   onVoid={(reason) => actions.voidInvoice(inv.id, reason)}
-                  onPaid={(ref) => actions.markInvoicePaid(inv.id, ref)}
+                  onPaid={(body) => actions.markInvoicePaid(inv.id, body)}
+                  onReverse={actions.reverseInvoicePayment ? (pid, reason) => actions.reverseInvoicePayment(inv.id, pid, reason) : null}
+                  onRefund={actions.recordInvoiceRefund ? (body) => actions.recordInvoiceRefund(inv.id, body) : null}
                   onStripe={() => actions.pushInvoiceToStripe(inv.id)}
                   onCsv={() => actions.downloadDevInvoice(inv.id)}
                   onPrint={() => actions.printDevInvoice(inv.id)}
@@ -883,10 +1060,14 @@ function AllInvoicesCard({ invoices, tenants, onCsv, onPrint }) {
   const [org, setOrg] = React.useState("");
   const [status, setStatus] = React.useState("");
   const sel = Object.assign({}, BILL_INPUT, { appearance: "auto" });
-  const rows = (invoices || []).filter((i) => (!org || String(i.orgId) === org) && (!status || i.status === status));
+  const rows = (invoices || []).filter((i) => (!org || String(i.orgId) === org) && (!status || (status === "overdue" ? i.overdue : i.status === status)));
   const sum = (st) => {
     const out = {};
-    rows.filter((i) => i.status === st).forEach((i) => { out[i.currency] = (out[i.currency] || 0) + i.totalCents; });
+    // Outstanding is what is still OWED (partial payments count); paid is what was received.
+    rows.filter((i) => (st === "issued" ? i.status === "issued" : i.status !== "void")).forEach((i) => {
+      const cents = st === "issued" ? (i.balanceCents != null ? i.balanceCents : i.totalCents) : (i.paidCents != null ? i.paidCents : (i.status === "paid" ? i.totalCents : 0));
+      out[i.currency] = (out[i.currency] || 0) + cents;
+    });
     const keys = Object.keys(out).sort();
     return keys.length === 0 ? billMoney(0, "USD") : keys.map((c) => billMoney(out[c], c)).join(" · ");
   };
@@ -905,14 +1086,15 @@ function AllInvoicesCard({ invoices, tenants, onCsv, onPrint }) {
             <select data-allinv-status style={sel} value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="">Any status</option>
               {["draft", "issued", "paid", "void"].map((s) => <option key={s} value={s}>{INV_STATUS[s].label}</option>)}
+              <option value="overdue">Overdue</option>
             </select>
           </BillField>
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: "var(--muted-foreground)" }}>Outstanding (issued, unpaid)</div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "var(--muted-foreground)" }}>Outstanding (still owed)</div>
             <div data-allinv-outstanding style={{ fontSize: 17, fontWeight: 800, overflowWrap: "anywhere" }}>{sum("issued")}</div>
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: "var(--muted-foreground)" }}>Paid</div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "var(--muted-foreground)" }}>Received</div>
             <div data-allinv-paid style={{ fontSize: 17, fontWeight: 800, overflowWrap: "anywhere" }}>{sum("paid")}</div>
           </div>
         </div>
@@ -932,6 +1114,7 @@ function AllInvoicesCard({ invoices, tenants, onCsv, onPrint }) {
                     <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 2, overflowWrap: "anywhere" }}>
                       {inv.orgName} ({inv.orgCode}) · {inv.periodStart} to {inv.periodEnd}{inv.dueOn ? " · due " + inv.dueOn : ""}
                     </div>
+                    {inv.overdue && <div data-allinv-overdue style={{ fontSize: 12, fontWeight: 700, color: "var(--status-rejected-fg)", marginTop: 2 }}>Overdue {inv.daysLate} day{inv.daysLate === 1 ? "" : "s"}</div>}
                   </div>
                   <div style={{ fontSize: 15, fontWeight: 700, flex: "none" }}>{billMoney(inv.totalCents, inv.currency)}</div>
                   <BillButton icon="download" dataAttr="data-allinv-csv" onClick={() => onCsv(inv.id)}>CSV</BillButton>
@@ -1158,6 +1341,107 @@ function PurchaseRequestsCard({ rows, plans, busy, onStatus, onConvert, conversi
   );
 }
 
+/** Issued invoices past their due date, oldest first, with the total owed. */
+function OverdueCard({ invoices }) {
+  const rows = (invoices || []).filter((i) => i.overdue).sort((a, b) => (b.daysLate || 0) - (a.daysLate || 0));
+  const totals = {};
+  rows.forEach((i) => { totals[i.currency] = (totals[i.currency] || 0) + (i.balanceCents != null ? i.balanceCents : i.totalCents); });
+  const keys = Object.keys(totals).sort();
+  return (
+    <Card>
+      <div data-overdue-card>
+        <BillTitle icon="alarm-clock" title="Overdue" sub="Issued invoices past their due date (the contract's net terms). Checked by the server every hour." />
+        <div data-overdue-total style={{ fontSize: 17, fontWeight: 800, marginBottom: 8 }}>
+          {rows.length === 0 ? "Nothing overdue" : rows.length + " invoice" + (rows.length === 1 ? "" : "s") + " · " + keys.map((c) => billMoney(totals[c], c)).join(" · ") + " owed"}
+        </div>
+        {rows.length > 0 && (
+          <div style={{ display: "grid", gap: 6 }}>
+            {rows.map((i) => (
+              <div key={i.id} data-overdue-row={i.number} style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 13, borderBottom: "1px solid var(--border)", paddingBottom: 6, minWidth: 0 }}>
+                <span style={{ fontWeight: 700 }}>{i.number}</span>
+                <span style={{ flex: "1 1 160px", minWidth: 0, overflowWrap: "anywhere" }}>{i.orgName}</span>
+                <span style={{ color: "var(--status-rejected-fg)", fontWeight: 700 }}>{i.daysLate} day{i.daysLate === 1 ? "" : "s"} late</span>
+                <span style={{ fontWeight: 700 }}>{billMoney(i.balanceCents != null ? i.balanceCents : i.totalCents, i.currency)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/** Things only the owner can decide — money Stripe received for an invoice voided here. */
+function AttentionCard({ rows }) {
+  if (!rows || rows.length === 0) return null;
+  return (
+    <Card>
+      <div data-billing-attention>
+        <BillTitle icon="triangle-alert" title="Needs your attention" sub="Stripe reported a payment for an invoice you had voided. The money arrived — decide whether to refund it or issue a replacement." />
+        <div style={{ display: "grid", gap: 6 }}>
+          {rows.map((i) => (
+            <div key={i.id} data-attention-row={i.number} style={{ fontSize: 13, overflowWrap: "anywhere" }}>
+              <b>{i.number}</b> · {i.orgName} · {billMoney(i.totalCents, i.currency)} · Stripe event {i.paidAfterVoid && i.paidAfterVoid.reference}
+            </div>
+          ))}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+/** Month-end CSV for the accountant: invoices issued and money moved in a period. */
+function ExportCard({ onExport, busy }) {
+  const [p, setP] = React.useState(() => {
+    const t = new Date();
+    const first = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+    const last = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), 0)).toISOString().slice(0, 10);
+    return { from: first, to: last };
+  });
+  const ok = BILL_DAY.test(p.from) && BILL_DAY.test(p.to) && p.to >= p.from;
+  return (
+    <Card>
+      <div data-billing-export>
+        <BillTitle icon="file-spreadsheet" title="Month-end export" sub="One spreadsheet for your accountant: every invoice issued in the period, and every payment, refund and credit note dated in it — including invoices of hospitals since deleted." />
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, alignItems: "end" }}>
+          <BillField label="From"><input data-export-from type="date" style={BILL_INPUT} value={p.from} onChange={(e) => setP({ from: e.target.value, to: p.to })} /></BillField>
+          <BillField label="To"><input data-export-to type="date" style={BILL_INPUT} value={p.to} onChange={(e) => setP({ from: p.from, to: e.target.value })} /></BillField>
+          <BillButton icon="download" dataAttr="data-export-download" disabled={busy || !ok} onClick={() => onExport && onExport(p.from, p.to)}>Download CSV</BillButton>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+/** The owner's own details, printed on every invoice. Empty fields are left off. */
+function BusinessCard({ business, onSave, busy }) {
+  const blank = { businessName: "", address: "", taxId: "", paymentInstructions: "", billingEmail: "" };
+  const from = (b) => Object.keys(blank).reduce((o, k) => { o[k] = (b && b[k]) || ""; return o; }, {});
+  const [f, setF] = React.useState(() => from(business));
+  React.useEffect(() => { setF(from(business)); }, [business && JSON.stringify(business)]);
+  const up = (k) => (e) => setF(Object.assign({}, f, { [k]: e.target.value }));
+  const dirty = JSON.stringify(f) !== JSON.stringify(from(business));
+  const area = Object.assign({}, BILL_INPUT, { minHeight: 88, padding: "8px 11px", resize: "vertical" });
+  return (
+    <Card>
+      <div data-billing-business>
+        <BillTitle icon="landmark" title="Your business details" sub="Printed on every invoice so a hospital's accounts-payable office knows who is billing and how to pay. Anything left empty is simply not printed." />
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
+          <BillField label="Business name"><input data-business-name style={BILL_INPUT} value={f.businessName} onChange={up("businessName")} /></BillField>
+          <BillField label="Tax ID (EIN)"><input data-business-taxid style={BILL_INPUT} value={f.taxId} onChange={up("taxId")} /></BillField>
+          <BillField label="Billing email"><input data-business-email type="email" style={BILL_INPUT} value={f.billingEmail} onChange={up("billingEmail")} /></BillField>
+          <BillField label="Address"><textarea data-business-address style={area} value={f.address} onChange={up("address")} /></BillField>
+          <BillField label="How to pay" hint="Bank / ACH details, where to send a cheque, or a payment link."><textarea data-business-instructions style={area} value={f.paymentInstructions} onChange={up("paymentInstructions")} /></BillField>
+        </div>
+        <div style={{ marginTop: 12 }}>
+          <BillButton primary icon="save" dataAttr="data-business-save" disabled={busy || !dirty}
+            onClick={() => onSave && onSave(Object.keys(f).reduce((o, k) => { o[k] = f[k].trim() || null; return o; }, {}))}>Save business details</BillButton>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 function DevBilling() {
   const st = useStore();
   const a = useActions();
@@ -1191,8 +1475,9 @@ function DevBilling() {
     (rows || []).forEach(function (r) { const c = pick(r); if (c) out[c.cur] = (out[c.cur] || 0) + c.cents; });
     return out;
   };
-  const committed = (d.totals && d.totals.committedByCurrency) || {};
-  const unpaidByCurrency = byCurrency((d.invoices || []).filter((i) => i.status === "issued"), (i) => ({ cur: i.currency, cents: i.totalCents }));
+  const unpaidByCurrency = byCurrency((d.invoices || []).filter((i) => i.status === "issued"), (i) => ({ cur: i.currency, cents: i.balanceCents != null ? i.balanceCents : i.totalCents }));
+  const overdueByCurrency = byCurrency((d.invoices || []).filter((i) => i.overdue), (i) => ({ cur: i.currency, cents: i.balanceCents != null ? i.balanceCents : i.totalCents }));
+  const estimate = (d.totals && (d.totals.estimatedMonthlyByCurrency || d.totals.committedByCurrency)) || {};
   const moneyLines = (map) => {
     const keys = Object.keys(map).sort();
     return keys.length === 0 ? "—" : keys.map((c) => billMoney(map[c], c)).join(" · ");
@@ -1204,9 +1489,10 @@ function DevBilling() {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(135px, 1fr))", gap: 10 }}>
           {[
             ["Tenants", String((d.totals && d.totals.tenants) || 0), "building-2"],
-            ["Committed / month", moneyLines(committed), "banknote"],
-            ["Issued, unpaid", moneyLines(unpaidByCurrency), "clock"],
-            ["Past due / expired", String(overdue.length), "triangle-alert"],
+            ["Estimated monthly bill (today's accounts)", moneyLines(estimate), "banknote"],
+            ["Issued, still owed", moneyLines(unpaidByCurrency), "clock"],
+            ["Overdue invoices", moneyLines(overdueByCurrency), "alarm-clock"],
+            ["Contracts past due / expired", String(overdue.length), "triangle-alert"],
           ].map((t) => (
             <div key={t[0]} data-dev-billing-kpi={t[0]} style={{ border: "1px solid var(--border)", borderRadius: "var(--radius-md)", padding: 11, background: "var(--card)", minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700, color: "var(--muted-foreground)" }}>
@@ -1215,6 +1501,11 @@ function DevBilling() {
               <div style={{ fontSize: 20, fontWeight: 800, marginTop: 4, overflowWrap: "anywhere" }}>{t[1]}</div>
             </div>
           ))}
+        </div>
+        <div style={{ marginTop: 12 }}>
+          <BillNote tone="plain" icon="users" attr="data-dev-billing-seat-rule">
+            {d.seatRule || "An account is billed once its owner has signed in at least once, until it is deactivated."} The estimate leaves out suspended hospitals and moves with head count; it is not contracted revenue.
+          </BillNote>
         </div>
         {d.stripe && !d.stripe.configured && (
           <div style={{ marginTop: 12 }}>
@@ -1237,6 +1528,7 @@ function DevBilling() {
                 saveContract: a.saveDevContract, clearContract: a.clearDevContract,
                 generateInvoice: a.generateInvoice, issueInvoice: a.issueInvoice,
                 voidInvoice: a.voidInvoice, markInvoicePaid: a.markInvoicePaid,
+                reverseInvoicePayment: a.reverseInvoicePayment, recordInvoiceRefund: a.recordInvoiceRefund,
                 pushInvoiceToStripe: a.pushInvoiceToStripe,
                 applyPlanFeatures: a.applyPlanFeatures,
                 addInvoiceAdjustment: a.addInvoiceAdjustment, removeInvoiceAdjustment: a.removeInvoiceAdjustment,
@@ -1246,7 +1538,15 @@ function DevBilling() {
         </div>
       </Card>
 
+      <AttentionCard rows={d.attention || []} />
+
+      <OverdueCard invoices={d.invoices || []} />
+
       <AllInvoicesCard invoices={d.invoices || []} tenants={d.tenants || []} onCsv={a.downloadDevInvoice} onPrint={a.printDevInvoice} />
+
+      <ExportCard busy={!!d.busy} onExport={a.downloadBillingExport} />
+
+      <BusinessCard business={d.business || null} busy={!!d.busy} onSave={a.saveBillingBusiness} />
 
       <PurchaseRequestsCard rows={d.purchaseRequests || []} plans={plans} busy={!!d.busy} onStatus={a.setPurchaseRequestStatus}
         onConvert={a.convertPurchaseRequest} conversions={d.conversions} />

@@ -175,7 +175,7 @@ try {
   await settled(page);
   let contract = (await dev("GET", "/api/dev/billing/contracts/" + orgId)).json.contract;
   rec("K: the contract is saved with its discount and tax", !!contract && contract.discountPercent === 10 && contract.taxRatePercent === 8.25 && contract.planId === plan.id, JSON.stringify(contract && { d: contract.discountPercent, t: contract.taxRatePercent }));
-  rec("K: nothing was set that was not typed (no price override, trial not free)", contract.priceOverrideCents === null && contract.trialFree === false && contract.rolePriceOverrides === null, JSON.stringify({ o: contract.priceOverrideCents, f: contract.trialFree }));
+  rec("K: nothing was set that was not typed (no price override, no trial price)", contract.priceOverrideCents === null && contract.trialPriceCents === null && contract.rolePriceOverrides === null, JSON.stringify({ o: contract.priceOverrideCents, t: contract.trialPriceCents }));
 
   // A discount over 100 is refused before it is sent, and by the server.
   const form2 = page.locator('[data-contract-form="ISPN"]');
