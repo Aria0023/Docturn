@@ -407,10 +407,11 @@ function UpdateReadyBar() {
   React.useEffect(() => {
     if (!st.updateReady) return undefined;
     const check = () => setTyping(dsTyping());
+    const later = () => setTimeout(check, 0);
     check();
     document.addEventListener("focusin", check);
-    document.addEventListener("focusout", () => setTimeout(check, 0));
-    return () => { document.removeEventListener("focusin", check); };
+    document.addEventListener("focusout", later);
+    return () => { document.removeEventListener("focusin", check); document.removeEventListener("focusout", later); };
   }, [st.updateReady]);
   if (!st.updateReady || typing) return null;
   const update = () => {

@@ -95,10 +95,11 @@ async function toSettings(page) {
     id: el.getAttribute("data-integration"),
     sw: (el.querySelector("[data-int-switch]") || {}).disabled,
     test: (el.querySelector("[data-int-test]") || {}).disabled,
-    setup: (el.querySelector("[data-int-setup]") || {}).disabled,
+    // A service DocTurn runs for the hospital has no Set up button at all, only "Managed by DocTurn" (finding 134).
+    setup: el.querySelector("[data-int-managed]") ? true : (el.querySelector("[data-int-setup]") || {}).disabled,
     ro: !!el.querySelector("[data-int-readonly]"),
   })));
-  rec("A: ER director — every integration card is read-only (switch, Test, Set up disabled + note)", cards.length === 6 && cards.every((c) => c.sw && c.test && c.setup && c.ro), JSON.stringify(cards.filter((c) => !(c.sw && c.test && c.setup && c.ro))));
+  rec("A: ER director — every integration card is read-only (switch, Test, Set up disabled + note)", cards.length === 5 && !cards.some((c) => c.id === "stripe") && cards.every((c) => c.sw && c.test && c.setup && c.ro), JSON.stringify(cards.filter((c) => !(c.sw && c.test && c.setup && c.ro))));
   const ssSelect = page.locator("#ss-source");
   rec("A: ER director — schedule source picker is read-only", await ssSelect.isDisabled());
   rec("A: zero page errors", errors.length === 0, errors.slice(0, 2).join(" | "));
@@ -148,13 +149,13 @@ async function toSettings(page) {
   await sleep(300);
   rec("E: out-of-range timeout returns to the server's value", (await tz.inputValue()) === String(server0), `ui=${await tz.inputValue()} server=${server0}`);
 
-  // F. Set up sheet: AI_EXTERNAL_PHI_OK="<true>" is "invalid", not ticked.
-  await page.locator('[data-integration="openai-intake"] [data-int-setup]').click();
-  await page.waitForSelector('[data-int-sheet="openai-intake"]', { timeout: 10000 });
-  const phi = await page.evaluate(() => { const el = document.querySelector('[data-int-sheet="openai-intake"] [data-int-var="AI_EXTERNAL_PHI_OK"]'); return el ? { state: el.getAttribute("data-state"), text: el.textContent } : null; });
-  const srvPhi = (await api("GET", "/api/integrations")).json.integrations.find((c) => c.id === "openai-intake").setup.variables.find((v) => v.name === "AI_EXTERNAL_PHI_OK");
-  rec("F: a present-but-rejected value is flagged, never ticked", !!phi && phi.state === "invalid" && /not accepted/.test(phi.text) && srvPhi.state === "invalid", phi ? phi.state + " · " + phi.text.slice(0, 60) : "missing");
-  await page.locator('[data-int-sheet="openai-intake"] [data-int-close]').click();
+  // F. A service DocTurn runs (OpenAI intake) shows no server setup to a
+  // hospital: no Set up sheet, no variable names — "Managed by DocTurn"
+  // (finding 134). The operator console's sheet still flags a rejected value
+  // (tests/integrations.test.ts "Set up sheet").
+  const managed = await page.locator('[data-integration="openai-intake"] [data-int-managed]').count();
+  const srvAi = (await api("GET", "/api/integrations")).json.integrations.find((c) => c.id === "openai-intake");
+  rec("F: a DocTurn-run service says 'Managed by DocTurn' and carries no server setup", managed === 1 && (await page.locator('[data-integration="openai-intake"] [data-int-setup]').count()) === 0 && srvAi.setup.kind === "managed", JSON.stringify(srvAi.setup));
   // Amion saved with ONLY the OCS URL → only that field says "saved".
   await page.locator('[data-integration="amion"] [data-int-setup]').click();
   await page.waitForSelector('[data-int-sheet="amion"]', { timeout: 10000 });

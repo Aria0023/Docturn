@@ -32,6 +32,9 @@ const ALL = { 375: 667, 390: 844, 430: 932 };
 // openai-intake, amion, epic-fhir, stripe. One number, so adding the next
 // integration fails here once instead of in two unrelated places.
 const INTEGRATION_CARD_COUNT = 6;
+// A hospital's own Settings leaves out DocTurn's Stripe card (finding 134);
+// the operator console still shows all of them.
+const HOSPITAL_CARD_COUNT = INTEGRATION_CARD_COUNT - 1;
 const WIDTHS = (process.env.WIDTHS || "375,390,430").split(",").map((w) => Number(w.trim())).filter((w) => ALL[w]);
 const SECRET = "PLAYWRIGHT-SECRET-" + Date.now();
 
@@ -81,7 +84,7 @@ for (const w of WIDTHS) {
   // 1. status matches the server; no fake "Connected".
   const s1 = await server();
   const u1 = await ui();
-  rec(`${tag}: ${INTEGRATION_CARD_COUNT} cards rendered`, u1.length === INTEGRATION_CARD_COUNT, u1.map((c) => c.id).join(","));
+  rec(`${tag}: ${HOSPITAL_CARD_COUNT} cards rendered (no Stripe for a hospital)`, u1.length === HOSPITAL_CARD_COUNT && !u1.some((c) => c.id === "stripe"), u1.map((c) => c.id).join(","));
   for (const c of s1.integrations) {
     const u = u1.find((x) => x.id === c.id);
     rec(`${tag}: ${c.id} badge = server status (${c.status})`, !!u && u.status === c.status && u.badge === c.status && u.enabled === c.enabled, u ? `ui=${u.status}/${u.badge} enabled=${u.enabled}` : "missing");
