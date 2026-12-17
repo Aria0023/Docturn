@@ -608,3 +608,90 @@ describe("#23 '+ Consult' says what the server did", () => {
     expect(h.state().__toast).toMatchObject({ tone: "rejected", title: "GI consult NOT requested" });
   });
 });
+
+// Audit package 2 (admission routing and patient safety), on the real screens.
+describe("admission safety on the screens (audit findings 2, 7, 98, 139)", () => {
+  const sentRow = (id: number, patientId: number, initials: string, status: string) => ({
+    id, patientId, initials, room: "7", complaint: "synthetic", acuity: 3, provider: "Dr. Nolan Avery", hospitalistId: 1, status, endReason: null, via: "manual", createdAt: now(),
+  });
+
+  it("ER board: an accepted patient offers no re-route; a waiting one offers Edit and Withdraw, which really write", async () => {
+    const h = await boot({ role: "er_doctor", server: { sent: [sentRow(31, 13, "AC", "accepted"), sentRow(32, 14, "PW", "pending")] } });
+    await openNav(h, "dashboard");
+    await until(() => !!h.w.document.querySelector('[data-sent-row="PW"]'), 6000, "ER board rows");
+    const row = (ini: string) => h.w.document.querySelector(`[data-sent-row="${ini}"]`);
+    const move = (r: any) => r.querySelector('select[aria-label="Reassign to another hospitalist"]');
+    const btnIn = (r: any, re: RegExp) => [...r.querySelectorAll("button")].find((b: any) => re.test((b.textContent || "").trim()));
+    expect(row("AC").getAttribute("data-sent-status")).toBe("accepted");
+    expect(move(row("AC"))).toBeNull();
+    expect(btnIn(row("AC"), /^Withdraw$/)).toBeUndefined();
+    expect(move(row("PW"))).toBeTruthy();
+    // Edit: room, complaint and ESI only, to the patient record.
+    click(h, btnIn(row("PW"), /^Edit$/));
+    await until(() => !!h.w.document.querySelector("[data-sent-edit]"), 3000, "edit form");
+    const edit = h.w.document.querySelector("[data-sent-edit]");
+    const inputs = edit.querySelectorAll("input");
+    expect(inputs[0].getAttribute("maxlength")).toBe("40");
+    setValue(h, inputs[0], "14B");
+    await sleep(30);
+    let from = h.reqs.length;
+    click(h, [...edit.querySelectorAll("button")].find((b: any) => (b.textContent || "").trim() === "Save"));
+    await until(() => writes(h, from).length > 0, 3000, "edit PATCH");
+    expect(writes(h, from)[0]).toEqual({ method: "PATCH", path: "/api/patients/14", body: { roomNumber: "14B", issueSummary: "synthetic", acuity: 3 } });
+    // Withdraw.
+    from = h.reqs.length;
+    click(h, btnIn(row("PW"), /^Withdraw$/));
+    await until(() => writes(h, from).length > 0, 3000, "withdraw PATCH");
+    expect(writes(h, from)[0]).toMatchObject({ method: "PATCH", path: "/api/assignments/32/withdraw" });
+    // A re-route sends the state the screen showed.
+    from = h.reqs.length;
+    h.w.DT.actions.reassignSent("as32", "Dr. Sara Grant");
+    await until(() => writes(h, from).length > 0, 3000, "reassign PATCH");
+    expect(writes(h, from)[0]).toEqual({ method: "PATCH", path: "/api/assignments/32/reassign", body: { hospitalistId: 2, expectedStatus: "pending" } });
+  });
+
+  it("director board: Cancel request and Reassign carry the state the screen showed; the ER director is not offered a move of an accepted patient", async () => {
+    const h = await boot({ role: "director" });
+    await openNav(h, "board");
+    await until(() => !!h.w.document.querySelector("[data-board-cancel]"), 6000, "board cancel");
+    let from = h.reqs.length;
+    click(h, h.w.document.querySelector("[data-board-cancel]"));
+    await until(() => writes(h, from).length > 0, 3000, "cancel PATCH");
+    expect(writes(h, from)[0]).toEqual({ method: "PATCH", path: "/api/assignments/31/cancel", body: { expectedStatus: "accepted" } });
+    from = h.reqs.length;
+    h.w.DT.actions.reassignBoard("b13", "Dr. Sara Grant");
+    await until(() => writes(h, from).length > 0, 3000, "reassign PATCH");
+    expect(writes(h, from)[0]).toEqual({ method: "PATCH", path: "/api/assignments/31/reassign", body: { hospitalistId: 2, expectedStatus: "accepted" } });
+    await until(() => /Reassigned to/.test((h.state().__toast || {}).title || ""), 3000, "reassigned toast");
+    // A refusal says so plainly and changes nothing on screen.
+    h.routes.changed = (r) => (/\/reassign$/.test(r.path) ? { status: 409, body: { error: "This admission changed a moment ago (it may have just been accepted, declined or moved). Nothing was changed. Reload and try again." } } : undefined);
+    h.w.DT.actions.reassignBoard("b13", "Dr. Sara Grant");
+    await until(() => /changed a moment ago/.test((h.state().__toast || {}).msg || ""), 3000, "refusal toast");
+
+    const er = await boot({ role: "er_director" });
+    await openNav(er, "board");
+    await until(() => /Dr\. Nolan Avery/.test(er.text()), 6000, "er director board");
+    expect([...er.w.document.querySelectorAll("select")].some((s: any) => /Reassign/.test(s.getAttribute("aria-label") || ""))).toBe(false);
+    expect(er.w.document.querySelector("[data-board-cancel]")).toBeNull();
+  });
+
+  it("the hospitalist's request card names the ER physician who sent it", async () => {
+    const h = await boot({ role: "hospitalist" });
+    h.routes.pending = (r) => (r.path === "/api/assignments/pending"
+      ? { status: 200, body: [{ id: 41, patientId: 13, hospitalistId: 1, erDoctorId: 4, erDoctorName: "Dr. Erin Reyes", status: "pending", via: "round_robin", createdAt: now(), expiresAt: new Date(Date.now() + 600000).toISOString(), onBehalfOf: null }] }
+      : undefined);
+    h.sockets[0].emit({ type: "ASSIGNMENT_UPDATED" });
+    await until(() => (h.state().pending || []).length > 0, 6000, "pending");
+    expect(h.state().pending[0].from).toBe("Dr. Erin Reyes (ER)");
+  });
+
+  it("a hospitalist is told when a director moves a patient onto or off their census", async () => {
+    const h = await boot({ role: "hospitalist" });
+    h.sockets[0].emit({ type: "ADMISSION_MOVED", direction: "to", assignmentId: 5, patientId: 13, byUserId: 2 });
+    await until(() => /transferred to you/.test((h.state().__toast || {}).title || ""), 3000, "to toast");
+    h.sockets[0].emit({ type: "ADMISSION_MOVED", direction: "from", assignmentId: 5, patientId: 13, byUserId: 2 });
+    await until(() => /moved off your census/.test((h.state().__toast || {}).title || ""), 3000, "from toast");
+    h.sockets[0].emit({ type: "ADMISSION_WITHDRAWN", assignmentId: 6, patientId: 13, byUserId: 4 });
+    await until(() => /withdrawn/.test((h.state().__toast || {}).title || ""), 3000, "withdrawn toast");
+  });
+});
