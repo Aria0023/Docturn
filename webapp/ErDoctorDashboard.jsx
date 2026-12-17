@@ -23,27 +23,39 @@ function ConsultRowLabel({ children }) {
   return <span style={{ fontSize: 11, fontWeight: 700, color: "var(--muted-foreground)", textTransform: "uppercase", letterSpacing: ".05em", width: 58, flex: "none", paddingTop: 5 }}>{children}</span>;
 }
 
-// Who the server will alert for this consult: everyone named here who has a
-// DocTurn account (in-app + content-free push). Names without an account are
-// recorded on the consult, not paged. With no names at all the server fans the
-// request out to the org's hospitalists of that specialty, if any.
-function consultAlertLine(roster, members) {
-  const named = [].concat(roster && roster.name ? [roster] : [], members || []);
-  if (!named.length) return "No one is named — DocTurn alerts the hospitalists listed under this specialty, if any; otherwise the request is only recorded.";
-  const withAcct = named.filter((m) => typeof m.userId === "number");
-  const without = named.filter((m) => typeof m.userId !== "number");
-  if (!withAcct.length) return "Recorded by name only — no one listed has a DocTurn account, so nobody is alerted. Call the service directly.";
-  return "Alerted in DocTurn: " + withAcct.map((m) => m.name).join(", ") + (without.length ? " · recorded only: " + without.map((m) => m.name).join(", ") : "");
+// Who a consult to this service alerts is decided by the SERVER when it is
+// sent. `live` is its answer as of the last read (GET
+// /api/org/consult-services, re-read whenever the catalog or on-call changes):
+// the on-call consultant — or their named cover when they are off shift — or,
+// honestly, nobody. PA/NPs added here are alerted too when they have accounts.
+function consultLiveLine(live, phone) {
+  const call = phone ? " Call " + phone + "." : " Call the service directly.";
+  if (!live) return "The server decides who is on call when you send.";
+  if (live.alert) return live.alert.name + (live.alert.coveringFor ? " — covering for " + live.alert.coveringFor + " (off shift)" : " · on call now");
+  if (live.state === "inactive") return (live.name || "The listed on-call") + "'s account is deactivated — nobody will be alerted." + call;
+  if (live.state === "no_account") return (live.name || "The listed on-call") + " has no DocTurn account — nobody will be alerted." + call;
+  return "Nobody is on call — a consult will NOT be alerted." + call;
+}
+function consultAlertLine(live, members, phone) {
+  const withAcct = (members || []).filter((m) => typeof m.userId === "number");
+  const without = (members || []).filter((m) => typeof m.userId !== "number");
+  const head = live && live.alert
+    ? "Alerted in DocTurn: " + [live.alert.name + (live.alert.coveringFor ? " (covering for " + live.alert.coveringFor + ")" : "")].concat(withAcct.map((m) => m.name)).join(", ")
+    : withAcct.length ? "The on-call will NOT be alerted (" + (live && live.state === "inactive" ? "account deactivated" : live && live.state === "no_account" ? "no DocTurn account" : "nobody on call") + "). Alerted: " + withAcct.map((m) => m.name).join(", ")
+    : "Nobody will be alerted in DocTurn." + (phone ? " Call " + phone + "." : " Call the service directly.");
+  return head + (without.length ? " · recorded only (no account): " + without.map((m) => m.name).join(", ") : "");
 }
 
-function ConsultPanel({ service, roster, pool, members, onAddMember, onRemoveMember, onRemoveService }) {
+function ConsultPanel({ service, live, phone, pool, members, onAddMember, onRemoveMember, onRemoveService }) {
   const [adding, setAdding] = React.useState(false);
   const mobile = useIsMobile();
-  const hasRoster = !!(roster && roster.name);
-  const r = roster || {};
+  // The header shows who would REALLY be alerted (the server's answer).
+  const covered = !!(live && live.alert);
+  const hasRoster = covered;
+  const r = covered ? { name: live.alert.name, avatar: (window.dtFmt && window.dtFmt.initialsOf) ? window.dtFmt.initialsOf(live.alert.name) : "" } : {};
   const addable = (pool || []).filter((m) => !members.some((x) => x.id === m.id || (m.userId && x.userId === m.userId)));
   return (
-    <div data-consult-panel={service} style={{ border: "1px solid var(--border)", borderRadius: "var(--radius-lg)", background: "var(--card)", overflow: "hidden" }}>
+    <div data-consult-panel={service} data-consult-covered={covered ? "yes" : "no"} style={{ border: "1px solid var(--border)", borderRadius: "var(--radius-lg)", background: "var(--card)", overflow: "hidden" }}>
       {/* header band: service + on-call provider — tinted by specialty */}
       <div style={{ display: "flex", alignItems: "center", gap: 11, padding: "11px 13px", background: (window.specialtyColor(service) || {}).color ? "color-mix(in srgb, " + window.specialtyColor(service).color + " 16%, var(--card))" : "var(--secondary)", borderBottom: "1px solid var(--border)", borderLeft: `3px solid ${(window.specialtyColor(service) || {}).color || "var(--primary)"}` }}>
         <span style={{ width: 30, height: 30, borderRadius: "var(--radius-md)", background: (window.specialtyColor(service) || {}).color || "var(--primary)", color: "var(--on-fixed)", display: "flex", alignItems: "center", justifyContent: "center", flex: "none" }}>
@@ -52,8 +64,8 @@ function ConsultPanel({ service, roster, pool, members, onAddMember, onRemoveMem
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.25 }}>{service}</div>
           <div style={{ fontSize: 11.5, color: "var(--muted-foreground)", marginTop: 1, display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-            <StatusDot status={hasRoster && r.onCall ? "online" : "offline"} pulse={hasRoster && r.onCall} />
-            <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{hasRoster ? (r.name + " · " + (r.onCall ? ("on call" + (r.shift ? " · " + r.shift + " shift" : "")) : "listed on-call")) : "No on-call assigned — set in Consult services"}</span>
+            <StatusDot status={covered ? "online" : "offline"} pulse={covered} />
+            <span data-consult-oncall style={{ overflowWrap: "anywhere", color: covered ? undefined : "var(--status-rejected-fg)", fontWeight: covered ? undefined : 700 }}>{consultLiveLine(live, phone)}</span>
           </div>
         </div>
         <Avatar initials={hasRoster ? r.avatar : "—"} size={30} tint={hasRoster ? "blue" : "slate"} />
@@ -101,7 +113,7 @@ function ConsultPanel({ service, roster, pool, members, onAddMember, onRemoveMem
 
         <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
           <ConsultRowLabel>Alerts</ConsultRowLabel>
-          <div data-consult-alerts style={{ flex: 1, minWidth: 0, fontSize: 12, color: "var(--muted-foreground)", lineHeight: 1.45, paddingTop: 4 }}>{consultAlertLine(roster, members)}</div>
+          <div data-consult-alerts style={{ flex: 1, minWidth: 0, fontSize: 12, color: "var(--muted-foreground)", lineHeight: 1.45, paddingTop: 4 }}>{consultAlertLine(live, members, phone)}</div>
         </div>
       </div>
     </div>
@@ -177,7 +189,8 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
   // consultant (explicit pin OR live registered roster — no fake fallback) and
   // the PA/NPs assigned under that service.
   const cfgFor = (s) => (consultConfig && consultConfig[s]) || null;
-  const rosterFor = (s) => { const c = cfgFor(s); return c ? c.onCall : null; };
+  const liveFor = (s) => { const c = cfgFor(s); return c ? c.live : null; };
+  const phoneFor = (s) => { const c = cfgFor(s); return (c && c.phone) || ""; };
   const membersFor = (s) => { const c = cfgFor(s); return (c && c.members) || []; };
   // PA/NP/RN pool for the ER physician's quick-add: the org's REAL PA/NP/RN
   // accounts (each with its userId, so the server can alert them). No demo
@@ -192,7 +205,12 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
   const [extracted, setExtracted] = React.useState(null);
   const [extracting, setExtracting] = React.useState(false);
   const [fields, setFields] = React.useState({ initials: "", room: "", complaint: "", specialty: "", acuity: 3, fullName: "", dob: "", mrn: "" });
-  const [mode, setMode] = React.useState("quick"); // quick | manual
+  const [mode, setMode] = React.useState("quick"); // quick | manual | consult (a consult with NO admission)
+  // Sent with every consult in this intake.
+  const [cUrgency, setCUrgency] = React.useState("routine");
+  const [cReason, setCReason] = React.useState("");
+  const [cCallback, setCCallback] = React.useState("");
+  const consultDetails = () => ({ urgency: cUrgency, reason: cReason.trim(), callbackNumber: cCallback.trim() });
   const [manual, setManual] = React.useState(""); // selected provider id (empty until chosen)
   const [consults, setConsults] = React.useState([]);
   const [consultMembers, setConsultMembers] = React.useState({});
@@ -224,7 +242,7 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
       toast({ tone: "rejected", title: "Couldn't extract", msg: (e && /network|fetch|connection/i.test(String(e.message))) ? "No connection — fill in the fields by hand." : "The server didn't extract anything — fill in the fields by hand." });
     }).then(() => setExtracting(false));
   };
-  const reset = () => { setNote(""); setExtracted(null); setConsults([]); setConsultMembers({}); setPersonConsults([]); setFields({ initials: "", room: "", complaint: "", specialty: "", acuity: 3, fullName: "", dob: "", mrn: "" }); };
+  const reset = () => { setNote(""); setExtracted(null); setConsults([]); setConsultMembers({}); setPersonConsults([]); setCUrgency("routine"); setCReason(""); setCCallback(""); setFields({ initials: "", room: "", complaint: "", specialty: "", acuity: 3, fullName: "", dob: "", mrn: "" }); };
   const toggleConsult = (s) => setConsults((c) => {
     if (c.includes(s)) {
       setConsultMembers((cm) => { const n = Object.assign({}, cm); delete n[s]; return n; });
@@ -236,27 +254,15 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
   });
   const addConsultMember = (s, m) => setConsultMembers((cm) => Object.assign({}, cm, { [s]: [...(cm[s] || []), m] }));
   const removeConsultMember = (s, id) => setConsultMembers((cm) => Object.assign({}, cm, { [s]: (cm[s] || []).filter((x) => x.id !== id) }));
-  // Who each ticked consult names on the server: its on-call + the PA/NPs
-  // shown under it (with their account ids when they have one).
+  // What each consult carries to the server. NEVER the on-call: the server
+  // resolves that itself when the request arrives. Only what the physician
+  // chose here — PA/NPs added to a service (extras), and physicians picked by
+  // name (named: they are asked instead of the service's on-call).
   const consultTeams = () => {
     const out = {};
-    consults.forEach((s) => {
-      const team = [];
-      const r = rosterFor(s);
-      if (r && r.name) team.push({ name: r.name, userId: typeof r.userId === "number" ? r.userId : undefined });
-      (consultMembers[s] || []).forEach((m) => { if (m && m.name) team.push({ name: m.name, userId: typeof m.userId === "number" ? m.userId : undefined }); });
-      out[s] = team;
-    });
-    // A named physician IS their specialty's consult: if that service was
-    // also ticked, they replace its on-call (no second line for the same
-    // service); its added PA/NPs stay.
-    const named = {};
-    personConsults.forEach((p) => { (named[p.label] = named[p.label] || []).push({ name: p.name, userId: typeof p.userId === "number" ? p.userId : undefined }); });
-    Object.keys(named).forEach((spec) => {
-      const r = rosterFor(spec);
-      const kept = (out[spec] || []).filter((t) => !(r && r.name && t.name === r.name && (t.userId || null) === (typeof r.userId === "number" ? r.userId : null)));
-      out[spec] = named[spec].concat(kept);
-    });
+    const person = (m) => ({ name: m.name, userId: typeof m.userId === "number" ? m.userId : undefined });
+    consults.forEach((s) => { out[s] = { named: [], extras: (consultMembers[s] || []).filter((m) => m && m.name).map(person) }; });
+    personConsults.forEach((p) => { (out[p.label] = out[p.label] || { named: [], extras: [] }).named.push(person(p)); });
     return out;
   };
   const allConsults = () => {
@@ -305,14 +311,19 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
   const manualTarget = list.find((p) => p.id === manualId) || null;
 
   const hasPatient = !!(fields.initials && fields.room);
-  const canSend = hasPatient && !routingOff && (mode === "quick" ? quickOk : !!manualTarget);
+  const consultOnly = mode === "consult";
+  const canSend = consultOnly ? (hasPatient && allConsults().length > 0)
+    : hasPatient && !routingOff && (mode === "quick" ? quickOk : !!manualTarget);
   const doSend = () => {
     if (!canSend) return;
-    // The tab decides the mode — round-robin lets the SERVER pick.
-    onSend(mode === "quick" ? nextUp : manualTarget, fields, allConsults(), mode, consultTeams());
+    // The tab decides the mode — round-robin lets the SERVER pick; "consult"
+    // sends the consult(s) with NO admission request.
+    if (consultOnly) onSend(null, fields, allConsults(), "consult_only", consultTeams(), consultDetails());
+    else onSend(mode === "quick" ? nextUp : manualTarget, fields, allConsults(), mode, consultTeams(), consultDetails());
     reset();
   };
   const sendHint = !hasPatient ? "Add patient initials & room to send."
+    : consultOnly ? "Pick at least one consult service or physician below."
     : routingOff ? "Admission routing is switched off for this organization."
     : (mode === "quick" && !quickOk) ? "Nobody can take a round-robin patient right now — use Manual."
     : "";
@@ -415,9 +426,19 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
             <button onClick={() => setMode("manual")} style={tabStyle(mode === "manual")}>
               <Icon name="user-check" size={15} /> Manual
             </button>
+            <button data-mode-consult-only onClick={() => setMode("consult")} style={tabStyle(mode === "consult")} title="A consult without an admission — advice, or a patient going home">
+              <Icon name="stethoscope" size={15} /> Consult only
+            </button>
           </div>
 
-          {mode === "quick" ? (
+          {mode === "consult" ? (
+            <div data-consult-only-note style={{ background: "var(--secondary)", border: "1px solid var(--border)", borderRadius: "var(--radius-md)", padding: 14, display: "flex", gap: 11, alignItems: "flex-start" }}>
+              <Icon name="stethoscope" size={18} color="var(--primary-ink)" />
+              <div style={{ fontSize: 13, lineHeight: 1.5 }}>
+                <b>No admission is requested.</b> The consult goes to the consultant on call (or the physician you choose) for advice or for a patient going home. The patient appears on the board as “Consult only”, not as waiting for a hospitalist.
+              </div>
+            </div>
+          ) : mode === "quick" ? (
             <div style={{ background: "var(--primary-tint)", border: "1px solid var(--status-active-rim)", borderRadius: "var(--radius-md)", padding: 14, display: "flex", gap: 11, alignItems: "flex-start" }}>
               <Icon name="route" size={18} color="var(--primary-ink)" />
               <div style={{ fontSize: 13, color: "var(--status-active-fg)", lineHeight: 1.5 }} data-testid="rr-hint">
@@ -454,7 +475,7 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
             <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 10, flexWrap: "wrap" }}>
               <Icon name="users-round" size={15} color="var(--muted-foreground)" />
               <span style={{ fontSize: 13, fontWeight: 600 }}>Consult services</span>
-              <span style={{ fontSize: 12, color: "var(--muted-foreground)" }}>optional · select multiple</span>
+              <span style={{ fontSize: 12, color: "var(--muted-foreground)" }}>{mode === "consult" ? "pick at least one" : "optional · select multiple"}</span>
               {onToggleService && <button onClick={() => setMgmt((v) => !v)} style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 5, border: "1px solid var(--border)", background: mgmt ? "var(--secondary)" : "var(--card)", borderRadius: "var(--radius-md)", padding: "4px 9px", fontSize: 11.5, fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-sans)", color: "var(--foreground)" }}><Icon name={mgmt ? "check" : "sliders-horizontal"} size={12} />{mgmt ? "Done" : "Customize"}</button>}
             </div>
 
@@ -517,7 +538,7 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
             {consults.length > 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 12 }}>
                 {consults.map((s) => (
-                  <ConsultPanel key={s} service={s} roster={rosterFor(s)} pool={pool}
+                  <ConsultPanel key={s} service={s} live={liveFor(s)} phone={phoneFor(s)} pool={pool}
                     members={consultMembers[s] || []}
                     onAddMember={(m) => addConsultMember(s, m)} onRemoveMember={(id) => removeConsultMember(s, id)}
                     onRemoveService={() => toggleConsult(s)} />
@@ -526,9 +547,28 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
             )}
           </div>
 
+          {allConsults().length > 0 && (
+            <div data-intake-consult-details style={{ marginTop: 12, padding: 12, border: "1px solid var(--border)", borderRadius: "var(--radius-md)", display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--muted-foreground)", textTransform: "uppercase", letterSpacing: ".04em" }}>Consult request</div>
+              <div role="radiogroup" aria-label="Consult urgency" style={{ display: "flex", gap: 2, padding: 3, background: "var(--secondary)", borderRadius: "var(--radius-md)" }}>
+                {[["routine", "Routine"], ["urgent", "Urgent"], ["stat", "STAT"]].map(([id, text]) => (
+                  <button key={id} type="button" role="radio" aria-checked={cUrgency === id} data-intake-urgency={id} onClick={() => setCUrgency(id)}
+                    style={{ flex: 1, height: mobile ? 44 : 32, border: "none", borderRadius: "var(--radius-sm, 6px)", cursor: "pointer", fontSize: 12.5, fontWeight: 700, fontFamily: "var(--font-sans)",
+                      background: cUrgency === id ? (id === "stat" ? "var(--status-rejected-bg)" : "var(--card)") : "transparent", color: cUrgency === id ? (id === "stat" ? "var(--status-rejected-fg)" : "var(--primary-ink)") : "var(--muted-foreground)", boxShadow: cUrgency === id ? "var(--shadow-sm)" : "none" }}>{text}</button>
+                ))}
+              </div>
+              <Field label="Reason for consult (optional)" placeholder="e.g. new AF with RVR, rate control advice" value={cReason} onChange={(v) => setCReason(String(v).slice(0, 280))} help="Shown to the consultant in DocTurn. Never included in an alert." />
+              <Field label="Callback number (optional)" placeholder="e.g. 555-0123" value={cCallback} onChange={(v) => setCCallback(String(v).replace(/[^0-9+()\-.\sxX#*]/g, "").slice(0, 32))} />
+              {(() => { const t = window.DT && window.DT.getState().consultTimings; return t ? (
+                <div data-consult-chase style={{ fontSize: 11.5, color: "var(--muted-foreground)", lineHeight: 1.45 }}>
+                  The consultant acknowledges, accepts or declines, and you are told each time. If nobody answers: they are re-alerted after {t.realertMin} min; after {t.escalateMin} min you and the directors are told{" "}— and the service's backup, if it has one, is sent the request.
+                </div>) : null; })()}
+            </div>
+          )}
+
           <div style={{ marginTop: 16 }}>
             <Button full icon="send" onClick={doSend} disabled={!canSend}>
-              {(() => { const n = allConsults().length; return "Send assignment" + (n ? ` + ${n} consult${n > 1 ? "s" : ""}` : ""); })()}
+              {(() => { const n = allConsults().length; return consultOnly ? (n ? `Send ${n} consult${n > 1 ? "s" : ""} — no admission` : "Send consult — no admission") : "Send assignment" + (n ? ` + ${n} consult${n > 1 ? "s" : ""}` : ""); })()}
             </Button>
             {!canSend && sendHint && <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 8, textAlign: "center" }}>{sendHint}</div>}
           </div>
@@ -571,7 +611,7 @@ function RoutedBoardPanel({ sent, providers, onReassign, onAddConsult, onRespond
               const TINT = { accepted: "emerald", declined: "slate", sent: "blue", rerouted: "amber", expired: "slate" };
               const accent = ACCENT[s.status] || "transparent";
               const accepted = s.status === "accepted", declined = s.status === "declined";
-              const consultAdd = onAddConsult && s.patientId != null && <ConsultAdd services={consultServices} onPick={(spec) => onAddConsult(s.patientId, spec)} />;
+              const consultAdd = onAddConsult && s.patientId != null && <ConsultAdd services={consultServices} onPick={(spec, d) => onAddConsult(s.patientId, spec, d)} />;
               const reassign = <ReassignSelect providers={providers} onPick={(name) => onReassign(s.id, name)} mobile={mobile} />;
               return (
               <div key={s.idx} style={{ padding: "12px 16px 12px 13px", borderTop: i ? "1px solid var(--border)" : "none", borderLeft: `3px solid ${accent}`, background: accepted ? "var(--status-accepted-bg)" : declined ? "var(--status-rejected-bg)" : "transparent" }}>

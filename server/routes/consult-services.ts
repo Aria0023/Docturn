@@ -8,6 +8,7 @@ import {
 } from "@shared/schema";
 import { appendAudit } from "../audit.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
+import { announceCatalogChange, liveCatalog } from "../services/consults.js";
 import { storage } from "../storage.js";
 
 /**
@@ -46,6 +47,10 @@ export interface ConsultService {
   id: string;
   name: string;
   onCall: z.infer<typeof consultServicePatchSchema>["onCall"] | null;
+  /** Who an unanswered consult is sent on to. */
+  backup?: z.infer<typeof consultServicePatchSchema>["backup"] | null;
+  /** The service's phone line ("nobody alerted — call the service"). */
+  phone?: string | null;
   members: ConsultMember[];
   [extra: string]: unknown;
 }
@@ -56,7 +61,9 @@ export function catalogOf(v: unknown): ConsultService[] {
   return v
     .filter((s) => s && typeof s === "object" && typeof (s as { name?: unknown }).name === "string")
     .map((s) => {
-      const o = s as Record<string, unknown>;
+      // "live" is computed on every read (who is on call NOW); a copy a
+      // client sent back is never stored or trusted.
+      const { live: _live, ...o } = s as Record<string, unknown>;
       return {
         ...o,
         id: typeof o.id === "string" && o.id ? o.id : String(o.name),
@@ -126,7 +133,10 @@ async function mutate(
     details: out.audit.details,
     riskLevel: "low",
   });
-  const body: Record<string, unknown> = { services: out.services, version: out.version };
+  // Every open screen re-reads the catalog (content-free frame), and the
+  // answer carries who is really on call for each service right now.
+  announceCatalogChange(me.organizationId, out.version);
+  const body: Record<string, unknown> = { services: await liveCatalog(storage(), me.organizationId, out.services), version: out.version };
   if (out.service) body.service = out.service;
   if (out.member) body.member = out.member;
   return res.status(out.status).json(body);
@@ -148,7 +158,7 @@ export function registerConsultServiceRoutes(app: Express) {
       storage().getOrgSetting(me.organizationId, CONSULT_KEY),
       storage().getOrgSetting(me.organizationId, CONSULT_REV_KEY),
     ]);
-    res.json({ services: catalogOf(list), version: revOf(rev) });
+    res.json({ services: await liveCatalog(storage(), me.organizationId, list), version: revOf(rev) });
   });
 
   app.post("/api/org/consult-services", requireAuth, requireRole(...EDIT_ROLES), (req, res) => {
@@ -166,10 +176,19 @@ export function registerConsultServiceRoutes(app: Express) {
     });
   });
 
-  app.patch("/api/org/consult-services/:serviceId", requireAuth, requireRole(...EDIT_ROLES), (req, res) => {
+  app.patch("/api/org/consult-services/:serviceId", requireAuth, requireRole(...EDIT_ROLES), async (req, res) => {
     const data = parse(consultServicePatchSchema, req.body);
     if (!data) return res.status(400).json(invalid);
     const id = String(req.params.serviceId);
+    // An on-call (or backup) pinned to an account must be an ACTIVE account of
+    // THIS organization — never another tenant's id, never a deactivated one:
+    // a consult sent to the service would alert nobody.
+    for (const entry of [data.onCall, data.backup]) {
+      if (entry && entry.userId !== undefined) {
+        const u = await storage().getUser(currentUser(req).organizationId, entry.userId);
+        if (!u || u.disabledAt) return res.status(400).json({ error: "unknown_user" });
+      }
+    }
     return mutate(req, res, (list) => {
       const cur = list.find((s) => s.id === id);
       if (!cur) return notFound;
@@ -181,12 +200,16 @@ export function registerConsultServiceRoutes(app: Express) {
       if (data.onCall !== undefined) {
         next.onCall = data.onCall ? { ...data.onCall, avatar: data.onCall.avatar || initials(data.onCall.name) } : null;
       }
+      if (data.backup !== undefined) {
+        next.backup = data.backup ? { ...data.backup, avatar: data.backup.avatar || initials(data.backup.name) } : null;
+      }
+      if (data.phone !== undefined) next.phone = data.phone || null;
       return {
         list: list.map((s) => (s.id === id ? next : s)),
         service: next,
         audit: {
           action: "org.consult_service_update",
-          details: { serviceId: id, fields: Object.keys(data), name: next.name, onCall: next.onCall ? next.onCall.name : null },
+          details: { serviceId: id, fields: Object.keys(data), name: next.name, onCall: next.onCall ? next.onCall.name : null, backup: next.backup ? next.backup.name : null },
         },
       };
     });

@@ -529,11 +529,16 @@ describe("#17-#22 the ER intake extracts and sends on the server", () => {
     expect(h.text()).not.toMatch(/AI-suggested/);
   });
 
-  it("ticked consults are requested on the server with the named team; PA/NP picker = real accounts; no paging pills", async () => {
+  // 2026-12: the browser no longer decides who is on call. The catalog the
+  // server sends carries "live" (who a consult sent now would alert); the
+  // request carries the SERVICE ID plus only the PA/NPs the physician added,
+  // and the server's rows say who was actually alerted ("delivery").
+  it("ticked consults are requested on the server by service id (+ the added PA/NPs); PA/NP picker = real accounts; no paging pills", async () => {
     const h = await boot({ role: "er_doctor", server: {
       careTeam: [],
-      consultServices: [{ id: "cs1", name: "Cardiology", onCall: { name: "Dr. Card Io", userId: 21 }, members: [{ id: "cm1", name: "Pat Member, NP", avatar: "PM", role: "NP" }] }],
-      consultReply: (body) => [{ id: 601, patientId: 99, specialty: body.specialty, consultantUserId: 21, consultantName: "Dr. Card Io", status: "requested" }],
+      consultServices: [{ id: "cs1", name: "Cardiology", onCall: { name: "Dr. Card Io", userId: 21 }, members: [{ id: "cm1", name: "Pat Member, NP", avatar: "PM", role: "NP" }],
+        live: { state: "covered", name: "Dr. Card Io", userId: 21, alert: { userId: 21, name: "Dr. Card Io", coveringFor: null }, backup: null } }],
+      consultReply: (body) => [{ id: 601, patientId: 99, specialty: body.specialty, consultantUserId: 21, consultantName: "Dr. Card Io", status: "requested", delivery: "alerted" }],
     } });
     await until(() => !!buttonByText(h, /^Extract fields$/), 6000, "intake");
     setValue(h, intake(h).initials(), "AB");
@@ -543,7 +548,8 @@ describe("#17-#22 the ER intake extracts and sends on the server", () => {
     await until(() => !!h.w.document.querySelector('[data-consult-panel="Cardiology"]'), 4000, "panel");
     const panelText = () => h.w.document.querySelector('[data-consult-panel="Cardiology"]').textContent;
     expect(panelText()).not.toMatch(/App push|Text \/ SMS|Won't be paged/);
-    expect(h.w.document.querySelector("[data-consult-alerts]").textContent).toMatch(/Alerted in DocTurn: Dr\. Card Io · recorded only: Pat Member, NP/);
+    expect(h.w.document.querySelector("[data-consult-alerts]").textContent).toMatch(/Alerted in DocTurn: Dr\. Card Io · recorded only \(no account\): Pat Member, NP/);
+    expect(h.w.document.querySelector("[data-consult-oncall]").textContent).toBe("Dr. Card Io · on call now");
     click(h, buttonByText(h, /^Add PA \/ NP$/));
     await sleep(50);
     const picker = h.w.document.querySelector("[data-midlevel-picker]").textContent;
@@ -558,7 +564,8 @@ describe("#17-#22 the ER intake extracts and sends on the server", () => {
     click(h, send);
     await until(() => writes(h, from).some((r) => r.path === "/api/patients/99/consults"), 4000, "consult POST");
     expect(writes(h, from).map((r) => r.method + " " + r.path)).toEqual(["POST /api/patients", "POST /api/assignments", "POST /api/patients/99/consults"]);
-    expect(writes(h, from)[2]!.body).toEqual({ specialty: "Cardiology", consultants: [{ name: "Dr. Card Io", userId: 21 }, { name: "Pat Member, NP" }, { name: "Jordan Wu, PA-C", userId: 9 }] });
+    // The on-call is NOT in the request: the server resolves it when it arrives.
+    expect(writes(h, from)[2]!.body).toEqual({ specialty: "Cardiology", serviceId: "cs1", consultants: [{ name: "Pat Member, NP" }, { name: "Jordan Wu, PA-C", userId: 9 }] });
     await until(() => /Consults: Cardiology → Dr\. Card Io/.test((h.state().__toast || {}).msg || ""), 4000, "toast");
   });
 
@@ -587,9 +594,9 @@ describe("#23 '+ Consult' says what the server did", () => {
     await until(() => (h.state().myAdmissions || []).length > 0, 6000, "census");
     const o1 = await h.w.DT.actions.requestConsult(13, "GI");
     expect(o1).toMatchObject({ created: 1, alerted: [] });
-    expect(h.state().__toast).toMatchObject({ tone: "rejected", title: "GI consult recorded — nobody alerted" });
+    expect(h.state().__toast).toMatchObject({ tone: "rejected", title: "GI consult NOT delivered — nobody alerted" });
     expect(h.state().__toast.msg).not.toMatch(/has been notified/);
-    h.server.consultReply = (body) => [{ id: 602, patientId: 13, specialty: body.specialty, consultantUserId: 21, consultantName: "Dr. Card Io", status: "requested" }];
+    h.server.consultReply = (body) => [{ id: 602, patientId: 13, specialty: body.specialty, consultantUserId: 21, consultantName: "Dr. Card Io", status: "requested", delivery: "alerted" }];
     await h.w.DT.actions.requestConsult(13, "Cardiology");
     expect(h.state().__toast).toMatchObject({ tone: "sent", title: "Cardiology consult requested", msg: "Alerted in DocTurn: Dr. Card Io." });
     h.routes.off = (r) => (r.path === "/api/patients/13/consults" ? { status: 404, body: { error: "module_disabled", module: "routing.consults" } } : undefined);

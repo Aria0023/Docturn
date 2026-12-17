@@ -465,7 +465,11 @@ describe("consults on the board — the director adds and removes, the answer is
     const director = await as("director");
     const gone = await director.delete(`/api/consults/${consult.id}`);
     expect(gone.status).toBe(200);
-    expect(await ctx.storage.getConsult(orgId(), consult.id)).toBeFalsy();
+    // Withdrawn, not erased (2026-12): the row is kept as "cancelled" so the
+    // requester and the consultant can be told; it is off the board and
+    // cannot be cancelled twice.
+    expect((await ctx.storage.getConsult(orgId(), consult.id))!.status).toBe("cancelled");
+    expect((await ctx.storage.listActiveConsults(orgId())).some((c) => c.id === consult.id)).toBe(false);
     expect((await director.delete(`/api/consults/${consult.id}`)).status).toBe(404);
     const row = (await ctx.storage.listAuditLogs(orgId(), 100)).find((a) => a.action === "consult.remove");
     expect(row).toBeTruthy();
@@ -522,7 +526,9 @@ describe("a consult can name a specific physician, not only a service's on-call"
       specialty: "Hospital Medicine",
       consultants: [{ name: patel.displayName, userId: patel.id }],
     });
-    expect(again.body).toHaveLength(0);
+    // (2026-12: a 409 that says so — never a 201 with an empty list.)
+    expect(again.status).toBe(409);
+    expect(again.body).toMatchObject({ error: "already_requested", existing: [res.body[0].id] });
     // Another tenant's account is never a consultant here.
     const dev = (await ctx.storage.getUserByUsername(ctx.seedResult.platformOrgId, "dev"))!;
     const foreign = await er.post(`/api/patients/${patient.id}/consults`).send({ specialty: "X", consultants: [{ name: "Dev", userId: dev.id }] });
@@ -579,8 +585,10 @@ describe("only the consulted physician answers, from 'Consult requests for you'"
   });
 });
 
-describe("ER physicians and hospitalists cancel consults but never answer them", () => {
-  it("each may cancel; neither may accept or decline for the consultant", async () => {
+describe("the requester cancels a consult; a bystander neither cancels nor answers it", () => {
+  // 2026-12: any clinical role used to be able to cancel anyone's consult,
+  // silently. Now only whoever asked for it (or a director / ER director).
+  it("the requester may cancel; nobody but the consultant may accept or decline", async () => {
     const { er, patient } = await routedPatient("CX");
     const lopez = (await ctx.storage.getUserByUsername(orgId(), "lopez"))!;
     const mk = async () => (await er.post(`/api/patients/${patient.id}/consults`).send({ specialty: "Neurology " + Math.random(), consultants: [{ name: lopez.displayName, userId: lopez.id }] })).body[0];
@@ -592,9 +600,12 @@ describe("ER physicians and hospitalists cancel consults but never answer them",
       expect((await who.patch(`/api/consults/${c1.id}`).send({ status: "declined" })).status).toBe(403);
     }
     expect((await er.delete(`/api/consults/${c1.id}`)).status).toBe(200);
-    expect((await patel.delete(`/api/consults/${c2.id}`)).status).toBe(200);
-    expect(await ctx.storage.getConsult(orgId(), c1.id)).toBeFalsy();
-    expect(await ctx.storage.getConsult(orgId(), c2.id)).toBeFalsy();
+    const refused = await patel.delete(`/api/consults/${c2.id}`);
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toBe("not_your_consult");
+    expect((await (await as("er.director")).delete(`/api/consults/${c2.id}`)).status).toBe(200);
+    expect((await ctx.storage.getConsult(orgId(), c1.id))!.status).toBe("cancelled");
+    expect((await ctx.storage.getConsult(orgId(), c2.id))!.status).toBe("cancelled");
     const trail = (await ctx.storage.listAuditLogs(orgId(), 100)).filter((a) => a.action === "consult.remove");
     expect(trail).toHaveLength(2);
   });

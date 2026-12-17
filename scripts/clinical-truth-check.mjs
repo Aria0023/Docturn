@@ -294,9 +294,9 @@ await E1.ctx.close(); await E2.ctx.close();
   // #23 consult toast
   await nav(C.page, "dashboard", 1500);
   mark = C.apiLog.length;
-  const r23 = await C.page.evaluate((pid) => window.DT.actions.requestConsult(pid, "Nephrology"), p.json.id);
+  const r23 = await C.page.evaluate((pid) => window.DT.actions.requestConsult(pid, "Toxicology"), p.json.id); // a specialty nobody covers (2026-12: the demo now seeds Nephrology with an on-call)
   const t23 = await lastToast(C.page);
-  rec("#23 '+ Consult' with nobody covering → 'recorded — nobody alerted', after the server's 201", writes(C.apiLog, mark).some((x) => /POST \/api\/patients\/\d+\/consults 201/.test(x)) && /nobody alerted/.test(t23) && !/has been notified/.test(t23), t23 + " " + JSON.stringify(r23));
+  rec("#23 '+ Consult' with nobody covering → 'NOT delivered — nobody alerted', after the server's 201", writes(C.apiLog, mark).some((x) => /POST \/api\/patients\/\d+\/consults 201/.test(x)) && /NOT delivered — nobody alerted/.test(t23) && !/has been notified/.test(t23), t23 + " " + JSON.stringify(r23));
   // #4 care team
   await nav(C.page, "team", 1800);
   const team = (await C.api("GET", "/api/care-team")).json;

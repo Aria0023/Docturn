@@ -128,7 +128,11 @@ const chips = (P) => P.page.evaluate(() => {
       const tops = row ? [...new Set([...row.querySelectorAll("button")].map((k) => Math.round(k.getBoundingClientRect().top)))] : [];
       return { w: r.width, h: r.height, expanded: t.getAttribute("aria-expanded"), inPriorityRow: !!row, oneRow: tops.length === 1, right: r.right }; })(),
     listH: (document.querySelector("[data-thread-scroll]") || { clientHeight: 0 }).clientHeight,
-    draft: (document.querySelector('input[aria-label="Message"]') || { value: null }).value,
+    // A STAT quick response adds the "STAT to: <name>" line above the box.
+    noteH: Math.round([...document.querySelectorAll("[data-stat-recipient], [data-placeholder-warning]")].reduce((n, e) => n + e.getBoundingClientRect().height, 0)),
+    // The message box is multi-line: it grows with the inserted text.
+    boxH: Math.round((document.querySelector('textarea[aria-label="Message"]') || { getBoundingClientRect() { return { height: 0 }; } }).getBoundingClientRect().height),
+    draft: (document.querySelector('textarea[aria-label="Message"]') || { value: null }).value,
     prio: (document.querySelector('[role="radiogroup"][aria-label="Priority"] [aria-checked=true]') || { textContent: null }).textContent,
   };
 });
@@ -193,6 +197,7 @@ async function composerRound(C, convId, qrId, label) {
   let v = await waitFor(async () => { const x = await chips(C); return x.toggle ? x : null; }, 8000);
   rec(`C ${label}: shut by default — a >= 44x44 Quick responses toggle sharing the priority row, no chips laid out`, v && !v.bar && v.ids.length === 0 && v.toggle.w >= 43.5 && v.toggle.h >= 43.5 && v.toggle.inPriorityRow && v.toggle.oneRow && v.toggle.expanded === "false" && v.toggle.right <= C.page.viewportSize().width + 0.5, JSON.stringify(v && v.toggle));
   const listShut = v ? v.listH : 0;
+  const boxShut = v ? v.boxH : 0;
   await C.page.locator("[data-quick-responses-toggle]").click();
   v = await waitFor(async () => { const x = await chips(C); return x.bar && x.ids.length === expectIds.length ? x : null; }, 8000);
   rec(`C ${label}: the toggle opens the server's templates as chips, mine first`, v && v.toggle.expanded === "true" && JSON.stringify(v.ids) === JSON.stringify(expectIds), JSON.stringify({ got: v && v.ids, want: expectIds }));
@@ -205,7 +210,7 @@ async function composerRound(C, convId, qrId, label) {
   const t = all.find((x) => x.id === qrId);
   rec(`C ${label}: a tap inserts the text into the message box — no request`, v.draft === t.body && writes(C.apiLog, mark).length === 0, JSON.stringify({ draft: v.draft }));
   rec(`C ${label}: a STAT quick response presets STAT`, t.priority !== "stat" || v.prio === "STAT", JSON.stringify({ prio: v.prio, tp: t.priority }));
-  rec(`C ${label}: after the tap the panel shuts and the message list gets its height back`, !v.bar && v.toggle && v.toggle.expanded === "false" && v.listH >= listShut - 1, JSON.stringify({ bar: v.bar, listH: v.listH, listShut }));
+  rec(`C ${label}: after the tap the panel shuts and the message list gets its height back`, !v.bar && v.toggle && v.toggle.expanded === "false" && v.listH + Math.max(0, v.boxH - boxShut) + v.noteH >= listShut - 1, JSON.stringify({ bar: v.bar, listH: v.listH, listShut, boxH: v.boxH, boxShut, noteH: v.noteH }));
   // The full (searchable) Templates picker is one more tap away on a phone.
   await C.page.locator("[data-quick-responses-toggle]").click();
   await C.page.locator("[data-quick-responses-all]").click();
@@ -215,7 +220,7 @@ async function composerRound(C, convId, qrId, label) {
   await C.page.locator("[data-quick-responses-toggle]").click(); // shuts the picker
   await sleep(300);
   // Not sent: clear the draft, then the Edit chip opens the page.
-  await C.page.locator('input[aria-label="Message"]').fill("");
+  await C.page.locator('textarea[aria-label="Message"]').fill("");
   await C.page.locator("[data-quick-responses-toggle]").click();
   await C.page.locator("[data-quick-response-manage]").click();
   await sleep(1200);

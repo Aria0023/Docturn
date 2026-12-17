@@ -29,6 +29,8 @@ function ConsultServiceRow({ s, providerOpts, midlevelOpts, canDelete, a }) {
   const [mlRole, setMlRole] = React.useState("NP");
 
   const onCallVal = s.onCall && s.onCall.name ? s.onCall.name : "";
+  const live = s.live || null;
+  const backupVal = s.backup && s.backup.name ? s.backup.name : "";
   const members = s.members || [];
   const addable = midlevelOpts.filter((m) => !members.some((x) => x.name === m.name));
 
@@ -57,7 +59,14 @@ function ConsultServiceRow({ s, providerOpts, midlevelOpts, canDelete, a }) {
         <div style={{ flex: 1, minWidth: 160 }}>
           <EditableText value={s.name} onSave={(v) => a.renameConsultService(s.id, v)} size={14} weight={700} />
           <div style={{ fontSize: 11.5, color: "var(--muted-foreground)", marginTop: 1 }}>
-            {onCallVal ? "On call: " + onCallVal : "On call: synced from on-call schedule"} · {members.length} PA/NP
+            {onCallVal ? "On call: " + onCallVal : "Nobody on call"} · {members.length} PA/NP
+          </div>
+          {/* The SERVER's word on who a consult sent now would alert. */}
+          <div data-service-live={live ? (live.alert ? "covered" : live.state) : ""} style={{ fontSize: 11.5, marginTop: 2, fontWeight: 600, color: live && live.alert ? "var(--status-accepted-fg)" : "var(--status-rejected-fg)", overflowWrap: "anywhere" }}>
+            {!live ? "" : live.alert ? "A consult sent now alerts " + live.alert.name + (live.alert.coveringFor ? " (covering for " + live.alert.coveringFor + ", off shift)" : "")
+              : live.state === "inactive" ? "Uncovered — " + (live.name || "the on-call") + "'s account is deactivated. A consult sent now alerts nobody."
+              : live.state === "no_account" ? "Uncovered — " + (live.name || "the on-call") + " has no DocTurn account. A consult sent now alerts nobody."
+              : "Uncovered — a consult sent now alerts nobody."}
           </div>
         </div>
         {/* On its own wrapped line on a phone this group may narrow (the
@@ -75,7 +84,7 @@ function ConsultServiceRow({ s, providerOpts, midlevelOpts, canDelete, a }) {
             <div style={{ position: "relative", display: "inline-flex", alignItems: "center", flex: "0 1 auto", minWidth: 0 }}>
               <select value={onCallVal} onChange={(e) => pickOnCall(e.target.value)}
                 style={{ appearance: "none", WebkitAppearance: "none", height: 32, padding: "0 26px 0 11px", borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "var(--card)", fontSize: 12.5, fontWeight: 600, color: "var(--foreground)", fontFamily: "var(--font-sans)", cursor: "pointer", maxWidth: 240, minWidth: 0 }}>
-                <option value="">Auto — synced from schedule</option>
+                <option value="">— Nobody on call —</option>
                 {providerOpts.map((p, i) => <option key={i} value={p.name}>{p.name}{p.specialty ? " · " + p.specialty : ""}</option>)}
                 <option value="__custom__">✎ Enter name manually…</option>
               </select>
@@ -88,6 +97,20 @@ function ConsultServiceRow({ s, providerOpts, midlevelOpts, canDelete, a }) {
                 style={{ width: 30, height: 30, borderRadius: "var(--radius-md)", border: "none", background: "transparent", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted-foreground)", flex: "none" }}><Icon name="trash-2" size={16} /></button>
             : <span title="Only the Hospitalist Director or developer can remove a service" style={{ width: 30, height: 30, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--border)", flex: "none" }}><Icon name="lock" size={14} /></span>}
         </div>
+      </div>
+
+      {/* Backup (an unanswered consult is sent on to them) and the phone line
+          shown wherever nobody could be alerted. */}
+      <div data-service-extras style={{ marginTop: 11, paddingTop: 11, borderTop: "1px solid var(--border)", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--muted-foreground)" }}>Backup</span>
+        <select aria-label={"Backup for " + s.name} value={backupVal} onChange={(e) => { const v = e.target.value; const p = providerOpts.find((x) => x.name === v); a.setConsultServiceInfo(s.id, { backup: v ? { name: v, avatar: (p && p.avatar) || initialsFrom(v) } : null }); }}
+          style={{ height: 32, maxWidth: "100%", minWidth: 0, padding: "0 8px", borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "var(--card)", fontSize: 12.5, fontWeight: 600, color: "var(--foreground)", fontFamily: "var(--font-sans)" }}>
+          <option value="">— None —</option>
+          {backupVal && !providerOpts.some((p) => p.name === backupVal) ? <option value={backupVal}>{backupVal}</option> : null}
+          {providerOpts.filter((p) => p.name !== onCallVal).map((p, i) => <option key={i} value={p.name}>{p.name}</option>)}
+        </select>
+        <span style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--muted-foreground)" }}>Phone</span>
+        <EditableText value={s.phone || ""} placeholder="Add the service's phone" onSave={(v) => a.setConsultServiceInfo(s.id, { phone: String(v || "").replace(/[^0-9+()\-.\sxX#*]/g, "").slice(0, 32) })} size={12.5} weight={600} />
       </div>
 
       {/* PA / NP midlevels under this service — pick a registered one OR type any */}

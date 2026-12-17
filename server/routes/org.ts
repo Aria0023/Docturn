@@ -11,6 +11,7 @@ import {
 } from "../services/shift-definitions.js";
 import { storage } from "../storage.js";
 import { catalogOf, CONSULT_KEY, CONSULT_REV_KEY, revOf } from "./consult-services.js";
+import { announceCatalogChange, CONSULT_ESCALATE_KEY, CONSULT_REALERT_KEY, consultTimings, liveCatalog } from "../services/consults.js";
 
 export function registerOrgRoutes(app: Express) {
   app.get("/api/org/config", requireAuth, async (req, res) => {
@@ -19,11 +20,12 @@ export function registerOrgRoutes(app: Express) {
     if (!org) return res.status(404).json({ error: "not_found" });
     // Per-organization preferences (individualized): consult-service catalog and
     // appearance/theme live in org settings so each tenant has its own.
-    const [consultServices, consultRev, theme, shifts] = await Promise.all([
+    const [consultServices, consultRev, theme, shifts, timings] = await Promise.all([
       storage().getOrgSetting(me.organizationId, CONSULT_KEY),
       storage().getOrgSetting(me.organizationId, CONSULT_REV_KEY),
       storage().getOrgSetting(me.organizationId, "theme"),
       getShiftDefinitions(storage(), me.organizationId),
+      consultTimings(storage(), me.organizationId),
     ]);
     res.json({
       // The caller's own organization's identity (Settings header). Editing
@@ -31,11 +33,17 @@ export function registerOrgRoutes(app: Express) {
       name: org.name,
       code: org.code,
       assignmentTimeoutMin: org.assignmentTimeoutMin,
+      // Unanswered consults: minutes until the consultant is re-alerted, and
+      // until the requester and the directors are told.
+      consultRealertMin: timings.realertMin,
+      consultEscalateMin: timings.escalateMin,
       roundRobinShiftTypes: org.roundRobinShiftTypes,
       rotationMode: org.rotationMode,
       rotationIndex: org.rotationIndex,
       timezone: org.timezone,
-      consultServices: consultServices ?? null,
+      // With who is REALLY on call for each service right now ("live"),
+      // decided here — never by the browser's copy of the schedule.
+      consultServices: consultServices == null ? null : await liveCatalog(storage(), me.organizationId, consultServices),
       // Revision of the catalog: a whole-catalog PATCH must quote it
       // (consultServicesVersion) or it is refused as stale (409).
       consultServicesVersion: revOf(consultRev),
@@ -133,7 +141,8 @@ export function registerOrgRoutes(app: Express) {
             if (quoted !== undefined && quoted !== rev) {
               return { result: { ok: false, services: catalogOf(cur[CONSULT_KEY]), version: rev } };
             }
-            write[CONSULT_KEY] = catalog.data;
+            // "live" (who is on call now) is computed on read, never stored.
+            write[CONSULT_KEY] = catalog.data.map(({ live: _live, ...rest }) => rest);
             write[CONSULT_REV_KEY] = rev + 1;
             result.version = rev + 1;
           }
@@ -149,6 +158,7 @@ export function registerOrgRoutes(app: Express) {
         return res.status(409).json({ error: "version_conflict", consultServices: out.services, consultServicesVersion: out.version });
       }
       const changed = [hasCatalog ? "consultServices" : null, hasTheme ? "theme" : null].filter(Boolean) as string[];
+      if (hasCatalog) announceCatalogChange(me.organizationId, out.version);
       await appendAudit({
         organizationId: me.organizationId,
         userId: me.id,
@@ -173,10 +183,21 @@ export function registerOrgRoutes(app: Express) {
       const me = currentUser(req);
       const parsed = orgConfigSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "validation_error" });
-      const updated = await storage().updateOrganization(
-        me.organizationId,
-        parsed.data,
-      );
+      const { consultRealertMin, consultEscalateMin, ...orgPatch } = parsed.data;
+      // The consult timings are org settings; "tell the requester" can never
+      // come before "re-alert the consultant".
+      if (consultRealertMin !== undefined || consultEscalateMin !== undefined) {
+        const cur = await consultTimings(storage(), me.organizationId);
+        const r = consultRealertMin ?? cur.realertMin;
+        const e = consultEscalateMin ?? cur.escalateMin;
+        if (e < r) return res.status(400).json({ error: "escalate_before_realert" });
+        await storage().setOrgSetting(me.organizationId, CONSULT_REALERT_KEY, r, me.id);
+        await storage().setOrgSetting(me.organizationId, CONSULT_ESCALATE_KEY, e, me.id);
+      }
+      const updated = Object.keys(orgPatch).length
+        ? await storage().updateOrganization(me.organizationId, orgPatch)
+        : await storage().getOrganization(me.organizationId);
+      const after = await consultTimings(storage(), me.organizationId);
       await appendAudit({
         organizationId: me.organizationId,
         userId: me.id,
@@ -190,7 +211,7 @@ export function registerOrgRoutes(app: Express) {
       if (parsed.data.rotationMode !== undefined || parsed.data.roundRobinShiftTypes !== undefined) {
         broadcastRotationChange(me.organizationId);
       }
-      res.json(updated);
+      res.json({ ...updated, consultRealertMin: after.realertMin, consultEscalateMin: after.escalateMin });
     },
   );
 }

@@ -8,6 +8,7 @@ import { checkSeatAvailability, seatRefusalBody } from "../billing/entitlements.
 import { isBillableSeatRole } from "@shared/billing";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
 import { releasePendingForHospitalist } from "../services/assignments.js";
+import { releaseConsultsForUser } from "../services/consults.js";
 import { broadcastRotationChange } from "../services/notifications.js";
 import { syncRotationAfterRoleChange } from "../services/provisioning.js";
 import { signOutEverywhere } from "./session-policy.js";
@@ -155,6 +156,9 @@ export function registerAccountRoutes(app: Express) {
       // Requests still waiting on them go to the next provider NOW, not after
       // the timeout: nobody can answer for an account that cannot sign in.
       if (profile) await releasePendingForHospitalist(storage(), target.organizationId, profile.id);
+      // Consults still waiting on them are released too, and whoever asked is
+      // told; every screen that lists them on call re-reads it as uncovered.
+      await releaseConsultsForUser(storage(), target.organizationId, target.id);
     }
     // The live transports end now, not at the next reconnect: the target's
     // sockets and demo tokens, and the sockets of every borrowed session a

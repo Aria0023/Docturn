@@ -182,7 +182,7 @@ function crossInstanceSuite(get: () => Cluster) {
       .post("/api/messaging/conversations")
       .set("Cookie", er)
       .send({ type: "direct", participantIds: [c.seedResult.userIds.chen] })
-      .expect(201);
+      .expect((r) => { if (![200, 201].includes(r.status)) throw new Error("status " + r.status); });
     await supertest(c.app)
       .post("/api/messaging/send")
       .set("Cookie", er)
@@ -214,7 +214,7 @@ function crossInstanceSuite(get: () => Cluster) {
       .post("/api/messaging/conversations")
       .set("Cookie", er)
       .send({ type: "direct", participantIds: [c.seedResult.userIds.chen] })
-      .expect(201);
+      .expect((r) => { if (![200, 201].includes(r.status)) throw new Error("status " + r.status); }); // 200 = this pair's existing thread
     const long = "handoff note ".repeat(800); // ≈ 10 KB, past the 7 KB cap
     const before = c.a.bus.status().byReference;
     const sent = await supertest(c.app)
@@ -308,7 +308,7 @@ function crossInstanceSuite(get: () => Cluster) {
       .post("/api/messaging/conversations")
       .set("Cookie", er)
       .send({ type: "direct", participantIds: [c.seedResult.userIds.patel] })
-      .expect(201);
+      .expect((r) => { if (![200, 201].includes(r.status)) throw new Error("status " + r.status); }); // 200 = this pair's existing thread
     const sent = await supertest(c.app)
       .post("/api/messaging/send")
       .set("Cookie", er)

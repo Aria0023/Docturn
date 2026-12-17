@@ -71,7 +71,7 @@ function HospitalistWork({ pending = [], myAdmissions = [], hasProfile, onBecome
                     {(!p.consultDetails || !p.consultDetails.length) && (p.consultants || []).map((c) => <SpecialtyTag key={c} name={c} size="sm" />)}
                   </div>
                 </div>
-                {onConsult && p.patientId != null && <ConsultAdd services={consultServices} onPick={(spec) => onConsult(p.patientId, spec)} />}
+                {onConsult && p.patientId != null && <ConsultAdd services={consultServices} onPick={(spec, d) => onConsult(p.patientId, spec, d)} />}
                 {/* The patient's care-team thread on the server (A.CON clinical #5). */}
                 {onMessagePatient && p.patientId != null && window.patientThreadsEnabled && window.patientThreadsEnabled() && <Button variant="ghost" size="sm" icon="message-square" onClick={() => onMessagePatient(p.patientId)}>Message team</Button>}
               </div>

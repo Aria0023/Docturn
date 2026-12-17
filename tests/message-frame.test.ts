@@ -59,7 +59,7 @@ describe("MESSAGE_RECEIVED frame", () => {
 
     // Deliveries: recipients only (never the sender's own auto-read row).
     expect(m.deliveries).toHaveLength(1);
-    expect(m.deliveries[0]).toMatchObject({ userId: patelId, readAt: null, acknowledgedAt: null, status: "delivered" });
+    expect(m.deliveries[0]).toMatchObject({ userId: patelId, readAt: null, acknowledgedAt: null, status: "sent" });
     expect(typeof m.deliveries[0].displayName).toBe("string");
     expect(m.deliveries[0].displayName.length).toBeGreaterThan(0);
     expect(m.ackCount).toBe(0);
@@ -67,8 +67,9 @@ describe("MESSAGE_RECEIVED frame", () => {
 
     // Same shape as GET /conversations/:id/messages (minus the viewer-specific
     // acknowledgedByMe, which the client derives from its own delivery row).
-    const { agent: patel } = await login(ctx.app, { username: "patel" });
-    const thread = await patel.get("/api/messaging/conversations/" + convo.body.id + "/messages");
+    // Read as the SENDER: the recipient fetching the thread is itself a
+    // delivery (it stamps deliveredAt), which the frame sent earlier cannot show.
+    const thread = await chen.get("/api/messaging/conversations/" + convo.body.id + "/messages");
     expect(thread.status).toBe(200);
     const row = (thread.body as any[]).find((x) => x.id === sent.body.id);
     expect(JSON.parse(JSON.stringify(m.attachments))).toEqual(row.attachments);

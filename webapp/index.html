@@ -153,6 +153,9 @@
      header has Back (to the list, where the tab bar returns). The composer
      then sits on the home-indicator inset and the message list keeps a usable
      height. */
+  /* Inside a conversation on a phone the Install / "Turn on STAT alerts" nudges
+     are put away: they pushed the thread and its composer down the screen. */
+  .dt-mobile-shell:has([data-composer]) > .dt-install-slot { display: none !important; }
   @media (max-height: 500px) and (orientation: landscape) {
     .dt-mobile-shell { --dt-tabbar-h: 44px; }
     .dt-mobile-shell .dt-tab { flex-direction: row !important; gap: 6px !important; }
@@ -909,7 +912,11 @@ function App() {
   const consultConfig = {};
   consultCfg.forEach((s) => {
     consultConfig[s.name] = {
-      onCall: (s.onCall && s.onCall.name) ? s.onCall : (dirRoster[s.name] || null),
+      // Who is on call is the SERVER's answer for right now (s.live), never
+      // this browser's guess from an old copy of the schedule.
+      onCall: (s.onCall && s.onCall.name) ? s.onCall : null,
+      live: s.live || null,
+      phone: s.phone || "",
       members: s.members || [],
     };
   });
@@ -986,7 +993,11 @@ function App() {
   // Consults addressed to me, on any patient, above my dashboard — the place a
   // consultant answers. Nothing renders when there are none.
   if (nav === "dashboard" && role !== "developer" && window.MyConsultRequests) {
-    screen = <React.Fragment><MyConsultRequests />{screen}</React.Fragment>;
+    screen = <React.Fragment><MyConsultRequests />{window.MySentConsults ? <MySentConsults /> : null}{screen}</React.Fragment>;
+  }
+  // …and on every other screen a lasting badge says a consult is waiting.
+  if (role !== "developer" && role !== "staff" && window.ConsultWaitingBadge) {
+    screen = <React.Fragment><ConsultWaitingBadge hidden={nav === "dashboard"} onOpen={() => a.setNav("dashboard")} />{screen}</React.Fragment>;
   }
 
   // A clinician's Compliance screen is their OWN trail (GET /api/audit/mine).
@@ -1027,6 +1038,7 @@ function App() {
           <button type="button" onClick={lockByHand} title="Lock" aria-label="Lock app" style={{ width: 44, height: 44, borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "var(--card)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flex: "none" }}><Icon name="lock" size={19} /></button>
         </header>
         {impersonationBanner}
+        <StatBanner />
         <CodeBanner nav={nav} onOpen={() => a.setNav("codes")} />
         <LiveDemoTicker ld={st.liveDemo} />
         <StoryCard ld={st.liveDemo} role={role} onControl={a.storyControl} onSet={a.setLiveDemo} onNav={a.setNav} />
@@ -1106,6 +1118,7 @@ function App() {
             <div style={{ overflowX: "auto", minWidth: 0, maxWidth: "100%" }}><RoleSwitcher role={role} onChange={a.setRole} /></div>
           </React.Fragment> : null} />
         {impersonationBanner}
+        <StatBanner />
         <CodeBanner nav={nav} onOpen={() => a.setNav("codes")} />
         <LiveDemoTicker ld={st.liveDemo} />
         <StoryCard ld={st.liveDemo} role={role} onControl={a.storyControl} onSet={a.setLiveDemo} onNav={a.setNav} />

@@ -39,14 +39,16 @@ describe("read receipts", () => {
     let mine = ((await chen.get(`/api/messaging/conversations/${c.id}/messages`).expect(200)).body as Array<{ id: number; readCount: number; deliveries: Array<{ userId: number; deliveredAt: string | null; readAt: string | null }> }>).find((m) => m.id === sent.body.id)!;
     expect(mine.readCount).toBe(0);
     expect(mine.deliveries).toHaveLength(1);
-    expect(mine.deliveries[0]!.deliveredAt).toBeTruthy();
+    // Stored, but no device of the recipient's has received it yet.
+    expect(mine.deliveries[0]!.deliveredAt).toBeNull();
     expect(mine.deliveries[0]!.readAt).toBeNull();
 
     ctx.ws.delivered = [];
     await patel.post("/api/messaging/messages/mark-read").send({ messageIds: [sent.body.id] }).expect(204);
     const frames = readFrames();
     expect(frames).toHaveLength(1);
-    expect(frames[0]!.userIds).toEqual([chenId]);
+    // To the sender, and to the reader's own other devices (M4).
+    expect([...frames[0]!.userIds].sort()).toEqual([chenId, patelId].sort());
     expect(frames[0]!.message).toMatchObject({ type: "MESSAGE_READ", conversationId: c.id, messageIds: [sent.body.id], userId: patelId });
     expect(typeof frames[0]!.message.readAt).toBe("string");
     expect(Object.keys(frames[0]!.message).sort()).toEqual(["conversationId", "messageIds", "readAt", "type", "userId"]);
@@ -93,7 +95,8 @@ describe("read receipts", () => {
     await patel.post("/api/messaging/messages/mark-read").send({ messageIds: [a.body.id, b.body.id] }).expect(204);
     const frames = readFrames();
     expect(frames).toHaveLength(1);
-    expect([...frames[0]!.userIds].sort()).toEqual([chenId, lopezId].sort());
+    // …and the reader's own other devices (their unread badge clears there too).
+    expect([...frames[0]!.userIds].sort()).toEqual([chenId, lopezId, patelId].sort());
     expect(frames[0]!.message.messageIds!.slice().sort()).toEqual([a.body.id, b.body.id].sort());
     expect(frames[0]!.message.userId).toBe(patelId);
   });

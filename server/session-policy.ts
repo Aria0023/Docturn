@@ -140,6 +140,12 @@ export async function applySessionPolicy(args: {
   issuedAt: number | null;
   /** A borrowed (impersonated / managed-org) session: counted for nobody. */
   borrowed: boolean;
+  /**
+   * false = look only: the session's "last seen" is NOT refreshed and no row
+   * is created. The realtime hub's periodic re-check of an open socket uses
+   * it — an idle tab holding a socket is not activity.
+   */
+  touch?: boolean;
 }): Promise<PolicyDecision> {
   const fallback: PolicyDecision = { idleMs: SESSION_POLICY.maxAgeMs };
   if (!(await isModuleEnabled(args.user.organizationId, SESSION_POLICY_MODULE))) return fallback;
@@ -160,6 +166,7 @@ export async function applySessionPolicy(args: {
     };
     return { idleMs, endedBecause: reasons[row.revokedReason ?? ""] ?? "absolute_timeout" };
   }
+  if (!row && args.touch === false) return { idleMs };
   if (!row) {
     row = await storage().upsertUserSession({
       organizationId: args.user.organizationId,
@@ -169,7 +176,7 @@ export async function applySessionPolicy(args: {
     // Opportunistic cleanup of rows no live cookie can belong to (one DELETE
     // on the rare first-request path, never on the hot path).
     void storage().pruneUserSessions(new Date(Date.now() - 30 * 24 * 3600_000)).catch(() => {});
-  } else if (Date.now() - row.lastSeenAt.getTime() > 60_000) {
+  } else if (args.touch !== false && Date.now() - row.lastSeenAt.getTime() > 60_000) {
     // Touched at most once a minute: the idle window is ≥ 5 minutes, so a
     // row can be at most a minute stale and still orders evictions correctly.
     await storage().touchUserSession(hash);

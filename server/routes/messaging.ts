@@ -5,8 +5,11 @@ import {
   createConversationSchema,
   createTemplateSchema,
   forwardMessageSchema,
+  groupMemberSchema,
+  isBlankText,
   markReadSchema,
   sendMessageSchema,
+  GROUP_MEMBERS_MAX,
   updateTemplateSchema,
   type Conversation,
   type Message,
@@ -15,6 +18,8 @@ import {
 import { appendAudit, logPhiAccess } from "../audit.js";
 import { requireModule, isModuleEnabled } from "../modules.js";
 import { currentUser, requireAuth } from "../rbac.js";
+import { sessionIsBorrowed } from "../auth.js";
+import { recordDelivered } from "../services/delivery.js";
 import { isDnd, resolveCovering } from "../services/escalation.js";
 import {
   deliverViaCoveringThread,
@@ -112,8 +117,15 @@ function deliveryView(
     acknowledgedAt: Date | null;
     realertedAt?: Date | null;
     escalatedAt?: Date | null;
+    escalatedToUserId?: number | null;
   },
   nameById: Map<number, string>,
+  /**
+   * For an unacknowledged STAT that has not escalated yet: who it WILL go to
+   * (null = this recipient has no covering provider, so it will not
+   * escalate). Omitted when not computed.
+   */
+  covering?: { userId: number; displayName: string } | null,
 ) {
   return {
     userId: d.userId,
@@ -125,6 +137,15 @@ function deliveryView(
     // yet) — the sender's countdown shows what has actually happened.
     realertedAt: d.realertedAt ?? null,
     escalatedAt: d.escalatedAt ?? null,
+    // The escalation step's REAL outcome (H3): who received the message, or
+    // null when the step ran and there was no covering provider — in which
+    // case nothing was escalated and the sender has to call.
+    escalatedTo:
+      d.escalatedAt && d.escalatedToUserId != null
+        ? { userId: d.escalatedToUserId, displayName: nameById.get(d.escalatedToUserId) ?? "" }
+        : null,
+    escalationOutcome: d.escalatedAt ? (d.escalatedToUserId != null ? "escalated" : "no_covering") : null,
+    ...(covering !== undefined ? { covering } : {}),
     status: d.acknowledgedAt
       ? "acknowledged"
       : d.readAt
@@ -133,6 +154,36 @@ function deliveryView(
           ? "delivered"
           : "sent",
   };
+}
+
+/**
+ * Who each still-waiting STAT recipient's message would escalate to, keyed
+ * "messageId:userId" (null = no covering provider: it will NOT escalate).
+ * Only unacknowledged, not-yet-escalated STAT rows are looked at, so an
+ * ordinary thread costs nothing.
+ */
+async function coveringOutlook(
+  orgId: number,
+  msgs: Message[],
+  rows: Array<{ messageId: number; userId: number; acknowledgedAt: Date | null; escalatedAt?: Date | null }>,
+  nameById: Map<number, string>,
+): Promise<Map<string, { userId: number; displayName: string } | null>> {
+  const out = new Map<string, { userId: number; displayName: string } | null>();
+  const stat = new Map(msgs.filter((m) => m.priority === "stat").map((m) => [m.id, m]));
+  if (stat.size === 0) return out;
+  const byUser = new Map<number, number | null>();
+  for (const d of rows) {
+    const m = stat.get(d.messageId);
+    if (!m || d.userId === m.senderId || d.acknowledgedAt || d.escalatedAt) continue;
+    if (!byUser.has(d.userId)) byUser.set(d.userId, await resolveCovering(storage(), orgId, d.userId));
+    const cid = byUser.get(d.userId) ?? null;
+    // The sweep hands nothing over when the covering provider IS the sender.
+    out.set(
+      d.messageId + ":" + d.userId,
+      cid != null && cid !== m.senderId ? { userId: cid, displayName: nameById.get(cid) ?? "" } : null,
+    );
+  }
+  return out;
 }
 
 /**
@@ -153,11 +204,13 @@ async function liveMessageView(orgId: number, message: Message) {
   const refById = new Map(refs.map((a) => [a.id, a]));
   const nameById = new Map(users.map((u) => [u.id, u.displayName]));
   const recipients = delivery.filter((d) => d.userId !== message.senderId);
+  const outlook = await coveringOutlook(orgId, [message], delivery, nameById);
   return {
     ...message,
+    senderName: nameById.get(message.senderId) ?? "",
     ackCount: recipients.filter((d) => d.acknowledgedAt).length,
     readCount: recipients.filter((d) => d.readAt).length,
-    deliveries: recipients.map((d) => deliveryView(d, nameById)),
+    deliveries: recipients.map((d) => deliveryView(d, nameById, outlook.get(d.messageId + ":" + d.userId))),
     attachments: own
       .map((a) => attachmentView(a, "/api/messaging/attachments/" + a.id))
       .concat(
@@ -221,6 +274,7 @@ async function threadRows(orgId: number, viewerId: number, msgs: Message[]) {
   const refMeta = await storage().listAttachmentMetaByIds(orgId, refIds);
   const refById = new Map(refMeta.map((a) => [a.id, a]));
   const nameById = new Map(users.map((u) => [u.id, u.displayName]));
+  const outlook = await coveringOutlook(orgId, msgs, delivery, nameById);
   return msgs.map((m) => {
     const rows = delivery.filter((d) => d.messageId === m.id);
     const recipients = rows.filter((d) => d.userId !== m.senderId);
@@ -235,12 +289,14 @@ async function threadRows(orgId: number, viewerId: number, msgs: Message[]) {
       );
     return {
       ...m,
+      // Who wrote it (a staff name) — a group bubble says so (H7).
+      senderName: nameById.get(m.senderId) ?? "",
       ackCount: recipients.filter((d) => d.acknowledgedAt).length,
       readCount: recipients.filter((d) => d.readAt).length,
       acknowledgedByMe: rows.some((d) => d.userId === viewerId && !!d.acknowledgedAt),
       // Per-recipient delivery state (sent → delivered → read → acknowledged)
       // for the "Seen by N · Acked by M" disclosure in group threads.
-      deliveries: recipients.map((d) => deliveryView(d, nameById)),
+      deliveries: recipients.map((d) => deliveryView(d, nameById, outlook.get(d.messageId + ":" + d.userId))),
       attachments: own.concat(forwarded),
     };
   });
@@ -620,7 +676,7 @@ async function fanOutMessage(
       convo.participantIds.map((uid) => ({
         messageId: message.id,
         userId: uid,
-        deliveredAt: new Date(),
+        deliveredAt: uid === me.id ? new Date() : null,
         readAt: uid === me.id ? new Date() : null,
         acknowledgedAt: uid === me.id ? new Date() : null,
         realertedAt: null,
@@ -750,6 +806,62 @@ function doneFields(d: { doneAt: Date; throughMessageId: number | null } | undef
     done: d != null,
     doneAt: d ? d.doneAt.toISOString() : null,
     doneThroughMessageId: d ? d.throughMessageId : null,
+  };
+}
+
+/**
+ * One of the caller's OWN devices just read its messages over HTTP: they are
+ * delivered (services/delivery.ts). A developer's borrowed session is not the
+ * person's device and stamps nothing. Never fails the read.
+ */
+async function deliveredToCaller(req: Request, me: User): Promise<void> {
+  if (sessionIsBorrowed(req.session as { impersonatorId?: unknown } | undefined)) return;
+  await recordDelivered(me.organizationId, me.id).catch(() => {});
+}
+
+/**
+ * The members of `convo` (other than the sender) whose accounts are
+ * deactivated, and whether that leaves NOBODY who could read a new message.
+ */
+async function deactivatedRecipients(
+  me: User,
+  convo: Conversation,
+): Promise<{ deactivated: number[]; unreachable: boolean }> {
+  const deactivated: number[] = [];
+  let active = 0;
+  for (const uid of convo.participantIds) {
+    if (uid === me.id) continue;
+    const u = await storage().getUser(me.organizationId, uid);
+    if (!u || u.disabledAt) deactivated.push(uid);
+    else active++;
+  }
+  return { deactivated, unreachable: deactivated.length > 0 && active === 0 };
+}
+
+/** Roles that may change a group's members without having created it (they must be IN the group). */
+const GROUP_MANAGER_ROLES = new Set<string>(["director", "er_director"]);
+/** A group people made themselves — not a patient thread (its members follow the care team). */
+function isPlainGroup(c: Conversation): boolean {
+  return c.type === "group" && c.patientId == null;
+}
+function canManageGroup(me: User, c: Conversation): boolean {
+  if (!isPlainGroup(c) || !c.participantIds.includes(me.id)) return false;
+  return c.createdByUserId === me.id || GROUP_MANAGER_ROLES.has(me.role);
+}
+/** What a client needs to list one person: a staff name and role — never patient data. */
+function personView(
+  u: User,
+  h?: { specialty: string | null; working: boolean | null } | undefined,
+) {
+  return {
+    userId: u.id,
+    displayName: u.displayName,
+    credential: u.credential ?? null,
+    role: u.role,
+    jobTitle: u.jobTitle ?? null,
+    specialty: h?.specialty ?? null,
+    working: h ? !!h.working && !u.disabledAt : null,
+    active: !u.disabledAt,
   };
 }
 
@@ -1008,8 +1120,32 @@ export function registerMessagingRoutes(app: Express) {
     },
   );
 
+  // Everyone I can start a conversation with: every ACTIVE member of my
+  // organization, whatever their role (nurses, ER physicians, directors,
+  // hospitalists…), never myself, never a deactivated account. Names, roles
+  // and titles only. The conversation routes below remain the authority on
+  // who may actually be messaged.
+  app.get("/api/messaging/people", requireAuth, async (req, res) => {
+    const me = currentUser(req);
+    const [users, hospitalists] = await Promise.all([
+      storage().listUsers(me.organizationId),
+      storage().listHospitalists(me.organizationId),
+    ]);
+    const hospByUser = new Map(hospitalists.map((h) => [h.userId, h]));
+    res.setHeader("Cache-Control", "no-store");
+    res.json(
+      users
+        .filter((u) => u.id !== me.id && !u.disabledAt)
+        .map((u) => personView(u, hospByUser.get(u.id)))
+        .sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    );
+  });
+
   app.get("/api/messaging/conversations", requireAuth, async (req, res) => {
     const me = currentUser(req);
+    // This device is receiving its messages: record that before the rows are
+    // read, so the list (and the senders) see them as delivered.
+    await deliveredToCaller(req, me);
     const convos = await storage().listConversationsForUser(
       me.organizationId,
       me.id,
@@ -1023,11 +1159,28 @@ export function registerMessagingRoutes(app: Express) {
     // full thread row (receipts, my delivery row, attachment metadata), so a
     // client can show it as the thread's newest message without opening it.
     const ids = convos.map((c) => c.id);
-    const [last, unread, statAwaiting] = await Promise.all([
+    const [last, unread, statAwaiting, statDetail] = await Promise.all([
       storage().lastMessagesFor(me.organizationId, ids),
       storage().unreadCountsFor(me.organizationId, me.id, ids),
       storage().statAwaitingFor(me.organizationId, me.id, ids),
+      storage().statAwaitingDetailFor(me.organizationId, me.id, ids),
     ]);
+    // The STATs I still owe an acknowledgement, per thread — ids, the sender
+    // and a time, never content — for the app-wide STAT banner (H4).
+    const statNames = statDetail.length
+      ? new Map((await storage().listUsers(me.organizationId)).map((u) => [u.id, u.displayName]))
+      : new Map<number, string>();
+    const statByConvo = new Map<number, Array<{ messageId: number; senderId: number; senderName: string; at: string }>>();
+    for (const r of statDetail) {
+      const list = statByConvo.get(r.conversationId) ?? [];
+      list.push({
+        messageId: r.messageId,
+        senderId: r.senderId,
+        senderName: statNames.get(r.senderId) ?? "",
+        at: new Date(r.createdAt).toISOString(),
+      });
+      statByConvo.set(r.conversationId, list);
+    }
     const lastRows = await threadRows(me.organizationId, me.id, Array.from(last.values()));
     const lastById = new Map(lastRows.map((m) => [m.conversationId, m]));
     const done = await doneFor(me, ids, last);
@@ -1042,6 +1195,7 @@ export function registerMessagingRoutes(app: Express) {
           // STATs from others I have not acknowledged — a count, no content.
           // NOT zeroed by Done: an unacknowledged STAT is still owed an answer.
           statAwaiting: statAwaiting.get(c.id) ?? 0,
+          statPending: statByConvo.get(c.id) ?? [],
           ...doneFields(d),
         };
       }),
@@ -1075,6 +1229,8 @@ export function registerMessagingRoutes(app: Express) {
     // again next time rather than lost.
     const cursor = new Date().toISOString();
     const orgId = me.organizationId;
+    // Only a sync that hands over message content (?after) is a delivery.
+    if (after !== null) await deliveredToCaller(req, me);
     const convos = await storage().listConversationsForUser(orgId, me.id);
     const ids = convos.map((c) => c.id);
     const [last, unread] = await Promise.all([
@@ -1151,6 +1307,18 @@ export function registerMessagingRoutes(app: Express) {
     const participantIds = Array.from(
       new Set([me.id, ...parsed.data.participantIds]),
     );
+    const others = participantIds.filter((id) => id !== me.id);
+    // A thread with only yourself in it reaches nobody.
+    if (others.length === 0) return res.status(400).json({ error: "no_recipients" });
+    const type = parsed.data.type;
+    // "direct" is exactly two people; more is a group and must say so.
+    if (type === "direct" && others.length !== 1) {
+      return res.status(400).json({ error: "direct_needs_one_recipient" });
+    }
+    const name = parsed.data.name?.trim() || null;
+    // A group is found again by its name.
+    if (type === "group" && !name) return res.status(400).json({ error: "group_name_required" });
+    if (participantIds.length > GROUP_MEMBERS_MAX) return res.status(400).json({ error: "too_many_members" });
     for (const pid of participantIds) {
       const u = await storage().getUser(me.organizationId, pid);
       if (!u) return res.status(400).json({ error: "participant_not_in_org" });
@@ -1158,17 +1326,137 @@ export function registerMessagingRoutes(app: Express) {
       // message nobody can ever read. (Existing threads keep their history.)
       if (u.disabledAt) return res.status(409).json({ error: "user_deactivated", userId: u.id });
     }
+    // One direct thread per pair: asking again returns the one that exists
+    // (200, `existing: true`) instead of opening a second, split history.
+    if (type === "direct") {
+      const dup = await findDirectThread(storage(), me.organizationId, me.id, others[0]!);
+      if (dup) return res.status(200).json({ ...conversationView(dup), existing: true });
+    }
 
     const convo = await storage().createConversation({
       organizationId: me.organizationId,
-      type: parsed.data.type,
+      type,
       // For a direct thread this is the creator's addressing label (e.g. the
       // on-call role picked), served back as `addressedAs` — see conversationView.
-      name: parsed.data.name ?? null,
+      name,
       participantIds,
       patientId: null,
+      createdByUserId: me.id,
     });
+    if (type === "group") {
+      await appendAudit({
+        organizationId: me.organizationId,
+        userId: me.id,
+        action: "conversation.group_created",
+        resourceType: "conversation",
+        resourceId: convo.id,
+        // Ids only — never the group's name (free text).
+        details: { memberUserIds: convo.participantIds },
+        riskLevel: "low",
+      });
+      // The members' open apps list the new group without a reload.
+      notificationDeps().ws.sendToUsers(convo.participantIds, {
+        type: "CONVERSATION_MEMBERS_CHANGED",
+        conversationId: convo.id,
+      });
+    }
     res.status(201).json(conversationView(convo));
+  });
+
+  // ── Group members ─────────────────────────────────────────────────────────
+  // Who is in a conversation: its participants only (anyone else — another
+  // organization included — gets the same 404 as a missing thread). Names and
+  // roles; `canManage` says whether THIS caller may add / remove members.
+  app.get("/api/messaging/conversations/:id/members", requireAuth, async (req, res) => {
+    const me = currentUser(req);
+    const id = parseId(req.params.id);
+    if (id == null) return res.status(404).json({ error: "not_found" });
+    const convo = await storage().getConversation(me.organizationId, id);
+    if (!convo || !convo.participantIds.includes(me.id)) return res.status(404).json({ error: "not_found" });
+    const users = await storage().listUsers(me.organizationId);
+    const byId = new Map(users.map((u) => [u.id, u]));
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      conversationId: convo.id,
+      type: convo.type,
+      createdByUserId: convo.createdByUserId ?? null,
+      canManage: canManageGroup(me, convo),
+      canLeave: isPlainGroup(convo),
+      members: convo.participantIds
+        .map((uid) => byId.get(uid))
+        .filter((u): u is User => !!u)
+        .map((u) => ({ ...personView(u), me: u.id === me.id, creator: u.id === convo.createdByUserId })),
+    });
+  });
+
+  // Add a member to a group. Server-enforced: the group's creator, or a
+  // director / ER director who is in it. The new member can read the group
+  // from then on — earlier messages included — so every change is audited.
+  app.post("/api/messaging/conversations/:id/members", requireAuth, async (req, res) => {
+    const me = currentUser(req);
+    const id = parseId(req.params.id);
+    const parsed = groupMemberSchema.safeParse(req.body);
+    if (id == null) return res.status(404).json({ error: "not_found" });
+    if (!parsed.success) return res.status(400).json({ error: "validation_error" });
+    const convo = await storage().getConversation(me.organizationId, id);
+    if (!convo || !convo.participantIds.includes(me.id)) return res.status(404).json({ error: "not_found" });
+    if (!isPlainGroup(convo)) return res.status(409).json({ error: "not_a_group" });
+    if (!canManageGroup(me, convo)) return res.status(403).json({ error: "forbidden" });
+    const u = await storage().getUser(me.organizationId, parsed.data.userId);
+    if (!u) return res.status(400).json({ error: "participant_not_in_org" });
+    if (u.disabledAt) return res.status(409).json({ error: "user_deactivated", userId: u.id });
+    if (convo.participantIds.includes(u.id)) return res.status(200).json({ conversationId: id, participantIds: convo.participantIds });
+    if (convo.participantIds.length >= GROUP_MEMBERS_MAX) return res.status(400).json({ error: "too_many_members" });
+    const updated = await storage().setConversationParticipants(me.organizationId, id, [...convo.participantIds, u.id]);
+    await appendAudit({
+      organizationId: me.organizationId,
+      userId: me.id,
+      action: "conversation.member_added",
+      resourceType: "conversation",
+      resourceId: id,
+      details: { addedUserId: u.id },
+      riskLevel: "medium",
+    });
+    notificationDeps().ws.sendToUsers(updated?.participantIds ?? [], {
+      type: "CONVERSATION_MEMBERS_CHANGED",
+      conversationId: id,
+    });
+    res.status(201).json({ conversationId: id, participantIds: updated?.participantIds ?? [] });
+  });
+
+  // Remove a member (creator / a director in the group), or leave it yourself.
+  // The removed person loses the thread at once: every read is a participant
+  // check. A group never drops below two members.
+  app.delete("/api/messaging/conversations/:id/members/:userId", requireAuth, async (req, res) => {
+    const me = currentUser(req);
+    const id = parseId(req.params.id);
+    const userId = parseId(req.params.userId);
+    if (id == null || userId == null) return res.status(404).json({ error: "not_found" });
+    const convo = await storage().getConversation(me.organizationId, id);
+    if (!convo || !convo.participantIds.includes(me.id)) return res.status(404).json({ error: "not_found" });
+    if (!isPlainGroup(convo)) return res.status(409).json({ error: "not_a_group" });
+    const leaving = userId === me.id;
+    if (!leaving && !canManageGroup(me, convo)) return res.status(403).json({ error: "forbidden" });
+    if (!convo.participantIds.includes(userId)) return res.status(404).json({ error: "not_a_member" });
+    if (convo.participantIds.length <= 2) return res.status(409).json({ error: "group_too_small" });
+    const before = convo.participantIds;
+    const updated = await storage().setConversationParticipants(me.organizationId, id, before.filter((x) => x !== userId));
+    await appendAudit({
+      organizationId: me.organizationId,
+      userId: me.id,
+      action: leaving ? "conversation.member_left" : "conversation.member_removed",
+      resourceType: "conversation",
+      resourceId: id,
+      details: { removedUserId: userId },
+      riskLevel: "medium",
+    });
+    // Told to everyone who WAS in it, so the removed person's app drops it too.
+    notificationDeps().ws.sendToUsers(before, {
+      type: "CONVERSATION_MEMBERS_CHANGED",
+      conversationId: id,
+      removedUserId: userId,
+    });
+    res.json({ conversationId: id, participantIds: updated?.participantIds ?? [] });
   });
 
   // Patient-linked care-team thread: ONE conversation per patient, named after
@@ -1334,6 +1622,7 @@ export function registerMessagingRoutes(app: Express) {
         resourceId: id,
         patientId: convo.patientId ?? null,
       });
+      await deliveredToCaller(req, me);
       const page = await storage().listMessagesPage(me.organizationId, id, {
         limit,
         beforeId: before ?? undefined,
@@ -1358,9 +1647,18 @@ export function registerMessagingRoutes(app: Express) {
     if (!convo.participantIds.includes(me.id)) {
       return res.status(403).json({ error: "forbidden" });
     }
-    // A message must carry something: text or at least one attachment.
-    if (!parsed.data.content.trim() && !parsed.data.attachmentIds?.length) {
+    // A message must carry something: text or at least one attachment. Text
+    // made only of whitespace / zero-width / invisible characters is nothing.
+    if (isBlankText(parsed.data.content) && !parsed.data.attachmentIds?.length) {
       return res.status(400).json({ error: "empty_message" });
+    }
+    // Nobody left to read it: every other member's account is deactivated
+    // (in a 1:1, the one recipient). Refused — a message that only LOOKS sent
+    // is worse than an error. In a group with some deactivated members the
+    // message goes to the rest and the response names who will not see it.
+    const { deactivated, unreachable } = await deactivatedRecipients(me, convo);
+    if (unreachable) {
+      return res.status(409).json({ error: "recipient_deactivated", userIds: deactivated });
     }
 
     // The message, its attachment links (only the uploader's own still-
@@ -1380,7 +1678,11 @@ export function registerMessagingRoutes(app: Express) {
 
     // DND forwarding, WS fan-out + push (see fanOutMessage).
     const forwardedTo = await fanOutMessage(me, convo, message, true);
-    res.status(201).json({ ...message, forwardedTo });
+    res.status(201).json({
+      ...message,
+      forwardedTo,
+      ...(deactivated.length ? { deactivatedRecipients: deactivated } : {}),
+    });
   });
 
   // Forward an existing message into another thread (server-backed, with
@@ -1466,6 +1768,10 @@ export function registerMessagingRoutes(app: Express) {
       }
       if (target.id === source.id) {
         return res.status(400).json({ error: "same_conversation" });
+      }
+      const reach = await deactivatedRecipients(me, target);
+      if (reach.unreachable) {
+        return res.status(409).json({ error: "recipient_deactivated", userIds: reach.deactivated });
       }
 
       const author = await storage().getUser(me.organizationId, original.senderId);
@@ -1761,9 +2067,9 @@ export function registerMessagingRoutes(app: Express) {
       for (const [conversationId, messageIds] of byConvo) {
         const convo = await storage().getConversation(me.organizationId, conversationId);
         if (!convo) continue;
-        const others = convo.participantIds.filter((uid) => uid !== me.id);
-        if (!others.length) continue;
-        notificationDeps().ws.sendToUsers(others, {
+        // The reader's OWN other devices and tabs hear it too (M4), so their
+        // unread badge clears without a reload.
+        notificationDeps().ws.sendToUsers(convo.participantIds, {
           type: "MESSAGE_READ",
           conversationId,
           messageIds,

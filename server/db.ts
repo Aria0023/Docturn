@@ -309,6 +309,7 @@ ALTER TABLE patients ADD COLUMN IF NOT EXISTS bed_ready_at TIMESTAMP;
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS bed_ready_by INTEGER;
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMP;
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS discharged_at TIMESTAMP;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS consult_only BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS patients_org_mrn_idx ON patients(organization_id, mrn);
 -- EHR identifier (MRN/CSN) for "Open in EHR" deep links; additive + nullable.
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS ehr_id TEXT;
@@ -356,6 +357,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS patient_id INTEGER REFERENCES patients(id);
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS created_by_user_id INTEGER;
 
 CREATE TABLE IF NOT EXISTS messages (
   id SERIAL PRIMARY KEY,
@@ -398,6 +400,7 @@ CREATE TABLE IF NOT EXISTS message_delivery_status (
 ALTER TABLE message_delivery_status ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMP;
 ALTER TABLE message_delivery_status ADD COLUMN IF NOT EXISTS realerted_at TIMESTAMP;
 ALTER TABLE message_delivery_status ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMP;
+ALTER TABLE message_delivery_status ADD COLUMN IF NOT EXISTS escalated_to_user_id INTEGER;
 CREATE INDEX IF NOT EXISTS message_delivery_status_message_idx ON message_delivery_status(message_id);
 
 -- Message attachments (images + files). SYNTHETIC-DATA PILOT ONLY: the bytes are
@@ -585,6 +588,27 @@ CREATE TABLE IF NOT EXISTS patient_consults (
   responded_at TIMESTAMP,
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+-- Consult lifecycle (requester, delivery, urgency, the unanswered chase).
+-- A consult with no account behind it was never alerted to anyone (an
+-- invariant the routes keep; this also marks rows from before the column).
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS delivery TEXT NOT NULL DEFAULT 'alerted';
+UPDATE patient_consults SET delivery = 'not_alerted' WHERE consultant_user_id IS NULL AND delivery = 'alerted';
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS requested_by_user_id INTEGER REFERENCES users(id);
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS service_id TEXT;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS urgency TEXT NOT NULL DEFAULT 'routine';
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS reason TEXT;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS callback_number TEXT;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS decline_reason TEXT;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS cover_for_user_id INTEGER REFERENCES users(id);
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS fanout BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMP;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS realert_at TIMESTAMP;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS escalate_at TIMESTAMP;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS realerted_at TIMESTAMP;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMP;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS closed_reason TEXT;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS closed_by_user_id INTEGER REFERENCES users(id);
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS requester_notice TEXT;
 
 CREATE TABLE IF NOT EXISTS pending_registrations (
   id SERIAL PRIMARY KEY,

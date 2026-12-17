@@ -18,6 +18,7 @@ import {
 } from "../auth.js";
 import { applySessionPolicy, sidHashOf, type SessionEndReason } from "../session-policy.js";
 import { upgradeNetworkAllowed } from "../org-security.js";
+import { recordDelivered } from "../services/delivery.js";
 
 /**
  * WebSocket server mounted at /ws. On connect it runs the SAME express-session
@@ -69,6 +70,8 @@ const REVOCATION_CLOSE_REASON: Record<string, string> = {
   session_expired: "session_expired",
   sign_out_everywhere: "signed_out_everywhere",
   organization_suspended: "organization_suspended",
+  // This one browser session signed out (another tab of it is told so).
+  signed_out: "signed_out",
 };
 
 /** RFC 6455 "Service Restart": the server is going away; reconnect later. */
@@ -91,9 +94,28 @@ interface ClientMeta {
   typingLastAt: number;
   /** The typing state that was last relayed for this socket. */
   typingLastState: boolean | null;
+  /** A typing event held back by the throttle, relayed when the floor passes. */
+  typingPending: { conversationId: number; typing: boolean } | null;
+  typingTimer: NodeJS.Timeout | null;
+  /** The upgrade request, replayed to re-check that the session still stands. */
+  req: IncomingMessage;
+  /** A re-check is in flight for this socket. */
+  rechecking: boolean;
 }
 
 const HEARTBEAT_MS = 20_000;
+/**
+ * How often an open socket's session is re-validated (the same rule as the
+ * upgrade): a session that was signed out, expired (idle / absolute), locked
+ * or revoked on a path that announced nothing stops receiving frames within
+ * this window. WS_SESSION_RECHECK_MS overrides it (tests).
+ */
+function sessionRecheckMs(): number {
+  const raw = Number(process.env.WS_SESSION_RECHECK_MS);
+  return Number.isFinite(raw) && raw >= 250 ? raw : 60_000;
+}
+/** Most message ids one delivery confirmation may carry. */
+const DELIVERED_IDS_MAX = 200;
 /**
  * Per-socket floor between relayed typing events. A real keyboard produces one
  * typing_start then a typing_stop ~2.5 s later; anything faster is a flood,
@@ -131,6 +153,7 @@ export class WsHub implements WsFanout {
   private clients = new Map<number, Set<WebSocket>>();
   private meta = new WeakMap<WebSocket, ClientMeta>();
   private heartbeat: NodeJS.Timeout | null = null;
+  private recheck: NodeJS.Timeout | null = null;
   private unsubscribeRevoker: () => void;
   private unsubscribeLock: () => void;
   private unsubscribeBus: () => void;
@@ -228,6 +251,10 @@ export class WsHub implements WsFanout {
       isAlive: true,
       typingLastAt: 0,
       typingLastState: null,
+      typingPending: null,
+      typingTimer: null,
+      req,
+      rechecking: false,
     });
     // Presence counts the person's OWN sockets only: a developer's borrowed
     // (impersonated / managed-org) session is not that user being here.
@@ -267,7 +294,7 @@ export class WsHub implements WsFanout {
   private onMessage(ws: WebSocket, raw: string) {
     const m = this.meta.get(ws);
     if (!m) return;
-    let msg: { type?: string; conversationId?: unknown };
+    let msg: { type?: string; conversationId?: unknown; messageIds?: unknown };
     try {
       msg = JSON.parse(raw);
     } catch {
@@ -291,10 +318,50 @@ export class WsHub implements WsFanout {
         // so a peer is never left showing "typing…" because the stop was dropped.
         const now = Date.now();
         const stopAfterStart = !typing && m.typingLastState === true;
-        if (now - m.typingLastAt < TYPING_MIN_INTERVAL_MS && !stopAfterStart) break;
+        const wait = TYPING_MIN_INTERVAL_MS - (now - m.typingLastAt);
+        if (wait > 0 && !stopAfterStart) {
+          // Held, not dropped: the LATEST state is relayed once the floor has
+          // passed (one timer per socket, so a flood still costs one lookup
+          // per interval). Dropping it lost the indicator for a follow-up
+          // message started right after a send — the client says "typing"
+          // once and never repeats it.
+          m.typingPending = { conversationId: conversationId as number, typing };
+          if (!m.typingTimer) {
+            m.typingTimer = setTimeout(() => {
+              m.typingTimer = null;
+              const p = m.typingPending;
+              m.typingPending = null;
+              if (!p || ws.readyState !== WebSocket.OPEN) return;
+              m.typingLastAt = Date.now();
+              m.typingLastState = p.typing;
+              void this.relayTyping(m, p.conversationId, p.typing);
+            }, wait);
+            m.typingTimer.unref?.();
+          }
+          break;
+        }
+        // Relayed now: anything held is superseded by this newer state.
+        m.typingPending = null;
+        if (m.typingTimer) { clearTimeout(m.typingTimer); m.typingTimer = null; }
         m.typingLastAt = now;
         m.typingLastState = typing;
         void this.relayTyping(m, conversationId as number, typing);
+        break;
+      }
+      case "messages_delivered": {
+        // This device confirms it received these messages (it got their
+        // MESSAGE_RECEIVED frames): the sender's "Sent" becomes "Delivered".
+        // Only the person's OWN device counts — never a developer's borrowed
+        // session — and only rows that are really theirs change (storage).
+        if (m.impersonatorId != null || !Array.isArray(msg.messageIds)) break;
+        const ids = Array.from(
+          new Set(
+            (msg.messageIds as unknown[]).filter(
+              (n): n is number => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 2_147_483_647,
+            ),
+          ),
+        ).slice(0, DELIVERED_IDS_MAX);
+        if (ids.length) void recordDelivered(m.organizationId, m.userId, ids).catch(() => {});
         break;
       }
       default:
@@ -321,6 +388,7 @@ export class WsHub implements WsFanout {
     if (!m) return;
     const set = this.clients.get(m.userId);
     set?.delete(ws);
+    if (m.typingTimer) { clearTimeout(m.typingTimer); m.typingTimer = null; }
     this.meta.delete(ws);
     if (!set || set.size === 0) this.clients.delete(m.userId);
     // Offline when the person's last OWN socket closes (a borrowed socket
@@ -386,6 +454,8 @@ export class WsHub implements WsFanout {
   /** Resolve the session by replaying the session middleware on the upgrade req. */
   private async resolveSession(
     req: IncomingMessage,
+    /** A periodic re-check of an open socket: looks, never counts as activity. */
+    recheck = false,
   ): Promise<
     | { userId: number; organizationId: number; sessionId: string | null; impersonatorId: number | null }
     /** E2: the session policy ended this session; the reason is the close reason. */
@@ -417,6 +487,14 @@ export class WsHub implements WsFanout {
       /* fall through to cookie session */
     }
     return new Promise((resolve) => {
+      // A re-check replays the middleware on the SAME upgrade request:
+      // express-session skips a request that already carries a session, so
+      // the previous read is dropped first (nothing is ever saved from here —
+      // the response below is never ended, so a re-check does not extend the
+      // session's idle window either).
+      const replay = req as unknown as { session?: unknown; sessionID?: unknown };
+      delete replay.session;
+      delete replay.sessionID;
       // A real ServerResponse gives express-session the methods it wraps
       // (setHeader/end/on) without us mocking them.
       const res = new ServerResponse(req);
@@ -453,6 +531,7 @@ export class WsHub implements WsFanout {
             sid: r.sessionID ?? null,
             issuedAt: principal?.iat ?? null,
             borrowed: imp.state === "ok",
+            ...(recheck ? { touch: false } : {}),
           });
           if (decision.endedBecause) return resolve({ ended: decision.endedBecause });
           // The organization's network allow-list (server/org-security.ts)
@@ -561,6 +640,39 @@ export class WsHub implements WsFanout {
       }
     }, HEARTBEAT_MS);
     this.heartbeat.unref?.();
+    this.recheck = setInterval(() => void this.recheckSessions(), sessionRecheckMs());
+    this.recheck.unref?.();
+  }
+
+  /**
+   * Re-validate every open socket's session with the rule the upgrade used.
+   * A socket whose session no longer stands is closed exactly as a new
+   * connection from it would be refused: 4423 when locked, 1008 with the
+   * policy's reason when the session policy ended it, 1008 "unauthorized"
+   * when it is simply gone (signed out, idle-expired, account deactivated).
+   * A different person behind the same cookie (signed out, someone else
+   * signed in) is refused too. A failed check closes nothing.
+   */
+  private async recheckSessions(): Promise<void> {
+    const sockets: WebSocket[] = [];
+    for (const set of this.clients.values()) for (const ws of set) sockets.push(ws);
+    for (const ws of sockets) {
+      const m = this.meta.get(ws);
+      if (!m || m.rechecking || ws.readyState !== WebSocket.OPEN) continue;
+      m.rechecking = true;
+      try {
+        const now = await this.resolveSession(m.req, true);
+        if (!this.meta.has(ws) || ws.readyState !== WebSocket.OPEN) continue;
+        if (now === "locked") ws.close(APP_LOCK_CLOSE_CODE, "session_locked");
+        else if (!now) ws.close(1008, "unauthorized");
+        else if ("ended" in now) ws.close(1008, now.ended === "max_concurrent" ? "session_evicted" : "session_expired");
+        else if (now.userId !== m.userId) ws.close(1008, "unauthorized");
+      } catch {
+        /* could not check (a database blip): the socket stays, checked again next time */
+      } finally {
+        m.rechecking = false;
+      }
+    }
   }
 
   // ── WsFanout ───────────────────────────────────────────────────────────────
@@ -628,6 +740,7 @@ export class WsHub implements WsFanout {
 
   close() {
     if (this.heartbeat) clearInterval(this.heartbeat);
+    if (this.recheck) clearInterval(this.recheck);
     this.unsubscribeRevoker();
     this.unsubscribeLock();
     this.unsubscribeBus();

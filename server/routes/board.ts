@@ -1,10 +1,10 @@
 import type { Express } from "express";
-import { createConsultSchema, updateConsultSchema, type PatientConsult } from "@shared/schema";
+import { createConsultSchema, updateConsultSchema } from "@shared/schema";
 import { appendAudit, logPhiAccess } from "../audit.js";
 import { parseId } from "../params.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
 import { isModuleEnabled } from "../modules.js";
-import { notificationDeps } from "../services/notifications.js";
+import { cancelConsult, consultTimings, markConsultSeen, requestConsults, servicePhones, updateConsult } from "../services/consults.js";
 import { storage } from "../storage.js";
 
 /**
@@ -39,10 +39,8 @@ export function registerBoardRoutes(app: Express) {
       // Specialty pills (deduped) for the column, plus per-consultant detail rows
       // so the UI can show WHO was consulted and who accepted / declined.
       const consultsByPatient = new Map<number, string[]>();
-      const consultDetailByPatient = new Map<
-        number,
-        Array<{ id: number; specialty: string; consultantUserId: number | null; name: string | null; credential: string | null; status: string; respondedAt: Date | null; requestedAt: Date | null }>
-      >();
+      const phones = await servicePhones(storage(), me.organizationId);
+      const consultDetailByPatient = new Map<number, Array<Record<string, unknown>>>();
       for (const c of consults) {
         const arr = consultsByPatient.get(c.patientId) ?? [];
         if (arr.indexOf(c.specialty) < 0) arr.push(c.specialty);
@@ -56,8 +54,21 @@ export function registerBoardRoutes(app: Express) {
           name: u?.displayName ?? c.consultantName ?? null,
           credential: u?.credential ?? null,
           status: c.status,
+          // Was anybody actually told? A consult nobody was alerted for is a
+          // different thing from one waiting on a consultant.
+          delivery: c.consultantUserId == null ? "not_alerted" : c.delivery,
+          servicePhone: (c.serviceId && phones.byId.get(c.serviceId)) || phones.byName.get(c.specialty.trim().toLowerCase()) || null,
+          urgency: c.urgency,
+          requestedByUserId: c.requestedByUserId ?? null,
+          requestedBy: c.requestedByUserId != null ? userById.get(c.requestedByUserId)?.displayName ?? null : null,
+          // Set when it went to a covering provider: who they cover.
+          coverFor: c.coverForUserId != null ? userById.get(c.coverForUserId)?.displayName ?? null : null,
+          declineReason: c.declineReason ?? null,
+          acknowledgedAt: c.acknowledgedAt ?? null,
           respondedAt: c.respondedAt ?? null,
           requestedAt: c.createdAt ?? null,
+          realertedAt: c.realertedAt ?? null,
+          escalatedAt: c.escalatedAt ?? null,
         });
         consultDetailByPatient.set(c.patientId, det);
       }
@@ -70,7 +81,8 @@ export function registerBoardRoutes(app: Express) {
         if (p.status === "discharged") continue;
         const a = latest.get(p.id);
         let responsible = null;
-        let status = a?.status ?? "waiting";
+        // A consult without an admission is not an admission waiting for a hospitalist.
+        let status: string = a?.status ?? (p.consultOnly ? "consult_only" : "waiting");
 
         if (a && a.status === "accepted") {
           const h = hById.get(a.hospitalistId);
@@ -116,6 +128,7 @@ export function registerBoardRoutes(app: Express) {
             dateOfBirth: identityOn ? p.dateOfBirth : null,
             mrn: identityOn ? p.mrn : null,
             source: p.source,
+            consultOnly: p.consultOnly === true,
             escalatedAt: p.escalatedAt,
             bedUnit: p.bedUnit,
             bedReadyAt: p.bedReadyAt,
@@ -188,229 +201,47 @@ export function registerBoardRoutes(app: Express) {
     requireRole("er_doctor", "er_director", "hospitalist", "director"),
     async (req, res) => {
       const me = currentUser(req);
-      const patientId = Number(req.params.id);
+      const patientId = parseId(req.params.id);
+      if (patientId === null) return res.status(404).json({ error: "not_found" });
       const parsed = createConsultSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "validation_error" });
-      const patient = await storage().getPatient(me.organizationId, patientId);
-      if (!patient) return res.status(404).json({ error: "not_found" });
-
-      // A named consultant must be an ACTIVE account of THIS org: a userId
-      // from another tenant (or a deactivated one) is refused, never stored
-      // or alerted (A.CON clinical #19/#20).
-      const namedIds = new Set<number>();
-      if (parsed.data.consultantUserId != null) namedIds.add(parsed.data.consultantUserId);
-      for (const t of parsed.data.consultants ?? []) if (t.userId != null) namedIds.add(t.userId);
-      // Nobody consults themselves: an accepted consultant joins the patient's
-      // care-team thread, so a self-addressed consult would be a way to read
-      // a thread the caller was never added to.
-      if (namedIds.has(me.id)) return res.status(400).json({ error: "cannot_consult_self" });
-      for (const id of namedIds) {
-        const u = await storage().getUser(me.organizationId, id);
-        if (!u || u.disabledAt) return res.status(400).json({ error: "unknown_consultant" });
-      }
-
-      // Record WHO is being consulted, each as its own row, so we can track who
-      // accepts and who doesn't. Priority: an explicit team (the consult service's
-      // on-call + members, by name); then a single pinned user; then a fan-out to
-      // hospitalists sharing the specialty; finally a named placeholder.
-      const spec = parsed.data.specialty.trim().toLowerCase();
-      const existing = await storage().listConsultsForPatient(me.organizationId, patientId);
-      const sameSpec = (c: PatientConsult) => (c.specialty || "").trim().toLowerCase() === spec;
-      const haveUid = new Set(existing.filter(sameSpec).map((c) => c.consultantUserId).filter(Boolean));
-      const haveName = new Set(existing.filter(sameSpec).map((c) => (c.consultantName || "").toLowerCase()).filter(Boolean));
-
-      let created: PatientConsult[];
-      if (Array.isArray(parsed.data.consultants) && parsed.data.consultants.length) {
-        const targets = parsed.data.consultants.filter(
-          (t) => !(t.userId && haveUid.has(t.userId)) && !haveName.has(t.name.trim().toLowerCase()),
-        );
-        created = await Promise.all(
-          targets.map((t) =>
-            storage().createConsult({
-              organizationId: me.organizationId, patientId,
-              specialty: parsed.data.specialty,
-              consultantUserId: t.userId ?? null,
-              consultantName: t.name,
-              status: "requested",
-            }),
-          ),
-        );
-      } else if (parsed.data.consultantUserId != null) {
-        created = haveUid.has(parsed.data.consultantUserId) ? [] : [
-          await storage().createConsult({
-            organizationId: me.organizationId, patientId,
-            specialty: parsed.data.specialty,
-            consultantUserId: parsed.data.consultantUserId,
-            status: "requested",
-          }),
-        ];
-      } else {
-        const hosps = await storage().listHospitalists(me.organizationId);
-        const users = await storage().listUsers(me.organizationId);
-        const nameById = new Map(users.map((u) => [u.id, u.displayName]));
-        const targets = hosps
-          .filter((h) => (h.specialty || "").trim().toLowerCase() === spec)
-          .filter((h) => !haveUid.has(h.userId));
-        if (targets.length) {
-          created = await Promise.all(
-            targets.map((h) =>
-              storage().createConsult({
-                organizationId: me.organizationId, patientId,
-                specialty: parsed.data.specialty,
-                consultantUserId: h.userId,
-                consultantName: nameById.get(h.userId) ?? null,
-                status: "requested",
-              }),
-            ),
-          );
-        } else if (!existing.some(sameSpec)) {
-          created = [
-            await storage().createConsult({
-              organizationId: me.organizationId, patientId,
-              specialty: parsed.data.specialty, consultantUserId: null,
-              consultantName: parsed.data.specialty + " on-call", status: "requested",
-            }),
-          ];
-        } else {
-          created = [];
-        }
-      }
-      // A NAMED consultant replaces that specialty's unassigned on-call
-      // placeholder ("<Specialty> on-call", no account, not yet answered) —
-      // the specific provider is the consult, not a second line beside it.
-      const namedNow = created.some((c) => c.consultantUserId != null || (c.consultantName && !/ on-call$/i.test(c.consultantName)));
-      if (namedNow) {
-        for (const c of existing) {
-          if (sameSpec(c) && c.consultantUserId == null && c.status === "requested" && (!c.consultantName || /on-call$/i.test(c.consultantName))) {
-            await storage().deleteConsult(me.organizationId, c.id);
-          }
-        }
-      }
-      notificationDeps().ws.broadcast(me.organizationId, {
-        type: "CONSULT_UPDATED",
-        patientId,
-      });
-      // Alert every consultant who HAS an account (A.CON clinical #23): a
-      // live in-app frame plus a content-free push wake-up (the push
-      // transport honours the org's integration.push switch). Ids only — no
-      // specialty, initials or room leave in either. A placeholder ("<Spec>
-      // on-call", or a name with no account) alerts nobody; the requester's
-      // screen says so from these rows (consultantUserId null).
-      const alerted = [...new Set(created.map((c) => c.consultantUserId).filter((id): id is number => id != null && id !== me.id))];
-      if (alerted.length) {
-        try {
-          notificationDeps().ws.sendToUsers(alerted, {
-            type: "CONSULT_REQUESTED",
-            patientId,
-            consultIds: created.map((c) => c.id),
-          });
-        } catch (err) {
-          console.error("[consult] ws alert failed", err);
-        }
-        for (const userId of alerted) {
-          try {
-            await notificationDeps().push.send(userId, { title: "New consult request" });
-          } catch (err) {
-            console.error("[consult] push failed", err);
-          }
-        }
-      }
-      if (created.length) {
-        await appendAudit({
-          organizationId: me.organizationId,
-          userId: me.id,
-          action: "consult.request",
-          resourceType: "patient",
-          resourceId: patientId,
-          details: { created: created.length, alerted: alerted.length },
-          riskLevel: "low",
-        });
-      }
-      res.status(201).json(created);
+      // The SERVER decides who is alerted (services/consults.ts): the
+      // service's on-call consultant as of now, or the physician the caller
+      // chose — redirected to a named cover when that person is off shift.
+      // The answer is what happened: one row per person, each saying whether
+      // anybody was actually alerted ("delivery"). Nothing new to send is a
+      // 409, never a 201 with an empty list.
+      const out = await requestConsults(storage(), me, patientId, parsed.data);
+      if (!out.ok) return res.status(out.status).json({ error: out.error, ...(out.extra ?? {}) });
+      res.status(201).json(out.value);
     },
   );
 
-  // Recording a consult's answer. Same audience as reading and requesting
-  // one — the clinical roles; a consultant without an account can't answer in
-  // the app, so the requester's side records it for them, and the audit row
-  // says whether the person recording it was the named consultant. A
-  // re-pointed consultant must be an ACTIVE account of this org, exactly as
-  // at request time (never another tenant's id, never a deactivated one).
+  // Recording a consult's answer — acknowledged ("will call / see"), accepted
+  // or declined (optionally with a short reason) — is the addressed
+  // consultant's alone. Re-pointing one at another person is the requester's
+  // or a director's; the new consultant is alerted and the previous one told.
+  // The requester is told of every change (services/consults.ts).
   app.patch(
     "/api/consults/:id",
     requireAuth,
     requireRole("hospitalist", "er_doctor", "er_director", "director"),
     async (req, res) => {
-    const me = currentUser(req);
-    const id = parseId(req.params.id);
-    if (id === null) return res.status(404).json({ error: "not_found" });
-    const parsed = updateConsultSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "validation_error" });
-    const before = await storage().getConsult(me.organizationId, id);
-    if (!before) return res.status(404).json({ error: "not_found" });
-    const repoint = parsed.data.consultantUserId !== undefined && parsed.data.consultantUserId !== before.consultantUserId;
-    if (parsed.data.consultantUserId !== undefined) {
-      if (repoint && parsed.data.consultantUserId === me.id) return res.status(400).json({ error: "cannot_consult_self" });
-      const u = await storage().getUser(me.organizationId, parsed.data.consultantUserId);
-      if (!u || u.disabledAt) return res.status(400).json({ error: "unknown_consultant" });
-      // Re-pointing and answering are different acts by different people.
-      if (repoint && parsed.data.status !== undefined) return res.status(400).json({ error: "validation_error" });
-    }
-    const responded = parsed.data.status === "accepted" || parsed.data.status === "declined";
-    // Every status change is the consultant's (or, to close out a consult,
-    // a director's): nobody else may mark a consult active or closed.
-    if (parsed.data.status !== undefined && !responded && before.consultantUserId !== me.id && me.role !== "director") {
-      return res.status(403).json({ error: "only_consultant_can_answer" });
-    }
-    // The ANSWER is the consultant's alone. Whoever requested a consult — an
-    // ER physician, a director, anyone — can add, re-point or remove one,
-    // but accepting or declining for the consultant would put an answer on
-    // the chart that nobody gave. Only the account the consult is addressed
-    // to may accept or decline it (they answer from "Consult requests for
-    // you"); a consult with no account behind it stays requested until it is
-    // removed or re-pointed at someone who can answer.
-    if (responded && before.consultantUserId !== me.id) {
-      return res.status(403).json({ error: "only_consultant_can_answer" });
-    }
-    const updated = await storage().updateConsult(me.organizationId, id, {
-      ...(parsed.data.status ? { status: parsed.data.status } : {}),
-      ...(responded ? { respondedAt: new Date() } : {}),
-      ...(parsed.data.consultantUserId !== undefined
-        ? { consultantUserId: parsed.data.consultantUserId }
-        : {}),
-      // A re-pointed consult is a NEW request to a different person: the
-      // previous consultant's answer does not carry over to them.
-      ...(repoint ? { status: "requested" as const, respondedAt: null } : {}),
-    });
-    if (!updated) return res.status(404).json({ error: "not_found" });
-    if (parsed.data.status !== undefined || parsed.data.consultantUserId !== undefined) {
-      // Ids and states only — no specialty, no patient text.
-      await appendAudit({
-        organizationId: me.organizationId,
-        userId: me.id,
-        action: "consult.update",
-        resourceType: "patient",
-        resourceId: before.patientId,
-        details: {
-          consultId: id,
-          ...(parsed.data.status !== undefined ? { from: before.status, to: parsed.data.status } : {}),
-          ...(parsed.data.consultantUserId !== undefined ? { consultantUserId: parsed.data.consultantUserId } : {}),
-          byNamedConsultant: before.consultantUserId != null && before.consultantUserId === me.id,
-        },
-        riskLevel: "low",
-      });
-    }
-    notificationDeps().ws.broadcast(me.organizationId, {
-      type: "CONSULT_UPDATED",
-      consult: updated,
-    });
-    res.json(updated);
+      const me = currentUser(req);
+      const id = parseId(req.params.id);
+      if (id === null) return res.status(404).json({ error: "not_found" });
+      const parsed = updateConsultSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: "validation_error" });
+      const out = await updateConsult(storage(), me, id, parsed.data);
+      if (!out.ok) return res.status(out.status).json({ error: out.error, ...(out.extra ?? {}) });
+      res.json(out.value);
     },
   );
 
   // The caller's own open consult requests — what they are being asked to
   // answer, on any patient (they need not be on that patient's care team, so
-  // the board alone would not show it to them). PHI read: logged.
+  // the board alone would not show it to them): who asked, how urgent, why,
+  // the number to call back and since when it has waited. PHI read: logged.
   app.get(
     "/api/consults/mine",
     requireAuth,
@@ -421,15 +252,78 @@ export function registerBoardRoutes(app: Express) {
       if (rows.length) await logPhiAccess(req, "consult-requests");
       const users = rows.length ? await storage().listUsers(me.organizationId) : [];
       const nameOf = new Map(users.map((u) => [u.id, u.displayName]));
-      res.json(rows.map((r) => ({ ...r, admittedBy: r.erDoctorId != null ? nameOf.get(r.erDoctorId) ?? null : null })));
+      res.json(rows.map((r) => ({
+        ...r,
+        admittedBy: r.erDoctorId != null ? nameOf.get(r.erDoctorId) ?? null : null,
+        requestedBy: r.requestedByUserId != null ? nameOf.get(r.requestedByUserId) ?? null : null,
+        coverFor: r.coverForUserId != null ? nameOf.get(r.coverForUserId) ?? null : null,
+      })));
     },
   );
 
-  // Cancel one consult request (the wrong service or person was picked, or it
-  // is no longer needed). Every clinical role may cancel — the ER physician
-  // and the hospitalist who asked for it included — but nobody accepts or
-  // declines for the consultant (PATCH above). Audited with ids and states,
-  // never the specialty or any patient text.
+  // The consults the caller ASKED for that are still open or carry a change
+  // they have not yet seen (answered, declined, cancelled, re-pointed, no
+  // answer, nobody alerted) — the lasting marker on the requester's screen.
+  app.get(
+    "/api/consults/sent",
+    requireAuth,
+    requireRole("hospitalist", "er_doctor", "er_director", "director"),
+    async (req, res) => {
+      const me = currentUser(req);
+      const rows = await storage().listConsultsRequestedBy(me.organizationId, me.id);
+      if (rows.length) await logPhiAccess(req, "consult-requests-sent");
+      const users = rows.length ? await storage().listUsers(me.organizationId) : [];
+      const nameOf = new Map(users.map((u) => [u.id, u.displayName]));
+      const phones = rows.length ? await servicePhones(storage(), me.organizationId) : null;
+      const timings = await consultTimings(storage(), me.organizationId);
+      res.json({
+        timings,
+        consults: rows.map(({ consult: c, initials, roomNumber }) => ({
+          id: c.id,
+          patientId: c.patientId,
+          initials,
+          roomNumber,
+          specialty: c.specialty,
+          status: c.status,
+          delivery: c.delivery,
+          urgency: c.urgency,
+          consultantUserId: c.consultantUserId,
+          consultant: (c.consultantUserId != null ? nameOf.get(c.consultantUserId) : null) ?? c.consultantName ?? null,
+          coverFor: c.coverForUserId != null ? nameOf.get(c.coverForUserId) ?? null : null,
+          declineReason: c.declineReason,
+          createdAt: c.createdAt,
+          acknowledgedAt: c.acknowledgedAt,
+          respondedAt: c.respondedAt,
+          realertedAt: c.realertedAt,
+          escalatedAt: c.escalatedAt,
+          closedBy: c.closedByUserId != null ? nameOf.get(c.closedByUserId) ?? null : null,
+          notice: c.requesterNotice,
+          servicePhone: (c.serviceId && phones?.byId.get(c.serviceId)) || phones?.byName.get(c.specialty.trim().toLowerCase()) || null,
+        })),
+      });
+    },
+  );
+
+  // "I've seen it": clears the lasting marker on one of the caller's own requests.
+  app.post(
+    "/api/consults/:id/seen",
+    requireAuth,
+    requireRole("hospitalist", "er_doctor", "er_director", "director"),
+    async (req, res) => {
+      const me = currentUser(req);
+      const id = parseId(req.params.id);
+      if (id === null) return res.status(404).json({ error: "not_found" });
+      const out = await markConsultSeen(storage(), me, id);
+      if (!out.ok) return res.status(out.status).json({ error: out.error });
+      res.json(out.value);
+    },
+  );
+
+  // Withdraw one consult request (the wrong service or person was picked, or
+  // it is no longer needed): whoever asked for it, or a director / ER
+  // director — not a bystander, and not the consultant (who declines, so the
+  // requester gets an answer). The consultant is told it was withdrawn; the
+  // row is kept as "cancelled". Audited with ids and states only.
   app.delete(
     "/api/consults/:id",
     requireAuth,
@@ -438,19 +332,9 @@ export function registerBoardRoutes(app: Express) {
       const me = currentUser(req);
       const id = parseId(req.params.id);
       if (id === null) return res.status(404).json({ error: "not_found" });
-      const removed = await storage().deleteConsult(me.organizationId, id);
-      if (!removed) return res.status(404).json({ error: "not_found" });
-      await appendAudit({
-        organizationId: me.organizationId,
-        userId: me.id,
-        action: "consult.remove",
-        resourceType: "patient",
-        resourceId: removed.patientId,
-        details: { consultId: id, status: removed.status, hadAccount: removed.consultantUserId != null },
-        riskLevel: "medium",
-      });
-      notificationDeps().ws.broadcast(me.organizationId, { type: "CONSULT_UPDATED", patientId: removed.patientId });
-      res.json({ ok: true, id });
+      const out = await cancelConsult(storage(), me, id);
+      if (!out.ok) return res.status(out.status).json({ error: out.error });
+      res.json(out.value);
     },
   );
 }

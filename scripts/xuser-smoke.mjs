@@ -148,9 +148,12 @@ rec("invalid priority is rejected (400)", bad.status === 400, "status=" + bad.st
     // The role label is the CALLER's addressing context, not a shared title
     // (A.CON-MIN-15): a direct thread is served with name null — each side
     // falls back to the other person's name — and the label as addressedAs.
-    rec("on-call conversation carries the role as addressedAs, not as a shared name",
-      !!roleConvo && roleConvo.name === null && roleConvo.addressedAs === "On-call Cardiology",
-      "name=" + (roleConvo && roleConvo.name) + " addressedAs=" + (roleConvo && roleConvo.addressedAs));
+    // One direct thread per pair: ER ↔ Chen already have one (above), so
+    // addressing Chen through a role returns THAT thread — never a second,
+    // split history — and still never a shared role title.
+    rec("on-call conversation reuses the pair's existing direct thread (no duplicate, no shared role name)",
+      !!roleConvo && roleConvo.id === convo.id && roleConvo.name === null,
+      "id=" + (roleConvo && roleConvo.id) + " existing=" + (convo && convo.id) + " name=" + (roleConvo && roleConvo.name));
     const chenView = ((await chen.f("/api/messaging/conversations")).json || []).find((c) => roleConvo && c.id === roleConvo.id);
     rec("the on-call holder never sees a thread titled after the role", !!chenView && chenView.name === null,
       "name=" + (chenView && chenView.name));

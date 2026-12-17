@@ -15,6 +15,7 @@ import {
   renameLegacyDemoNames,
   ensureDemoStaff,
   ensureDemoBoard,
+  ensureDemoConsultServices,
   isSyntheticDataMode,
   seed,
 } from "./seed.js";
@@ -130,6 +131,8 @@ async function main() {
         if (demoOrg) {
           const added = await ensureDemoBoard(storage, demoOrg.id);
           if (added) console.log(`[db] demo board: ${added} invented patients placed behind the seeded census numbers.`);
+          const svc = await ensureDemoConsultServices(storage, demoOrg.id);
+          if (svc) console.log(`[db] demo consult services: ${svc} added, each with an on-call who has an account.`);
         }
         // Idempotently provision the two isolated demo tenants (HOSP + ER).
         await ensureDemoTenants(storage);

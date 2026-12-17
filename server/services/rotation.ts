@@ -11,6 +11,13 @@ export interface SelectOptions {
    * provider. Falls back to including them if they're the only option.
    */
   excludeHospitalistId?: number;
+  /**
+   * Everyone already asked about THIS request (declined or timed out). They
+   * are all skipped while anybody else is eligible, so a patient does not
+   * bounce between the same two providers; once the pool is exhausted the
+   * request goes round again (still skipping `excludeHospitalistId` first).
+   */
+  excludeHospitalistIds?: number[];
 }
 
 /**
@@ -169,6 +176,7 @@ function eligibleFrom(
 ): Hospitalist[] {
   return pool.filter((h) => {
     if (applyExclude && opts.excludeHospitalistId === h.id) return false;
+    if (applyExclude && opts.excludeHospitalistIds && opts.excludeHospitalistIds.includes(h.id)) return false;
     if (opts.specialty && h.specialty && opts.specialty !== h.specialty) {
       // specialty is a soft filter: only exclude when both are set and differ
       return false;
@@ -197,7 +205,12 @@ function eligibleWithoutRelief(pool: Hospitalist[], opts: SelectOptions): Hospit
   // Re-offer BEFORE relief: when the only reason nobody is eligible is that we
   // excluded the previous provider, offer the patient to them again. Raising
   // caps here would inflate a lone provider's cap on every decline and expiry.
-  if (eligible.length === 0 && opts.excludeHospitalistId) {
+  // Everybody has been asked once: go round again, still skipping whoever
+  // was asked LAST when there is anyone else.
+  if (eligible.length === 0 && opts.excludeHospitalistIds && opts.excludeHospitalistIds.length) {
+    eligible = eligibleFrom(pool, { ...general, excludeHospitalistIds: undefined }, true);
+  }
+  if (eligible.length === 0 && (opts.excludeHospitalistId || (opts.excludeHospitalistIds && opts.excludeHospitalistIds.length))) {
     eligible = eligibleFrom(pool, general, false);
   }
   return eligible;

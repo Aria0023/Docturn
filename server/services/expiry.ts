@@ -1,10 +1,12 @@
 import { appendAudit } from "../audit.js";
 import { storage } from "../storage.js";
 import { runExpirySweep } from "./assignments.js";
+import { runConsultSweep } from "./consults.js";
 import { startLeasedInterval, type LeasedTimer } from "./job-leases.js";
 
 /**
- * Background sweep that expires overdue pending assignments and reroutes them.
+ * Background sweep that expires overdue pending assignments and reroutes them,
+ * and chases consult requests nobody has answered.
  * Server-authoritative: the client never computes the next provider. Each
  * tick claims the "expiry" job lease first (services/job-leases.ts), so with
  * several instances only one runs it.
@@ -13,9 +15,13 @@ let timer: LeasedTimer | null = null;
 
 export function startExpiryLoop(intervalMs = 15_000) {
   if (timer) return;
-  timer = startLeasedInterval("expiry", intervalMs, () =>
-    runExpirySweep(storage()).catch((err) => console.error("[expiry] sweep failed", err)),
-  );
+  timer = startLeasedInterval("expiry", intervalMs, async () => {
+    await runExpirySweep(storage()).catch((err) => console.error("[expiry] sweep failed", err));
+    // Same lease, same tick: unanswered CONSULTS are chased exactly like
+    // unanswered admissions (re-alert the consultant, then tell the requester
+    // and the directors) — see services/consults.ts.
+    await runConsultSweep(storage()).catch((err) => console.error("[expiry] consult sweep failed", (err as Error).message));
+  });
 }
 
 export function stopExpiryLoop() {

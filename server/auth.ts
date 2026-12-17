@@ -19,7 +19,7 @@ import { checkSeatAvailability, seatRefusalBody } from "./billing/entitlements.j
 import { getModules, isModuleEnabled } from "./modules.js";
 import { normalizeUsername, usernameKey } from "./usernames.js";
 import { REGISTER_RATE_LIMIT, RATE_LIMIT_RESPONSE, SESSION_POLICY, clientIpKey, getRateLimitState } from "./config.js";
-import { idleMinutesFor, idleWindowMsOf } from "./session-policy.js";
+import { idleMinutesFor, idleWindowMsOf, sidHashOf } from "./session-policy.js";
 import {
   clientIp,
   mfaScopeFor,
@@ -945,7 +945,9 @@ export type SessionRevocation =
         /** E2: this person's "sign out everywhere". */
         | "sign_out_everywhere"
         /** The operator suspended this person's organization. */
-        | "organization_suspended";
+        | "organization_suspended"
+        /** This ONE session signed out (always with onlySidHash). */
+        | "signed_out";
     }
   | {
       /** Every session of every user ("Sign out all"). */
@@ -1784,9 +1786,24 @@ export function registerAuthRoutes(app: Express) {
   });
 
   app.post("/api/logout", (req, res, next) => {
+    // Captured BEFORE the session is destroyed: signing out must also end this
+    // session's live transports. Its sockets (this tab and every other tab of
+    // the same browser session) are closed with 1008 "signed_out" on every
+    // instance, so nothing is pushed to a signed-out browser and the other
+    // tabs drop to the sign-in screen. Other sessions of the same person (a
+    // phone, another browser) are untouched.
+    const principal = parseSessionPrincipal(
+      (req.session as unknown as { passport?: { user?: unknown } } | undefined)?.passport?.user,
+    );
+    const sid = req.sessionID;
     req.logout((err) => {
       if (err) return next(err);
-      req.session.destroy(() => res.status(204).end());
+      req.session.destroy(() => {
+        if (principal && sid) {
+          revokeSessions({ userId: principal.id, onlySidHash: sidHashOf(sid), reason: "signed_out" });
+        }
+        res.status(204).end();
+      });
     });
   });
 

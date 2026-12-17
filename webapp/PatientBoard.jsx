@@ -47,6 +47,8 @@ const BOARD_STATUS = {
   admitted:    { status: "accepted", label: "Admitted" },
   pending:     { status: "pending",  label: "Awaiting accept" },
   waiting:     { status: "offline",  label: "Not routed" },
+  // A consult without an admission: nobody is being asked to admit them.
+  consult_only: { status: "offline", label: "Consult only" },
   rejected:    { status: "declined", label: "Declined" },
   declined:    { status: "declined", label: "Declined" },
   expired:     { status: "expired",  label: "Expired" },
@@ -151,6 +153,14 @@ function BoardCustomize({ modules, onSetModule, onClose }) {
 // reassign control. Shared by the desktop table and the mobile card so the two
 // layouts can never drift apart.
 function ResponsibleCell({ p, providers, canEdit, onReassign }) {
+  // A consult without an admission: nobody is being asked to admit them.
+  if (p.status === "consult_only") {
+    return (
+      <span data-consult-only style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, color: "var(--muted-foreground)", fontWeight: 600 }}>
+        <Icon name="stethoscope" size={14} />Consult only — no admission requested
+      </span>
+    );
+  }
   const pendingish = (p.status === "pending" || p.status === "waiting" || p.status === "rejected" || p.status === "declined" || p.status === "expired" || p.status === "cancelled" || p.status === "unrouted");
   if (pendingish) {
     const declined = p.status === "rejected" || p.status === "declined" || p.status === "expired" || p.status === "cancelled";
@@ -181,11 +191,11 @@ function ResponsibleCell({ p, providers, canEdit, onReassign }) {
 
 // "Consultants" — who was consulted, their accept/decline state, and (for
 // editors) the add-consult control. Shared by the table and the mobile card.
-function ConsultantsCell({ p, onAddConsult, onRespondConsult, canAnswerConsult, onRemoveConsult, consultServices }) {
+function ConsultantsCell({ p, onAddConsult, onRespondConsult, canAnswerConsult, onRemoveConsult, removeAnyConsult, consultServices }) {
   return (
     <React.Fragment>
       {(p.consultDetails && p.consultDetails.length)
-        ? <ConsultRoster details={p.consultDetails} onRespond={onRespondConsult} canAnswer={canAnswerConsult} onRemove={onRemoveConsult} />
+        ? <ConsultRoster details={p.consultDetails} onRespond={onRespondConsult} canAnswer={canAnswerConsult} onRemove={onRemoveConsult} removeAny={removeAnyConsult} />
         : ((p.consultants || []).length === 0 && !onAddConsult
           ? <span style={{ fontSize: 13, color: "var(--muted-foreground)" }}>—</span>
           : <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>{(p.consultants || []).map((c) => {
@@ -193,7 +203,7 @@ function ConsultantsCell({ p, onAddConsult, onRespondConsult, canAnswerConsult, 
               return <SpecialtyTag key={nm} name={nm} size="sm" />;
             })}</div>)}
       {onAddConsult && p.patientId != null && (
-        <ConsultAdd services={consultServices} onPick={(spec) => onAddConsult(p.patientId, spec)} />
+        <ConsultAdd services={consultServices} onPick={(spec, d) => onAddConsult(p.patientId, spec, d)} />
       )}
     </React.Fragment>
   );
@@ -201,7 +211,7 @@ function ConsultantsCell({ p, onAddConsult, onRespondConsult, canAnswerConsult, 
 
 // A single stacked patient card for phones — the same data and controls as one
 // table row, laid out vertically so nothing needs a 1080px horizontal scroll.
-function BoardPatientCard({ p, i, providers, canEdit, onReassign, onUpdate, onRemove, onAddConsult, onRespondConsult, canAnswerConsult, onRemoveConsult, consultServices }) {
+function BoardPatientCard({ p, i, providers, canEdit, onReassign, onUpdate, onRemove, onAddConsult, onRespondConsult, canAnswerConsult, onRemoveConsult, removeAnyConsult, consultServices }) {
   const bs = boardStatusOf(p.status);
   const canThread = p.patientId != null && patientThreadsOn();
   const Label = ({ children }) => (
@@ -254,7 +264,7 @@ function BoardPatientCard({ p, i, providers, canEdit, onReassign, onUpdate, onRe
       <div style={{ marginTop: 12 }}>
         <Label>Consultants</Label>
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 6 }}>
-          <ConsultantsCell p={p} onAddConsult={onAddConsult} onRespondConsult={onRespondConsult} canAnswerConsult={canAnswerConsult} onRemoveConsult={onRemoveConsult} consultServices={consultServices} />
+          <ConsultantsCell p={p} onAddConsult={onAddConsult} onRespondConsult={onRespondConsult} canAnswerConsult={canAnswerConsult} onRemoveConsult={onRemoveConsult} removeAnyConsult={removeAnyConsult} consultServices={consultServices} />
         </div>
       </div>
 
@@ -280,14 +290,21 @@ function BoardPatientCard({ p, i, providers, canEdit, onReassign, onUpdate, onRe
   );
 }
 
-function PatientBoard({ patients, role, providers = [], modules, canCustomize, onSetModule, onReassign, onUpdate, onAdd, onRemove, onPurge, onAddConsult, onRespondConsult, onRemoveConsult: removeConsultProp, consultServices }) {
+function PatientBoard({ patients, role, providers = [], modules, canCustomize, onSetModule, onReassign, onUpdate, onAdd, onRemove, onPurge, onAddConsult: addConsultProp, onRespondConsult, onRemoveConsult: removeConsultProp, consultServices }) {
   const isMobile = useIsMobile();
   // The server's consult rules (server/routes/board.ts), mirrored so no control
   // is offered that it refuses: a hospitalist director adds and removes
   // consults but does not answer one for the specialist — unless it was
   // addressed to them. Removing is the board editors' (director, ER director).
   const canAnswerConsult = undefined; // ConsultRoster: only the consultant answers
-  const onRemoveConsult = (role === "director" || role === "er_director" || role === "er_doctor" || role === "hospitalist") ? removeConsultProp : undefined;
+  // Cancelling: one's OWN request (ConsultRoster checks requestedByMe), or
+  // any consult for a director / ER director — as the server enforces.
+  const clinical = role === "director" || role === "er_director" || role === "er_doctor" || role === "hospitalist";
+  const onRemoveConsult = clinical ? removeConsultProp : undefined;
+  const removeAnyConsult = role === "director" || role === "er_director";
+  // "+ Consult" only for the roles the server accepts a request from: a
+  // nurse (staff) reads the board and changes nothing.
+  const onAddConsult = clinical ? addConsultProp : undefined;
   const [query, setQuery] = React.useState("");
   const [dept, setDept] = React.useState("ALL");
   const [adding, setAdding] = React.useState(false);
@@ -328,7 +345,8 @@ function PatientBoard({ patients, role, providers = [], modules, canCustomize, o
   const boardRow = { display: "grid", gridTemplateColumns: boardCols, alignItems: "center", columnGap: 12 };
 
   const tiles = [
-    ["admissions",  "Admissions", patients.length, "layout-list", "blue"],
+    // A consult-only patient is on the board but is not an admission.
+    ["admissions",  "Admissions", patients.filter((p) => p.status !== "consult_only").length, "layout-list", "blue"],
     ["accepted",    "Accepted", accepted, "check-circle-2", "emerald"],
     ["awaiting",    "Awaiting acceptance", awaiting, "clock", "amber"],
     ["consultants", "With consultants", withConsult, "users-round", "slate"],
@@ -414,7 +432,7 @@ function PatientBoard({ patients, role, providers = [], modules, canCustomize, o
           {rows.map((p, i) => (
             <BoardPatientCard key={p.id || i} p={p} i={i} providers={providers} canEdit={canEdit}
               onReassign={onReassign} onUpdate={onUpdate} onRemove={onRemove}
-              onAddConsult={onAddConsult} onRespondConsult={onRespondConsult} canAnswerConsult={canAnswerConsult} onRemoveConsult={onRemoveConsult} consultServices={consultServices} />
+              onAddConsult={onAddConsult} onRespondConsult={onRespondConsult} canAnswerConsult={canAnswerConsult} onRemoveConsult={onRemoveConsult} removeAnyConsult={removeAnyConsult} consultServices={consultServices} />
           ))}
           {rows.length === 0 && (
             <div style={{ padding: 30, textAlign: "center", fontSize: 13, color: "var(--muted-foreground)" }}>No patients match your filter.</div>
@@ -462,7 +480,7 @@ function PatientBoard({ patients, role, providers = [], modules, canCustomize, o
               </div>
               {/* Consultants — who was consulted + who accepted/declined */}
               <div style={{ minWidth: 0, display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 6 }}>
-                <ConsultantsCell p={p} onAddConsult={onAddConsult} onRespondConsult={onRespondConsult} canAnswerConsult={canAnswerConsult} onRemoveConsult={onRemoveConsult} consultServices={consultServices} />
+                <ConsultantsCell p={p} onAddConsult={onAddConsult} onRespondConsult={onRespondConsult} canAnswerConsult={canAnswerConsult} onRemoveConsult={onRemoveConsult} removeAnyConsult={removeAnyConsult} consultServices={consultServices} />
               </div>
               {/* Admitted by */}
               <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: 8 }}>

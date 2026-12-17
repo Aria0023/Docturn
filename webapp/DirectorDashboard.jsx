@@ -496,6 +496,10 @@ function DirectorDashboard({ bare, providers, shifts, settings, onToggleWorking,
       <p style={{ fontSize: 12, color: "var(--muted-foreground)", margin: "0 0 14px" }}>The numbers in the provider rows above are who gets the next round-robin patients, in turn (— = at cap, off shift, off rotation or not on a round-robin shift); the next provider is highlighted. Drag any in-rotation row to change the rotation order.</p>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18, alignItems: "start" }}>
         <Field label="Assignment timeout (min)" icon="timer" value={String((settings && settings.timeout) != null ? settings.timeout : 15)} onChange={(v) => onSetTimeout && onSetTimeout(parseInt(v.replace(/[^0-9]/g, ""), 10) || 0)} help="Unanswered requests re-page the next provider after this." />
+        <div data-consult-timings style={{ gridColumn: "1 / -1", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18, alignItems: "start" }}>
+          <Field label="Unanswered consult: re-alert after (min)" icon="bell-ring" value={String((settings && settings.consultRealert) != null ? settings.consultRealert : 5)} onChange={(v) => window.DT.actions.setSetting("consultRealert", parseInt(String(v).replace(/[^0-9]/g, ""), 10) || 0)} help="The consultant is alerted again if they have not acknowledged, accepted or declined." />
+          <Field label="Unanswered consult: escalate after (min)" icon="siren" value={String((settings && settings.consultEscalate) != null ? settings.consultEscalate : 10)} onChange={(v) => window.DT.actions.setSetting("consultEscalate", parseInt(String(v).replace(/[^0-9]/g, ""), 10) || 0)} help="The requester and the directors are told; the service's backup, if it has one, is sent the request." />
+        </div>
         <div>
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 14 }}>
             <div style={{ minWidth: 0 }}>

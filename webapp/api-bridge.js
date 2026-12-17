@@ -110,6 +110,7 @@
     return s;
   }
   var auditLoaded = false; // fetch the per-org audit trail once per context, then only while viewing Compliance
+  var lastConsultTimings = null; // the consult re-alert / escalate minutes the server last confirmed
   var prefsLoaded = false; // load per-org consult catalog + theme once per context (later rehydrates keep local edits)
   // Demo console: when loaded as an iframe pane with ?token=<t>, this pane
   // authenticates with that bearer token instead of the shared session cookie,
@@ -351,6 +352,8 @@
     session_expired: "You were signed out because your session reached the maximum length your organization allows. Sign in again.",
     sign_out_everywhere: "You were signed out everywhere. Sign in again.",
     signed_out_everywhere: "You were signed out everywhere. Sign in again.",
+    // This browser signed out in another tab (server closes the session's sockets).
+    signed_out: "You signed out in another tab. Sign in again to continue.",
   };
   var sessionExpiring = false;
   function expireSession(why) {
@@ -585,6 +588,17 @@
         mine: c.consultantUserId != null && c.consultantUserId === meId,
         respondedAt: c.respondedAt ? new Date(c.respondedAt).getTime() : null,
         requestedAt: c.requestedAt ? new Date(c.requestedAt).getTime() : null,
+        // The server's word on whether anybody was actually told.
+        delivery: c.delivery === "not_alerted" || c.consultantUserId == null ? "not_alerted" : "alerted",
+        servicePhone: c.servicePhone || "",
+        urgency: c.urgency || "routine",
+        requestedBy: c.requestedBy || "",
+        requestedByMe: c.requestedByUserId != null && c.requestedByUserId === meId,
+        coverFor: c.coverFor || "",
+        declineReason: c.declineReason || "",
+        acknowledgedAt: c.acknowledgedAt ? new Date(c.acknowledgedAt).getTime() : null,
+        realertedAt: c.realertedAt ? new Date(c.realertedAt).getTime() : null,
+        escalatedAt: c.escalatedAt ? new Date(c.escalatedAt).getTime() : null,
       };
     });
   }
@@ -669,10 +683,13 @@
       get("/api/care-team/candidates").catch(function () { return null; }),
       // Consults addressed to me on any patient ("Consult requests for you").
       (role === "developer" || role === "staff") ? Promise.resolve(null) : get("/api/consults/mine").catch(function () { return null; }),
+      // Consults I asked for that are open or changed since I last looked.
+      (role === "developer" || role === "staff") ? Promise.resolve(null) : get("/api/consults/sent").catch(function () { return null; }),
     ]).then(function (res) {
       if (epoch !== authEpoch) return;
-      var hosps = res[0], directory = res[1], patients = res[2], candidates = res[3], myConsults = res[4];
+      var hosps = res[0], directory = res[1], patients = res[2], candidates = res[3], myConsults = res[4], sentConsults = res[5];
       if (Array.isArray(myConsults)) DT.set(function (s) { s.myConsults = myConsults; return s; });
+      if (sentConsults && Array.isArray(sentConsults.consults)) DT.set(function (s) { s.sentConsults = sentConsults.consults; s.consultTimings = sentConsults.timings || null; return s; });
       var usersById = {};
       (directory || []).forEach(function (d) {
         usersById[d.userId] = { displayName: d.displayName, credential: d.credential, active: d.active !== false };
@@ -835,6 +852,11 @@
           // SERVER's: an org with no catalog has none (never a demo list), and
           // an org with no theme gets the defaults, never the theme this
           // device last showed for another org. Applied once per context.
+          if (orgCfg && typeof orgCfg.consultRealertMin === "number") {
+            s.settings = Object.assign({}, s.settings, { consultRealert: orgCfg.consultRealertMin, consultEscalate: orgCfg.consultEscalateMin });
+            s.consultTimings = { realertMin: orgCfg.consultRealertMin, escalateMin: orgCfg.consultEscalateMin };
+            lastConsultTimings = { consultRealert: orgCfg.consultRealertMin, consultEscalate: orgCfg.consultEscalateMin };
+          }
           if (orgCfg && !prefsLoaded) {
             s.consultServices = Array.isArray(orgCfg.consultServices) ? orgCfg.consultServices : [];
             s.consultServicesVersion = typeof orgCfg.consultServicesVersion === "number" ? orgCfg.consultServicesVersion : 0;
@@ -1066,8 +1088,10 @@
   // Sender-side receipt (A.CON-SHO-26), derived ONLY from the server's
   // per-recipient delivery rows — never assumed:
   //   "read"      every recipient has read (or acknowledged) it;
-  //   "delivered" it reached every recipient's inbox, not yet read by all;
-  //   "sent"      stored on the server, delivery not recorded yet.
+  //   "delivered" one of EVERY recipient's devices has actually received it
+  //               (the server stamps that when a device confirms the frame or
+  //               fetches its messages — never at send time);
+  //   "sent"      stored on the server; not yet on every recipient's device.
   // The device's own "sending" / "failed" states come from the outbox below.
   function receiptFor(deliveries) {
     var rows = deliveries || [];
@@ -1090,6 +1114,8 @@
     var receipt = mine ? receiptFor(dl) : null;
     return {
       id: m.id, me: mine, senderId: m.senderId, text: m.content,
+      // Who wrote it (the server's name for the sender; group bubbles show it).
+      senderName: m.senderName || null,
       at: new Date(m.createdAt || Date.now()).getTime(),
       receipt: receipt, read: receipt === "read",
       priority: m.priority || "routine",
@@ -1144,6 +1170,11 @@
       // (GET /api/messaging/conversations). Used for a thread that has not
       // been opened; an opened thread is judged from its own messages.
       statAwaiting: typeof c.statAwaiting === "number" ? c.statAwaiting : ((prev && prev.statAwaiting) || 0),
+      // The STATs I still owe an acknowledgement here: [{messageId, senderId,
+      // senderName, at}] — ids and a staff name, never content. Drives the
+      // app-wide STAT banner for threads this device has not opened.
+      statPending: Array.isArray(c.statPending) ? c.statPending : ((prev && prev.statPending) || []),
+      createdByUserId: c.createdByUserId != null ? c.createdByUserId : null,
       // The thread itself is read only when it is opened (A.CON-SHO-65):
       // until then `messages` holds the list's newest message (the preview).
       loaded: f.loaded != null ? !!f.loaded : !!(prev && prev.loaded),
@@ -1473,6 +1504,11 @@
     var complete = Array.isArray(raw.attachments) && Array.isArray(raw.deliveries);
     var m = mapMessage(raw);
     m.liveSeq = ++liveSeq;
+    // This device HAS the message now: tell the server, so the sender's
+    // "Sent" becomes "Delivered" because it is true (ids only).
+    if (!m.me) { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "messages_delivered", messageIds: [raw.id] })); } catch (e) {} }
+    var statOwed = !m.me && m.priority === "stat" && !m.ackedByMe
+      ? { messageId: m.id, senderId: m.senderId, senderName: m.senderName || nameForUserId(m.senderId) || "", at: new Date(m.at).toISOString() } : null;
     var wasDone = !!(DT.convoDone && DT.convoDone(findConvo(convoId)));
     DT.set(function (s) {
       s.conversations = (s.conversations || []).map(function (c) {
@@ -1490,7 +1526,9 @@
           list = list.concat([m]);
         }
         list.sort(byTime);
-        return Object.assign({}, c, { messages: mergeOutbox(c.id, list), unread: unreadFor(c, list) });
+        var pend = c.statPending || [];
+        if (statOwed && !pend.some(function (p) { return p.messageId === statOwed.messageId; })) pend = pend.concat([statOwed]);
+        return Object.assign({}, c, { messages: mergeOutbox(c.id, list), unread: unreadFor(c, list), statPending: pend });
       });
       return s;
     });
@@ -1527,7 +1565,29 @@
   // (which also marks it read). Only the ack route sends it — the STAT sweep's
   // escalation has its own frame (STAT_ESCALATED), so this never stamps a
   // covering provider "acknowledged" when nobody acked (A.CON-MIN-18).
+  // An acknowledged STAT is no longer owed: drop it from the banner's list.
+  function dropStatPending(convoId, messageId) {
+    DT.set(function (s) {
+      s.conversations = (s.conversations || []).map(function (c) {
+        if (convoId != null && c.id !== convoId) return c;
+        var pend = c.statPending || [];
+        if (!pend.some(function (p) { return p.messageId === messageId; })) return c;
+        return Object.assign({}, c, { statPending: pend.filter(function (p) { return p.messageId !== messageId; }), statAwaiting: Math.max(0, (c.statAwaiting || 0) - 1) });
+      });
+      return s;
+    });
+  }
+  // MESSAGE_DELIVERED {conversationId, messageIds, userId, deliveredAt}: one of
+  // that recipient's devices received my message — "Sent" becomes "Delivered".
+  function applyDelivered(ev) {
+    var at = ev.deliveredAt || new Date().toISOString();
+    patchDelivery(ev.conversationId, ev.messageIds, ev.userId, function (d) {
+      return d.deliveredAt ? d : Object.assign({}, d, { deliveredAt: at, status: d.acknowledgedAt ? "acknowledged" : d.readAt ? "read" : "delivered" });
+    });
+  }
   function applyAck(ev) {
+    // Acknowledged on another of my devices: the banner here lets go too.
+    if (ev.userId === meId) dropStatPending(ev.conversationId, ev.messageId);
     var at = new Date().toISOString();
     var ok = patchDelivery(ev.conversationId, [ev.messageId], ev.userId, function (d) {
       return d.acknowledgedAt ? d : Object.assign({}, d, { acknowledgedAt: at, readAt: d.readAt || at, status: "acknowledged" });
@@ -1537,6 +1597,25 @@
   // MESSAGE_READ {conversationId, messageIds, userId, readAt}: their receipt
   // rows flip so my receipt turns "Read" and a group's "Seen by" moves live.
   function applyRead(ev) {
+    // I read these on ANOTHER device or tab: they are read here too — the
+    // unread badge, the tab title and the app-icon count clear without a
+    // reload (the list is re-counted by the server for threads not loaded here).
+    if (ev.userId === meId) {
+      // The ones THIS device marked read itself need nothing (and no request).
+      var fresh = ev.messageIds.filter(function (mid) { return !readPosted[mid]; });
+      if (!fresh.length) return;
+      fresh.forEach(function (mid) { readPosted[mid] = true; });
+      patchDelivery(ev.conversationId, fresh, meId, function (d) {
+        return d.readAt ? d : Object.assign({}, d, { readAt: ev.readAt || new Date().toISOString() });
+      });
+      recountUnread(ev.conversationId);
+      // Messages this device does not hold (the thread is not loaded here)
+      // were counted by the server: ask it for the new count, once.
+      var mine = findConvo(ev.conversationId);
+      var held = mine ? fresh.filter(function (mid) { return (mine.messages || []).some(function (m) { return m.id === mid; }); }).length : 0;
+      if (!mine || held < fresh.length || mine.unreadEarlier) syncConversationList();
+      return;
+    }
     var readAt = ev.readAt || new Date().toISOString();
     var ok = patchDelivery(ev.conversationId, ev.messageIds, ev.userId, function (d) {
       return d.readAt ? d : Object.assign({}, d, { readAt: readAt, status: d.acknowledgedAt ? "acknowledged" : "read" });
@@ -1567,8 +1646,15 @@
     var uid = ev.forUserId != null ? ev.forUserId : (ev.userId != null ? ev.userId : meId);
     if (mid == null) return;
     var at = ev.escalatedAt || new Date().toISOString();
+    // `escalatedTo` (sender / recipient frames): who was handed the message,
+    // or null — NOBODY (no covering provider). The covering provider's own
+    // frame names nobody and leaves it untouched.
+    var hasOutcome = Object.prototype.hasOwnProperty.call(ev, "escalatedTo");
     var ok = patchDelivery(cid, [mid], uid, function (d) {
-      return d.escalatedAt ? d : Object.assign({}, d, { escalatedAt: at });
+      if (d.escalatedAt && !hasOutcome) return d;
+      var next = Object.assign({}, d, { escalatedAt: d.escalatedAt || at });
+      if (hasOutcome) { next.escalatedTo = ev.escalatedTo || null; next.escalationOutcome = ev.escalatedTo ? "escalated" : "no_covering"; }
+      return next;
     });
     // The sweep added the covering provider's row to the original message (a
     // member who had none), or the message is here without that row: an OPEN
@@ -1645,6 +1731,8 @@
     if (/module_disabled/.test(code) && o.priority !== "routine") return { code: "priority_disabled", text: "Not sent — " + (o.priority === "stat" ? "STAT" : "urgent") + " messaging is switched off for your organization." };
     if (/module_disabled/.test(code)) return { code: "module_disabled", text: "Not sent — this feature is switched off for your organization." };
     if (e && e.status === 401) return { code: "session", text: "Not sent — your session expired." };
+    if (/recipient_deactivated/.test(code)) return { code: "recipient_deactivated", text: "Not sent — this person's account is deactivated, so nobody would read it." };
+    if (/empty_message/.test(code)) return { code: "empty", text: "Not sent — the message has no visible text." };
     if (e && (e.status === 403 || e.status === 404)) return { code: "no_access", text: "Not sent — you can no longer post in this conversation." };
     if (e && e.status === 429) return { code: "rate_limited", text: "Not sent — too many requests; try again in a moment." };
     return { code: "server", text: "Not sent — the server couldn't accept it." };
@@ -1676,6 +1764,11 @@
         return s;
       });
       if (!wsLive()) refreshThread(o.convoId);
+      // Sent, but some members of this group can no longer read it.
+      if (res && Array.isArray(res.deactivatedRecipients) && res.deactivatedRecipients.length) {
+        var gone = res.deactivatedRecipients.map(function (uid) { return nameForUserId(uid) || "A member"; });
+        DT.set(function (s) { s.__toast = { tone: "pending", title: "Not everyone will see this", msg: gone.join(", ") + (gone.length === 1 ? " has a deactivated account" : " have deactivated accounts") + " and will not receive it." }; return s; });
+      }
       return { ok: true, message: res };
     }).catch(function (e) {
       if (outbox.indexOf(o) < 0) return { ok: false };
@@ -1717,6 +1810,9 @@
     if (listSyncTimer) { clearTimeout(listSyncTimer); listSyncTimer = null; }
     // An unconsumed "open this thread" request belongs to the previous identity.
     if (DT.getState().__openThread != null) DT.set(function (s) { s.__openThread = null; return s; });
+    // …as do the people list, group member lists and the connection flag.
+    var st0 = DT.getState();
+    if (st0.messagePeople || st0.groupMembers || st0.realtimeDown) DT.set(function (s) { s.messagePeople = null; s.groupMembers = null; s.realtimeDown = false; return s; });
   });
 
   // ---- live WebSocket ------------------------------------------------------
@@ -1818,6 +1914,7 @@
         if (!ev || !ev.type) return;
         if (ev.type === "CONNECTION_ESTABLISHED") {
           wsAttempt = 0; wsRefusals = 0; wsPaused = false;
+          if (DT.getState().realtimeDown) DT.set(function (s) { s.realtimeDown = false; return s; });
           // Whatever was sent/read/recalled while no socket was listening is
           // not replayed by the server: ask for it once (A.CON-SHO-65) — one
           // PHI-free request when nothing changed. Before the first list
@@ -1852,6 +1949,11 @@
         else if (ev.type === "STAT_ESCALATED" && ev.messageId != null) applyEscalated(ev);
         // Someone read messages in a thread I'm in (A.CON-SHO-26).
         else if (ev.type === "MESSAGE_READ" && Array.isArray(ev.messageIds)) applyRead(ev);
+        // One of a recipient's devices received my message.
+        else if (ev.type === "MESSAGE_DELIVERED" && Array.isArray(ev.messageIds)) applyDelivered(ev);
+        // A group was created with me in it, or its members changed (I may
+        // have been added or removed): re-read the list.
+        else if (ev.type === "CONVERSATION_MEMBERS_CHANGED") { syncConversationList(); if (DT.actions.loadGroupMembers && ev.conversationId != null && findConvo(ev.conversationId)) DT.actions.loadGroupMembers(ev.conversationId); }
         // Real typing indicator: a peer relayed typing_start/stop through the
         // server (see server/ws). Flip the convo's flag, with a 5s safety expiry
         // in case the stop event is lost.
@@ -1886,7 +1988,50 @@
         // Someone asked ME for a consult (A.CON clinical #23): say so and
         // re-read the boards that show it. The frame carries ids only.
         else if (ev.type === "CONSULT_REQUESTED") {
-          DT.set(function (s) { s.__toast = { tone: "sent", title: "New consult request", msg: "A colleague requested you as a consultant on a patient." }; return s; });
+          var urg = ev.urgency === "stat" ? "STAT" : ev.urgency === "urgent" ? "Urgent" : "";
+          DT.set(function (s) { s.__toast = { tone: ev.urgency === "stat" ? "rejected" : "sent", title: (urg ? urg + " consult request" : "New consult request"), msg: "A colleague is asking you for a consult. Open your dashboard to acknowledge, accept or decline." }; return s; });
+          eventSound(ev.urgency === "stat" ? "stat" : "urgent");
+          rehydrateSoon();
+        }
+        // The consult I was asked for is still unanswered (the server's chase).
+        else if (ev.type === "CONSULT_REALERT") {
+          DT.set(function (s) { s.__toast = { tone: "rejected", title: "Consult request still waiting for you", msg: "Acknowledge, accept or decline it on your dashboard — the requester is told if it stays unanswered." }; return s; });
+          eventSound(ev.urgency === "stat" ? "stat" : "urgent");
+          rehydrateSoon();
+        }
+        // Something happened to a consult I ASKED for: say what, by name, with
+        // a sound; the lasting marker comes from the server's row.
+        else if (ev.type === "CONSULT_ANSWERED") { consultAnswered(ev); }
+        // A consult addressed to me was withdrawn, taken or sent elsewhere.
+        else if (ev.type === "CONSULT_CLOSED") {
+          var byC = nameForUserId(ev.byUserId) || "a colleague";
+          DT.set(function (s) {
+            s.__toast = ev.reason === "taken" ? { tone: "sent", title: "Consult taken by " + byC, msg: "It is no longer waiting for you." }
+              : ev.reason === "repointed" ? { tone: "sent", title: "Consult sent to someone else", msg: byC + " re-addressed it — it is no longer waiting for you." }
+              : { tone: "sent", title: "Consult request withdrawn", msg: byC + " cancelled it — nothing further is needed from you." };
+            return s;
+          });
+          eventSound("routine");
+          rehydrateSoon();
+        }
+        else if (ev.type === "CONSULT_ESCALATED") {
+          DT.set(function (s) { s.__toast = { tone: "rejected", title: "A consult request has gone unanswered", msg: "The consultant has not answered. Open the Patient board to see which, and call or re-address it." }; return s; });
+          eventSound("urgent");
+          rehydrateSoon();
+        }
+        else if (ev.type === "CONSULT_CHASED") rehydrateSoon();
+        // The catalog or who is on call changed (another session, a
+        // deactivation): re-read it — never keep offering the old on-call.
+        else if (ev.type === "CONSULT_SERVICES_UPDATED") { if (DT.actions.loadConsultServices) DT.actions.loadConsultServices(); }
+        // An admission I sent was accepted or declined.
+        else if (ev.type === "ADMISSION_ANSWERED") {
+          var byA = nameForUserId(ev.byUserId) || "The hospitalist";
+          DT.set(function (s) {
+            s.__toast = ev.status === "accepted" ? { tone: "accepted", title: byA + " accepted your admission", msg: "It is on their census now." }
+              : { tone: "rejected", title: byA + " declined your admission", msg: "Open your patient board to see where it stands, or send it to someone else." };
+            return s;
+          });
+          eventSound(ev.status === "accepted" ? "routine" : "urgent");
           rehydrateSoon();
         }
         // Code protocols: frames carry ids, the protocol's name and the
@@ -1950,6 +2095,9 @@
         // lock screen and do NOT reconnect (A.CON-SHO-7).
         if (e && e.code === 4423) { if (epoch === authEpoch) engageLock(); return; }
         if (epoch !== authEpoch || !wsWanted()) return; // signed out / identity changed
+        // The live connection is down: Messages says so ("Offline") instead of
+        // looking current while nothing can arrive.
+        if (!DT.getState().realtimeDown) DT.set(function (s) { s.realtimeDown = true; return s; });
         if (e && e.code === 1008) return onWsRefused(String(e.reason || ""), epoch);
         scheduleReconnect();
       };
@@ -2390,14 +2538,8 @@
   // follows its answer: it names who was alerted, or says plainly that nobody
   // was — never "the consult service has been notified" before anyone was.
   function numUserId(v) { return typeof v === "number" && v > 0 ? v : undefined; }
-  function catalogTeam(specialty) {
-    var svc = (DT.getState().consultServices || []).find(function (x) { return x.name === specialty; });
-    var team = [];
-    if (svc) {
-      if (svc.onCall && svc.onCall.name) team.push({ name: svc.onCall.name, userId: numUserId(svc.onCall.userId) });
-      (svc.members || []).forEach(function (m) { if (m && m.name) team.push({ name: m.name, userId: numUserId(m.userId) }); });
-    }
-    return team;
+  function catalogService(specialty) {
+    return (DT.getState().consultServices || []).find(function (x) { return x && x.name === specialty; }) || null;
   }
   function cleanTeam(team) {
     var seen = {};
@@ -2409,39 +2551,127 @@
       return true;
     }).map(function (t) { var o = { name: String(t.name) }; if (numUserId(t.userId)) o.userId = t.userId; return o; });
   }
-  function postConsult(patientId, specialty, team) {
+  // The request body. A consult SERVICE is sent by its id and nothing else:
+  // the SERVER resolves who is on call when it arrives (this browser's copy
+  // of the schedule may be stale). `named` = physicians the requester chose
+  // by name (they replace the on-call); `extras` = PA/NPs added to it.
+  function consultBody(specialty, opts) {
+    var o = opts || {};
+    var named = cleanTeam(o.named), extras = cleanTeam(o.extras);
+    var svc = catalogService(specialty);
     var body = { specialty: specialty };
-    var t = cleanTeam(team);
-    if (t.length) body.consultants = t;
-    return api("POST", "/api/patients/" + Number(patientId) + "/consults", body);
+    if (named.length) body.consultants = named.concat(extras);
+    else {
+      if (svc && svc.id) body.serviceId = svc.id;
+      if (extras.length) body.consultants = extras;
+    }
+    var d = o.details || {};
+    if (d.urgency === "urgent" || d.urgency === "stat") body.urgency = d.urgency;
+    if (String(d.reason || "").trim()) body.reason = String(d.reason).trim().slice(0, 280);
+    if (String(d.callbackNumber || "").trim()) body.callbackNumber = String(d.callbackNumber).trim().slice(0, 32);
+    return body;
   }
-  // What the server did: who has an account (= was alerted) among the rows it
-  // created. Rows without an account are recorded by name only.
+  function postConsult(patientId, specialty, opts) {
+    // Legacy callers pass the explicit team as an array.
+    var o = Array.isArray(opts) ? { named: opts } : opts;
+    return api("POST", "/api/patients/" + Number(patientId) + "/consults", consultBody(specialty, o));
+  }
+  // What the SERVER did, from its rows: who was really alerted (the cover,
+  // when the on-call is off shift) and who was only recorded.
   function consultOutcome(created) {
     var rows = created || [];
-    var alerted = [];
+    var alerted = [], notAlerted = [], phone = "";
     rows.forEach(function (c) {
-      if (c && c.consultantUserId != null && c.consultantUserId !== meId) {
-        var nm = c.consultantName || nameForUserId(c.consultantUserId) || "a consultant";
-        if (alerted.indexOf(nm) < 0) alerted.push(nm);
+      if (!c) return;
+      var nm = c.consultantDisplayName || c.consultantName || nameForUserId(c.consultantUserId) || "the on-call";
+      if (c.delivery === "alerted" && c.consultantUserId != null) {
+        var label = nm + (c.coverForName ? " (covering for " + c.coverForName + ")" : "");
+        if (alerted.indexOf(label) < 0) alerted.push(label);
+      } else {
+        if (notAlerted.indexOf(nm) < 0) notAlerted.push(nm);
+        if (c.servicePhone) phone = c.servicePhone;
       }
     });
-    return { created: rows.length, alerted: alerted };
+    return { created: rows.length, alerted: alerted, notAlerted: notAlerted, phone: phone };
   }
   function consultWhy(e) {
     var code = String((e && e.message) || "");
     if (isNetworkError(e)) return "no connection";
     if (moduleRefused(e)) return "consult services are switched off for your organization";
     if (code === "unknown_consultant") return "a listed consultant isn't an active account here";
+    if (code === "unknown_service") return "that consult service no longer exists";
+    if (code === "cannot_consult_self") return "you are the consultant on call for it";
+    if (code === "patient_discharged") return "the patient has been discharged";
+    if (code === "already_requested") return "already requested from that person";
     if (e && e.status === 403) return "your role can't request consults";
     if (e && e.status === 404) return "that patient is no longer on the board";
     return "the server refused it";
   }
-  function consultToast(specialty, o) {
-    if (!o.created) return { tone: "sent", title: specialty + " consult already requested", msg: "That person was already consulted on this patient — nobody new was alerted." };
-    if (o.alerted.length) return { tone: "sent", title: specialty + " consult requested", msg: "Alerted in DocTurn: " + o.alerted.join(", ") + "." };
-    return { tone: "rejected", title: specialty + " consult recorded — nobody alerted", msg: "No one with a DocTurn account covers " + specialty + " here. Call the service directly." };
+  function chaseLine() {
+    var t = DT.getState().consultTimings;
+    return t ? " If unanswered: re-alerted after " + t.realertMin + " min; you and the directors are told after " + t.escalateMin + " min." : "";
   }
+  function consultToast(specialty, o) {
+    if (o.alerted.length) return { tone: "sent", title: specialty + " consult requested", msg: "Alerted in DocTurn: " + o.alerted.join(", ") + "." + (o.notAlerted.length ? " NOT alerted (no account): " + o.notAlerted.join(", ") + "." : "") + chaseLine() };
+    return { tone: "rejected", title: specialty + " consult NOT delivered — nobody alerted", msg: "No one with a DocTurn account is on call for " + specialty + ". Call the service directly" + (o.phone ? " on " + o.phone : "") + "." };
+  }
+  // A consult I asked for changed (WS CONSULT_ANSWERED): re-read my requests
+  // from the server, then say what happened, by name.
+  var NOTICE_TEXT = {
+    accepted: ["accepted", "accepted your consult"], acknowledged: ["sent", "acknowledged your consult — will call / see the patient"],
+    declined: ["rejected", "declined your consult"], cancelled: ["rejected", "Your consult was cancelled"],
+    repointed: ["sent", "Your consult was sent to someone else"], released: ["rejected", "Your consult has nobody to answer it"],
+    no_answer: ["rejected", "No answer to your consult"], sent_to_backup: ["sent", "No answer — your consult went to the backup"],
+  };
+  function consultAnswered(ev) {
+    return DT.actions.loadSentConsults().then(function () {
+      var row = (DT.getState().sentConsults || []).filter(function (c) { return c.id === ev.consultId; })[0] || null;
+      var who = (row && row.consultant) || nameForUserId(ev.byUserId) || "The consultant";
+      var spec = row ? row.specialty + " " : "";
+      var pt = row && row.initials ? " for " + row.initials : "";
+      var t = NOTICE_TEXT[ev.status] || ["sent", "updated your consult"];
+      var title, msg = "";
+      if (ev.status === "accepted" || ev.status === "acknowledged" || ev.status === "declined") {
+        title = who + " " + t[1].replace("your consult", "your " + spec + "consult" + pt);
+        if (ev.status === "declined") msg = (row && row.declineReason ? "Reason: " + row.declineReason + ". " : "") + "Choose another consultant or call the service.";
+      } else if (ev.status === "no_answer") {
+        title = "No answer from " + who + " — " + spec + "consult" + pt;
+        msg = "Call" + (row && row.servicePhone ? " " + row.servicePhone : " the service") + " or choose another consultant. The directors have been told.";
+      } else if (ev.status === "sent_to_backup") {
+        title = "No answer from " + who + " — sent to the backup";
+        msg = "The " + spec + "consult" + pt + " was sent to the service's backup. The directors have been told.";
+      } else if (ev.status === "released") {
+        title = spec + "consult" + pt + " — nobody is alerted now";
+        msg = "The consultant's account was deactivated. Call" + (row && row.servicePhone ? " " + row.servicePhone : " the service") + " or choose another consultant.";
+      } else if (ev.status === "cancelled") {
+        title = "Your " + spec + "consult" + pt + " was cancelled";
+        msg = (nameForUserId(ev.byUserId) || "A director") + " withdrew it.";
+      } else {
+        title = "Your " + spec + "consult" + pt + " was sent to " + who;
+        msg = (nameForUserId(ev.byUserId) || "A director") + " re-addressed it.";
+      }
+      DT.set(function (s) { s.__toast = { tone: t[0], title: title, msg: msg }; return s; });
+      eventSound(ev.status === "accepted" || ev.status === "acknowledged" ? "routine" : "urgent");
+      rehydrateSoon();
+    });
+  }
+  DT.actions.loadSentConsults = function () {
+    var epoch = authEpoch;
+    return get("/api/consults/sent").then(function (r) {
+      if (epoch !== authEpoch || !r || !Array.isArray(r.consults)) return null;
+      DT.set(function (s) { s.sentConsults = r.consults; s.consultTimings = r.timings || s.consultTimings || null; return s; });
+      return r;
+    }).catch(function () { return null; });
+  };
+  // "Seen": the lasting marker on one of my requests clears on the server.
+  DT.actions.markConsultSeen = function (consultId) {
+    DT.set(function (s) {
+      s.sentConsults = (s.sentConsults || []).map(function (c) { return c.id === consultId ? Object.assign({}, c, { notice: null }) : c; })
+        .filter(function (c) { return c.notice || c.status === "requested" || c.status === "acknowledged"; });
+      return s;
+    });
+    return api("POST", "/api/consults/" + consultId + "/seen").then(function () { return DT.actions.loadSentConsults(); }, function () { return DT.actions.loadSentConsults(); });
+  };
   // Everyone in the organization a consult can be addressed to BY NAME — not
   // only a service's on-call. Accounts (they are alerted in DocTurn) plus any
   // consult-service member listed by name without an account (recorded, not
@@ -2478,29 +2708,36 @@
     });
     return out.sort(function (a, b) { return a.name.localeCompare(b.name); });
   };
-  // `what` is a consult SERVICE (a string: its on-call and members are
-  // called) or a specific PERSON ({ person }: only they are called, filed
-  // under their specialty).
-  DT.actions.requestConsult = function (patientId, what) {
+  // `what` is a consult SERVICE (a string: the server alerts whoever is on
+  // call for it now) or a specific PERSON ({ person }: only they are asked,
+  // filed under their specialty). `details`: { urgency, reason, callbackNumber }.
+  DT.actions.requestConsult = function (patientId, what, details) {
     var person = what && typeof what === "object" ? what.person : null;
     var specialty = person ? person.label : what;
     if (patientId == null || !specialty) return Promise.resolve(null);
-    var team = person ? [{ name: person.name, userId: person.userId }] : catalogTeam(specialty);
-    return postConsult(bid(patientId), specialty, team).then(function (created) {
+    var d = details || (what && typeof what === "object" ? what.details : null) || null;
+    var opts = person ? { named: [{ name: person.name, userId: person.userId }], details: d } : { details: d };
+    return postConsult(bid(patientId), specialty, opts).then(function (created) {
       var o = consultOutcome(created);
       DT.set(function (s) { s.__toast = consultToast(specialty, o); return s; });
+      DT.actions.loadSentConsults();
       rehydrate();
       return o;
     }).catch(function (e) {
       if (moduleRefused(e)) hydrateModules();
-      DT.set(function (s) { s.__toast = { tone: "rejected", title: specialty + " consult NOT requested", msg: "Nobody was alerted — " + consultWhy(e) + "." }; return s; });
+      var dup = String((e && e.message) || "") === "already_requested";
+      DT.set(function (s) {
+        s.__toast = dup ? { tone: "sent", title: specialty + " consult already requested", msg: "That request is still open on this patient — nobody new was alerted." }
+          : { tone: "rejected", title: specialty + " consult NOT requested", msg: "Nobody was alerted — " + consultWhy(e) + "." };
+        return s;
+      });
       rehydrate();
       return null;
     });
   };
   // A consultant accepts/declines a consult request (status: accepted|declined).
   // Optimistically flips the matching consultDetails row, then re-hydrates.
-  DT.actions.respondConsult = function (consultId, status) {
+  DT.actions.respondConsult = function (consultId, status, declineReason) {
     if (consultId == null) return;
     // The row flips at once; the confirmation is said only when the SERVER
     // has recorded the answer, and a refusal puts the row back.
@@ -2516,20 +2753,32 @@
         s.board = flip(s.board); s.sent = flip(s.sent);
         // An answered request leaves "Consult requests for you" at once; a
         // refusal brings it back with the re-read.
-        if (to !== "requested") s.myConsults = (s.myConsults || []).filter(function (c) { return c.id !== consultId; });
+        // Acknowledged ("will call / see") stays in the list, marked, until
+        // it is accepted or declined.
+        if (to === "acknowledged") s.myConsults = (s.myConsults || []).map(function (c) { return c.id === consultId ? Object.assign({}, c, { status: "acknowledged" }) : c; });
+        else if (to !== "requested") s.myConsults = (s.myConsults || []).filter(function (c) { return c.id !== consultId; });
         return s;
       });
     };
     // Kept so a failed answer puts the request back even when the re-read
     // fails too (offline): "nothing was changed" must be true on screen.
     var removed = (DT.getState().myConsults || []).filter(function (c) { return c.id === consultId; })[0] || null;
+    var before = removed ? removed.status || "requested" : "requested";
     setStatus(status);
-    return api("PATCH", "/api/consults/" + consultId, { status: status }).then(function () {
-      DT.set(function (s) { s.__toast = { tone: status === "accepted" ? "accepted" : "rejected", title: status === "accepted" ? "Consult accepted" : "Consult declined", msg: "" }; return s; });
+    var patch = { status: status };
+    if (status === "declined" && String(declineReason || "").trim()) patch.declineReason = String(declineReason).trim().slice(0, 200);
+    return api("PATCH", "/api/consults/" + consultId, patch).then(function () {
+      DT.set(function (s) {
+        s.__toast = status === "accepted" ? { tone: "accepted", title: "Consult accepted", msg: "The requester has been told." }
+          : status === "acknowledged" ? { tone: "sent", title: "Consult acknowledged", msg: "The requester has been told you will call / see the patient. Accept or decline when you have." }
+          : { tone: "rejected", title: "Consult declined", msg: "The requester has been told." };
+        return s;
+      });
       return rehydrate();
     }).catch(function (e) {
       var m = String((e && e.message) || "");
       setStatus("requested");
+      if (before === "acknowledged") DT.set(function (s) { s.myConsults = (s.myConsults || []).map(function (c) { return c.id === consultId ? Object.assign({}, c, { status: "acknowledged" }) : c; }); return s; });
       if (removed && m !== "not_found") DT.set(function (s) {
         if (!(s.myConsults || []).some(function (c) { return c.id === consultId; })) s.myConsults = [removed].concat(s.myConsults || []);
         return s;
@@ -2537,6 +2786,7 @@
       var msg = m === "only_consultant_can_answer" ? "Only the consulted physician can accept or decline. You can cancel this consult or add another."
         : isNetworkError(e) ? "No connection — nothing was changed."
         : m === "not_found" ? "That consult is no longer on the board."
+        : m === "already_answered" ? "That consult was already answered."
         : "The server refused it — nothing was changed.";
       DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't update consult", msg: msg }; return s; });
       rehydrate();
@@ -2547,7 +2797,8 @@
   DT.actions.removeConsult = function (consultId) {
     if (consultId == null) return Promise.resolve(false);
     return api("DELETE", "/api/consults/" + consultId).then(function () {
-      DT.set(function (s) { s.__toast = { tone: "accepted", title: "Consult cancelled", msg: "" }; return s; });
+      DT.set(function (s) { s.__toast = { tone: "accepted", title: "Consult cancelled", msg: "The consultant has been told it was withdrawn." }; return s; });
+      DT.actions.loadSentConsults();
       rehydrate();
       return true;
     }).catch(function (e) {
@@ -2555,6 +2806,8 @@
       var msg = isNetworkError(e) ? "No connection — nothing was changed."
         : m === "not_found" ? "That consult was already cancelled."
         : m === "forbidden" ? "Your role can't cancel consults."
+        : m === "decline_instead" ? "This consult is addressed to you — decline it instead, so the requester gets your answer."
+        : m === "not_your_consult" ? "Only the person who requested it, or a director, can cancel a consult."
         : "The server refused it — nothing was changed.";
       DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't cancel consult", msg: msg }; return s; });
       rehydrate();
@@ -2968,6 +3221,7 @@
   // applying.
   var origSetSetting = DT.actions.setSetting;
   var timeoutTimer = null;
+  var consultTimers = {};
   var lastServerTimeout = null; // the timeout the server last confirmed (hydrate / PATCH)
   var ORG_SETTING_KEYS = { autoReassign: "autoReassignOnDecline", statSmsFallback: "statSmsFallback" };
   DT.actions.setSetting = function (key, value) {
@@ -2980,6 +3234,36 @@
           return s;
         });
       });
+    }
+    if (key === "consultRealert" || key === "consultEscalate") {
+      // The unanswered-consult timings (org settings, PATCH /api/org/config).
+      // Debounced; a refusal puts back what the SERVER holds and says why.
+      if (consultTimers[key]) clearTimeout(consultTimers[key]);
+      var cMin = Number(value);
+      var cRestore = function () { if (lastConsultTimings && origSetSetting) origSetSetting(key, lastConsultTimings[key]); };
+      consultTimers[key] = setTimeout(function () {
+        consultTimers[key] = null;
+        var max = key === "consultRealert" ? 120 : 240;
+        if (!(cMin >= 1 && cMin <= max)) {
+          cRestore();
+          DT.set(function (s) { s.__toast = { tone: "rejected", title: "Not saved", msg: "Enter 1–" + max + " minutes." }; return s; });
+          return;
+        }
+        var patch = key === "consultRealert" ? { consultRealertMin: Math.round(cMin) } : { consultEscalateMin: Math.round(cMin) };
+        api("PATCH", "/api/org/config", patch).then(function (r) {
+          lastConsultTimings = { consultRealert: r.consultRealertMin, consultEscalate: r.consultEscalateMin };
+          if (origSetSetting) { origSetSetting("consultRealert", r.consultRealertMin); origSetSetting("consultEscalate", r.consultEscalateMin); }
+          DT.set(function (s) {
+            s.consultTimings = { realertMin: r.consultRealertMin, escalateMin: r.consultEscalateMin };
+            s.__toast = { tone: "accepted", title: "Unanswered-consult timing saved", msg: "Re-alert after " + r.consultRealertMin + " min; requester and directors told after " + r.consultEscalateMin + " min." };
+            return s;
+          });
+        }).catch(function (e) {
+          cRestore();
+          var m = String((e && e.message) || "");
+          DT.set(function (s) { s.__toast = { tone: "rejected", title: "Not saved", msg: m === "escalate_before_realert" ? "Telling the requester can't come before re-alerting the consultant." : (e && e.status === 403) ? "Only a director can change it." : "Try again." }; return s; });
+        });
+      }, 700);
     }
     if (key === "timeout") {
       // Debounced: typing "15" must not save "1" first.
@@ -3080,6 +3364,15 @@
   DT.actions.setConsultOnCall = function (id, onCall) {
     var body = { onCall: onCall && onCall.name ? { name: String(onCall.name), avatar: onCall.avatar ? String(onCall.avatar).slice(0, 4) : undefined } : null };
     if (body.onCall && !body.onCall.avatar) delete body.onCall.avatar;
+    return consultCall("PATCH", csPath(id), body, null);
+  };
+  // The service's backup (an unanswered consult is sent on to them) and its
+  // phone line (shown wherever nobody could be alerted).
+  DT.actions.setConsultServiceInfo = function (id, info) {
+    var body = {};
+    if (info && info.backup !== undefined) body.backup = info.backup && info.backup.name ? { name: String(info.backup.name) } : null;
+    if (info && info.phone !== undefined) body.phone = String(info.phone || "");
+    if (!Object.keys(body).length) return Promise.resolve(false);
     return consultCall("PATCH", csPath(id), body, null);
   };
   DT.actions.addConsultMember = function (serviceId, member) {
@@ -3610,6 +3903,7 @@
       });
       return s;
     });
+    dropStatPending(convoId, messageId);
     // The MESSAGE_ACK frame patches the delivery rows; without a live socket,
     // re-read just this thread.
     api("POST", "/api/messaging/messages/ack", { messageIds: [messageId] })
@@ -3627,7 +3921,11 @@
     var send = function (start) {
       try { ws.send(JSON.stringify({ type: start ? "typing_start" : "typing_stop", conversationId: Number(convoId), participantIds: convo.participantIds })); } catch (e) {}
     };
-    if (!!typingSendState[convoId] !== !!on) { typingSendState[convoId] = !!on; send(!!on); }
+    var nowTs = Date.now();
+    if (!!typingSendState[convoId] !== !!on) { typingSendState[convoId] = !!on; typingSendState["s" + convoId] = nowTs; send(!!on); }
+    // Still typing: say so again every 3 s — the other side drops the
+    // indicator after 5 s without news (its guard against a lost stop).
+    else if (on && nowTs - (typingSendState["s" + convoId] || 0) >= 3000) { typingSendState["s" + convoId] = nowTs; send(true); }
     clearTimeout(typingSendState["t" + convoId]);
     if (on) typingSendState["t" + convoId] = setTimeout(function () { typingSendState[convoId] = false; send(false); }, 2500);
   };
@@ -3654,6 +3952,11 @@
         DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't open patient thread", msg: msg }; return s; });
       });
   };
+  // The ONE direct thread between me and `otherId`: exactly the two of us.
+  function isDirectWith(c, otherId) {
+    var p = (c && c.participantIds) || [];
+    return !!c && c.type === "direct" && otherId !== meId && p.length === 2 && p.indexOf(otherId) >= 0 && p.indexOf(meId) >= 0;
+  }
   DT.actions.startConversation = function (participant) {
     // A server user id (favorites, recently contacted, people who are not in
     // the hospitalist directory) is used as-is; otherwise match by name.
@@ -3672,8 +3975,14 @@
       DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't start the conversation", msg: msg }; return s; });
     }
     if (!other || meId == null) { couldNotStart(null); return; }
+    // Never a conversation with yourself: "a direct thread that contains me
+    // and me" used to match the FIRST direct thread — someone else's.
+    if (other.id === meId) {
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "That's you", msg: "Pick someone else to message." }; return s; });
+      return Promise.resolve();
+    }
     return get("/api/messaging/conversations").then(function (convos) {
-      var existing = (convos || []).find(function (c) { return c.type === "direct" && (c.participantIds || []).indexOf(other.id) >= 0 && (c.participantIds || []).indexOf(meId) >= 0; });
+      var existing = (convos || []).find(function (c) { return isDirectWith(c, other.id); });
       if (existing) {
         return ensureConversation(existing.id).then(function () { DT.set(function (s) { s.__activeConvo = existing.id; s.__openThread = existing.id; return s; }); });
       }
@@ -3682,6 +3991,67 @@
       });
     }).catch(couldNotStart);
   };
+
+  // Everyone I can message: every active member of my organization, all
+  // roles, never me (GET /api/messaging/people — names, roles, titles).
+  DT.actions.listMessagePeople = function () {
+    var epoch = authEpoch;
+    return get("/api/messaging/people").then(function (rows) {
+      var list = (Array.isArray(rows) ? rows : []).filter(function (p) { return p.userId !== meId && p.active !== false; }).map(function (p) {
+        return { id: p.userId, userId: p.userId, name: p.displayName, avatar: initials(p.displayName), role: p.role, credential: p.credential || "",
+          title: p.specialty || p.jobTitle || roleLabel(p.role), working: p.working };
+      });
+      if (epoch === authEpoch) DT.set(function (s) { s.messagePeople = list; return s; });
+      return list;
+    }).catch(function () { return null; });
+  };
+  // A named group: the server creates it (and refuses what it must); it then
+  // becomes the open conversation. Resolves true / false.
+  DT.actions.createGroup = function (name, userIds) {
+    var ids = (userIds || []).filter(function (id) { return id != null && id !== meId; });
+    return api("POST", "/api/messaging/conversations", { type: "group", name: String(name || "").trim(), participantIds: ids }).then(function (convo) {
+      return hydrateConversations().then(function () {
+        DT.set(function (s) { s.__activeConvo = convo.id; s.__openThread = convo.id; return s; });
+        return true;
+      });
+    }).catch(function (e) {
+      var why = String((e && e.message) || "");
+      var msg = /user_deactivated/.test(why) ? "One of those accounts is deactivated."
+        : /group_name_required|validation_error/.test(why) ? "Give the group a name (up to 80 characters) and pick at least one other person."
+        : (typeof navigator !== "undefined" && navigator.onLine === false) || isNetworkError(e) ? "No connection — the group was not created."
+        : "The group was not created — try again.";
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't create the group", msg: msg }; return s; });
+      return false;
+    });
+  };
+  // Who is in a conversation (the server's list, with whether I may change it).
+  DT.actions.loadGroupMembers = function (convoId) {
+    if (convoId == null || typeof convoId !== "number") return Promise.resolve(null);
+    var epoch = authEpoch;
+    return get("/api/messaging/conversations/" + convoId + "/members").then(function (r) {
+      if (epoch !== authEpoch || !r) return null;
+      DT.set(function (s) { s.groupMembers = Object.assign({}, s.groupMembers || {}, (function () { var o = {}; o[convoId] = r; return o; })()); return s; });
+      return r;
+    }).catch(function () { return null; });
+  };
+  function memberChange(method, convoId, path, body, failTitle) {
+    return api(method, "/api/messaging/conversations/" + convoId + "/members" + path, body).then(function () {
+      syncConversationList();
+      return DT.actions.loadGroupMembers(convoId).then(function () { return true; });
+    }).catch(function (e) {
+      var why = String((e && e.message) || "");
+      var msg = /forbidden/.test(why) ? "Only the person who created this group, or a director in it, can change its members."
+        : /user_deactivated/.test(why) ? "That account is deactivated."
+        : /group_too_small/.test(why) ? "A group needs at least two people."
+        : /not_found|not_a_member/.test(why) ? "That is no longer available."
+        : (typeof navigator !== "undefined" && navigator.onLine === false) || isNetworkError(e) ? "No connection — nothing was changed."
+        : "Nothing was changed — try again.";
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: failTitle, msg: msg }; return s; });
+      return false;
+    });
+  }
+  DT.actions.addGroupMember = function (convoId, userId) { return memberChange("POST", convoId, "", { userId: Number(userId) }, "Couldn't add them"); };
+  DT.actions.removeGroupMember = function (convoId, userId) { return memberChange("DELETE", convoId, "/" + Number(userId), undefined, "Couldn't remove them"); };
 
   // On-call / role addressing: fetch the server-resolved list of addressable
   // roles (each already resolved to a real messageable userId in our org).
@@ -3802,8 +4172,12 @@
   // clear who was addressed. Reuses the standard conversation endpoint.
   DT.actions.startRoleConversation = function (target) {
     if (!target || target.userId == null || meId == null) return Promise.resolve();
+    if (target.userId === meId) {
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "That role is you right now", msg: "You hold it at the moment — there is nobody else to message." }; return s; });
+      return Promise.resolve();
+    }
     return get("/api/messaging/conversations").then(function (convos) {
-      var existing = (convos || []).find(function (c) { return c.type === "direct" && (c.participantIds || []).indexOf(target.userId) >= 0 && (c.participantIds || []).indexOf(meId) >= 0; });
+      var existing = (convos || []).find(function (c) { return isDirectWith(c, target.userId); });
       if (existing) {
         return ensureConversation(existing.id).then(function () { DT.set(function (s) { s.__activeConvo = existing.id; s.__openThread = existing.id; return s; }); });
       }
@@ -4062,7 +4436,11 @@
   // lists that id: a link to someone else's thread opens the list, nothing more).
   function showMessages(conversationId) {
     DT.actions.setNav("messages");
-    if (conversationId != null && (DT.getState().conversations || []).some(function (c) { return c.id === conversationId; })) DT.actions.openConversation(conversationId);
+    if (conversationId != null && (DT.getState().conversations || []).some(function (c) { return c.id === conversationId; })) {
+      // An explicit request to SHOW that thread (Messages no longer opens one by itself).
+      DT.set(function (s) { s.__openThread = conversationId; return s; });
+      DT.actions.openConversation(conversationId);
+    }
   }
   function openFromNotification(nav, conversationId) {
     if (nav !== "messages") return;
@@ -4150,10 +4528,70 @@
   // A programmatic call without a tab that names a provider means "send to
   // this provider" (manual); with no provider it is round-robin.
   // consults: the consult services ticked in the intake; consultTeams:
-  // { [service]: [{ name, userId? }] } — who the ER named for each (on-call +
-  // PA/NPs). Each consult is requested on the server once the patient exists
-  // (A.CON clinical #19); the confirmation says what each one did.
-  DT.actions.sendAssignment = function (provider, fields, consults, routeMode, consultTeams) {
+  // { [service]: { named: [...], extras: [...] } } — physicians the ER chose
+  // BY NAME for it (they replace the on-call) and PA/NPs added to it. The
+  // on-call itself is never sent from here: the server resolves it. Each
+  // consult is requested once the patient exists (A.CON clinical #19); the
+  // confirmation says what each one did. consultDetails: { urgency, reason,
+  // callbackNumber } for every consult in this intake.
+  function sendConsults(patientId, consults, consultTeams, consultDetails) {
+    var wanted = (consults || []).filter(function (c, i, all) { return c && all.indexOf(c) === i; });
+    var teams = consultTeams || {};
+    return Promise.all(wanted.map(function (spec) {
+      var t = teams[spec];
+      var opts = Array.isArray(t) ? { named: t } : { named: (t && t.named) || [], extras: (t && t.extras) || [] };
+      opts.details = consultDetails || null;
+      return postConsult(patientId, spec, opts).then(function (created) {
+        return { spec: spec, ok: true, o: consultOutcome(created) };
+      }, function (e) { return { spec: spec, ok: false, why: consultWhy(e) }; });
+    })).then(function (results) {
+      var lines = results.map(function (r) {
+        return !r.ok ? r.spec + " NOT requested (" + r.why + ")"
+          : r.o.alerted.length ? r.spec + " → " + r.o.alerted.join(", ") + (r.o.notAlerted.length ? " (not alerted: " + r.o.notAlerted.join(", ") + ")" : "")
+          : r.spec + " NOT delivered, nobody alerted — call the service" + (r.o.phone ? " on " + r.o.phone : "");
+      });
+      // Undelivered = refused, or nobody with an account was alerted.
+      var undelivered = results.filter(function (r) { return !r.ok || !r.o.alerted.length; }).map(function (r) { return r.spec; });
+      return { lines: lines, undelivered: undelivered, count: results.length };
+    });
+  }
+  // A consult WITHOUT an admission (advice, or a patient going home): the
+  // patient is created as consult-only — on the board for the consult, never
+  // as an admission waiting for a hospitalist.
+  DT.actions.sendConsultOnly = function (fields, consults, consultTeams, consultDetails) {
+    if (!(consults || []).length) return Promise.resolve(null);
+    return api("POST", "/api/patients", {
+      initials: fields.initials, roomNumber: fields.room, issueSummary: fields.complaint, specialty: fields.specialty || undefined,
+      acuity: fields.acuity || undefined, consultOnly: true,
+      fullName: String(fields.fullName || "").trim() || undefined,
+      dateOfBirth: fields.dob || undefined,
+      mrn: String(fields.mrn || "").trim() || undefined,
+    }).then(function (p) {
+      return sendConsults(p.id, consults, consultTeams, consultDetails).then(function (r) {
+        DT.set(function (s) {
+          s.__toast = r.undelivered.length
+            ? { tone: "rejected", title: "Consult NOT delivered — " + r.undelivered.join(", "), msg: "No admission was requested. " + r.lines.join("; ") + "." }
+            : { tone: "sent", title: "Consult sent — no admission requested", msg: r.lines.join("; ") + "." + chaseLine() };
+          return s;
+        });
+        DT.actions.loadSentConsults();
+        return rehydrate().then(function () { return r; });
+      });
+    }).catch(function (e) {
+      var why = String((e && e.message) || "");
+      DT.set(function (s) {
+        s.__toast = { tone: "rejected", title: "Couldn't send the consult",
+          msg: isNetworkError(e) ? "No connection — nothing was sent and nobody was alerted."
+            : /mrn_in_use/.test(why) ? "Another patient who is still here already has that MRN."
+            : (e && e.status === 403) ? "Your role can't start a consult for a new patient."
+            : "The server refused it — nobody was alerted." };
+        return s;
+      });
+      return null;
+    });
+  };
+  DT.actions.sendAssignment = function (provider, fields, consults, routeMode, consultTeams, consultDetails) {
+    if (routeMode === "consult_only") return DT.actions.sendConsultOnly(fields, consults, consultTeams, consultDetails);
     var mode = routeMode === "quick" ? "round_robin"
       : routeMode === "manual" ? "manual"
       : (provider ? "manual" : "round_robin");
@@ -4175,8 +4613,6 @@
     }
     var body = { mode: mode };
     if (mode === "manual") body.hospitalistId = bid(provider.id);
-    var wanted = (consults || []).filter(function (c, i, all) { return c && all.indexOf(c) === i; });
-    var teams = consultTeams || {};
     api("POST", "/api/patients", {
       initials: fields.initials, roomNumber: fields.room, issueSummary: fields.complaint, specialty: fields.specialty || undefined,
       acuity: fields.acuity || undefined,
@@ -4190,20 +4626,20 @@
     }).then(function (a) {
       var who = (a && nameForHospitalist(a.hospitalistId)) || (mode === "manual" ? provider.name : "the next eligible hospitalist");
       // The admission is routed; now each ticked consult, on the server.
-      return Promise.all(wanted.map(function (spec) {
-        var team = (teams[spec] && teams[spec].length) ? teams[spec] : catalogTeam(spec);
-        return postConsult(body.patientId, spec, team).then(function (created) {
-          return { spec: spec, ok: true, o: consultOutcome(created) };
-        }, function (e) { return { spec: spec, ok: false, why: consultWhy(e) }; });
-      })).then(function (results) {
-        var lines = results.map(function (r) {
-          return !r.ok ? r.spec + " NOT requested (" + r.why + ")"
-            : r.o.alerted.length ? r.spec + " → " + r.o.alerted.join(", ")
-            : r.spec + " recorded, nobody alerted";
-        });
-        var failed = results.some(function (r) { return !r.ok; });
-        settle(who, { tone: failed ? "rejected" : "sent", title: "Assignment sent to " + who,
-          msg: "Notified by push, SMS fallback." + (lines.length ? " Consults: " + lines.join("; ") + "." : "") });
+      return sendConsults(body.patientId, consults, consultTeams, consultDetails).then(function (r) {
+        // What was really sent: the hospitalist is alerted in the app (and by
+        // push where their device has it on) — said as that, nothing more.
+        var consultLine = r.lines.length ? " Consults: " + r.lines.join("; ") + "." : "";
+        // An undelivered consult is the headline, never hidden under
+        // "Assignment sent".
+        if (r.undelivered.length) {
+          settle(who, { tone: "rejected", title: "Consult NOT delivered — " + r.undelivered.join(", "),
+            msg: "The admission itself was sent to " + who + "." + consultLine });
+        } else {
+          settle(who, { tone: "sent", title: "Assignment sent to " + who,
+            msg: "Alerted in DocTurn." + consultLine + (r.count ? chaseLine() : "") });
+        }
+        if (r.count) DT.actions.loadSentConsults();
         return rehydrate();
       });
     }).catch(function (e) {
@@ -4451,6 +4887,18 @@
     var now = Date.now();
     if (now - lastAlertAt < 1500) return;
     if (playTone(prefs[pr])) lastAlertAt = now;
+  }
+  // The alert tone for a non-message event (a consult request or answer, an
+  // admission answered), at the level given — my own choice of sounds, and
+  // silent on Do Not Disturb, exactly as for messages.
+  function eventSound(level) {
+    if (DT.moduleOn && !DT.moduleOn("messaging.alertSounds")) return;
+    var st = DT.getState();
+    var prefs = st.soundPrefs;
+    if (!prefs || (st.myPrefs && st.myPrefs.dnd)) return;
+    var now = Date.now();
+    if (now - lastAlertAt < 1500) return;
+    if (playTone(prefs[level === "stat" || level === "urgent" ? level : "routine"])) lastAlertAt = now;
   }
   function applySounds(s, v) {
     if (!v || typeof v.stat !== "string") return s;

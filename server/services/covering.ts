@@ -150,7 +150,8 @@ export async function deliverViaCoveringThread(
     {
       messageId: copy.id,
       userId: coveringId,
-      deliveredAt: now,
+      // Delivered when one of their devices confirms it (services/delivery.ts).
+      deliveredAt: null,
       readAt: null,
       acknowledgedAt: null,
       // An escalation copy starts past the re-alert step and never escalates

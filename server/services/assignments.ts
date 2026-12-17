@@ -215,8 +215,23 @@ export async function acceptAssignment(
     details: {},
     riskLevel: "low",
   });
+  tellSender(a, "accepted", acceptingUserId);
   broadcastAssignmentChange(orgId);
   return updated!;
+}
+
+/**
+ * The ER physician who sent an admission is told — by name, to them alone —
+ * when it is accepted or declined, instead of having to notice a board
+ * refresh. Ids and the state only; no patient detail in the frame or push.
+ */
+function tellSender(a: Assignment, status: "accepted" | "declined", byUserId: number) {
+  if (a.erDoctorId == null || a.erDoctorId === byUserId) return;
+  const { ws, push } = notificationDeps();
+  try {
+    ws.sendToUsers([a.erDoctorId], { type: "ADMISSION_ANSWERED", assignmentId: a.id, patientId: a.patientId, status, byUserId });
+  } catch { /* the board is the record */ }
+  void push.send(a.erDoctorId, { title: status === "accepted" ? "An admission you sent was accepted" : "An admission you sent was declined" }).catch(() => {});
 }
 
 /**
@@ -264,6 +279,7 @@ export async function rejectAssignment(
     });
   }
   await escalateIfStuck(storage, orgId, a.patientId, next).catch((e) => console.error("[routing] escalation failed", (e as Error).message));
+  tellSender(a, "declined", rejectingUserId);
   broadcastAssignmentChange(orgId);
   return { rejected: rejected!, reroute: next };
 }
@@ -569,9 +585,15 @@ async function rerouteToNext(
   previous: Assignment,
 ): Promise<Assignment | null> {
   const patient = await storage.getPatient(orgId, previous.patientId);
+  // Everyone who already declined or let this request lapse is skipped until
+  // the pool is exhausted — it must not bounce between the same two people.
+  const asked = (await storage.listAssignments(orgId))
+    .filter((x) => x.patientId === previous.patientId && (x.status === "rejected" || x.status === "expired"))
+    .map((x) => x.hospitalistId);
   const next = await selectNext(storage, orgId, {
     specialty: patient?.specialty ?? undefined,
     excludeHospitalistId: previous.hospitalistId,
+    excludeHospitalistIds: [...new Set(asked)],
   });
   if (!next) {
     // No eligible provider even after cap relief — leave patient waiting.

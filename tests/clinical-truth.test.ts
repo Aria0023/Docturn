@@ -382,7 +382,9 @@ describe("#23 a consult request alerts the consultants who have accounts", () =>
     const rows = (await audit()).filter((a) => a.action === "consult.request");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ resourceType: "patient", resourceId: sc });
-    expect(rows[0]!.details).toEqual({ created: 2, alerted: 1 });
+    // Counts, ids and states only (2026-12 added the not-alerted count, the
+    // consult ids, urgency and whether a reason was given — never its text).
+    expect(rows[0]!.details).toMatchObject({ created: 2, alerted: 1, notAlerted: 1, urgency: "routine", hasReason: false });
   });
 
   it("a specialty nobody covers is recorded but alerts nobody", async () => {

@@ -51,7 +51,13 @@ export const SHIFT_TYPE = ["day", "night", "swing"] as const;
 export const RISK_LEVEL = ["low", "medium", "high"] as const;
 export const SETTING_SCOPE = ["org", "user"] as const;
 export const CREDENTIAL = ["MD", "DO", "NP", "PA", "RN"] as const;
-export const CONSULT_STATUS = ["requested", "accepted", "declined", "active", "closed"] as const;
+// "acknowledged" = the consultant has seen it and will call / see the patient
+// (an answer, but not yet an acceptance); "cancelled" = withdrawn by the
+// requester or a director (kept, so the people involved can be told).
+export const CONSULT_STATUS = ["requested", "acknowledged", "accepted", "declined", "active", "closed", "cancelled"] as const;
+export const CONSULT_URGENCY = ["routine", "urgent", "stat"] as const;
+/** "alerted": a signed-in account was told. "not_alerted": nobody was — call the service. */
+export const CONSULT_DELIVERY = ["alerted", "not_alerted"] as const;
 export const BROADCAST_SEVERITY = ["info", "urgent", "critical"] as const;
 /**
  * The roles a broadcast can be addressed to (FR-6.5). A broadcast with no
@@ -237,6 +243,8 @@ export const patients = pgTable("patients", {
   // When the patient was discharged (in the app or by the EHR feed). Lets a
   // mistaken discharge be undone while the record is still here.
   dischargedAt: timestamp("discharged_at"),
+  // A consult without an admission (see createPatientSchema.consultOnly).
+  consultOnly: boolean("consult_only").notNull().default(false),
 });
 
 export const assignments = pgTable("assignments", {
@@ -303,6 +311,9 @@ export const conversations = pgTable("conversations", {
   participantIds: jsonb("participant_ids").$type<number[]>().notNull(),
   // Patient-linked thread: the care-team conversation for one patient.
   patientId: integer("patient_id").references(() => patients.id),
+  // Who created a group (they, or a director in it, may change its members).
+  // NULL for direct threads and for groups created before this column.
+  createdByUserId: integer("created_by_user_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
@@ -358,6 +369,9 @@ export const messageDeliveryStatus = pgTable("message_delivery_status", {
   // step fires exactly once): re-alert nudge, then covering-provider escalation.
   realertedAt: timestamp("realerted_at"),
   escalatedAt: timestamp("escalated_at"),
+  // Who the escalation step actually handed the message to. NULL after
+  // escalatedAt is set = the step ran and there was NO covering provider.
+  escalatedToUserId: integer("escalated_to_user_id"),
 }, (t) => ({
   // Receipts / unread counts are read per message; mirrored in server/db.ts.
   byMessage: index("message_delivery_status_message_idx").on(t.messageId),
@@ -659,6 +673,39 @@ export const patientConsults = pgTable("patient_consults", {
     .default("requested"),
   respondedAt: timestamp("responded_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
+  // Who asked (told when it is answered, declined, cancelled or unanswered).
+  requestedByUserId: integer("requested_by_user_id").references(() => users.id),
+  // The catalog service it was sent through (org setting "consultServices").
+  serviceId: text("service_id"),
+  // Whether anybody with an account was actually told. A consult nobody was
+  // alerted for is never shown as an ordinary pending one.
+  delivery: text("delivery", { enum: CONSULT_DELIVERY }).notNull().default("alerted"),
+  urgency: text("urgency", { enum: CONSULT_URGENCY }).notNull().default("routine"),
+  // PHI (free text about the patient): shown in the app to the people
+  // involved; NEVER in a push, a realtime frame, a log line or an audit detail.
+  reason: text("reason"),
+  callbackNumber: text("callback_number"),
+  declineReason: text("decline_reason"),
+  // Set when the request went to a covering provider: who they cover.
+  coverForUserId: integer("cover_for_user_id").references(() => users.id),
+  // Sent to every provider of a specialty at once (no named on-call): the
+  // first to accept takes it and the others are closed.
+  fanout: boolean("fanout").notNull().default(false),
+  acknowledgedAt: timestamp("acknowledged_at"),
+  // The chase (services/consults.ts): when to re-alert the consultant and
+  // when to tell the requester and the directors; each step fires once.
+  realertAt: timestamp("realert_at"),
+  escalateAt: timestamp("escalate_at"),
+  realertedAt: timestamp("realerted_at"),
+  escalatedAt: timestamp("escalated_at"),
+  // Why a closed / released row ended ("taken" | "released" | "repointed"),
+  // and who ended it (the colleague who accepted, the person who cancelled).
+  closedReason: text("closed_reason"),
+  closedByUserId: integer("closed_by_user_id").references(() => users.id),
+  // The last change the requester has not yet seen (a lasting marker on
+  // their screen until they dismiss it): accepted | acknowledged | declined |
+  // cancelled | repointed | released | no_answer | sent_to_backup.
+  requesterNotice: text("requester_notice"),
 });
 
 /* ── M11: registration & developer tooling ─────────────────────────────────── */
@@ -2083,6 +2130,10 @@ export const createPatientSchema = z.object({
   specialty: z.string().optional(),
   department: z.string().optional(),
   acuity: z.number().int().min(1).max(5).optional(),
+  // A consult WITHOUT an admission (advice, or a patient going home): the
+  // patient is on the board for their consults only, never as an admission
+  // waiting for a hospitalist.
+  consultOnly: z.boolean().optional(),
   // Optional EHR identifier (MRN/CSN) — printable characters only, no spaces.
   ehrId: z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9._:-]+$/).optional(),
   ...patientIdentityFields,
@@ -2094,21 +2145,35 @@ export const createAssignmentSchema = z.object({
   hospitalistId: z.number().int().positive().optional(),
 });
 
+/** A Postgres `integer` key: anything larger is a 400, never a database error. */
+const dbId = z.number().int().positive().max(2_147_483_647);
+/** Group conversation names (and a direct thread's addressing label). */
+export const CONVERSATION_NAME_MAX = 80;
+/** Members of one group conversation, the creator included. */
+export const GROUP_MEMBERS_MAX = 100;
+/** Zero-width / invisible characters: a message made only of these is empty. */
+const INVISIBLE_CHARS = /[\u200B-\u200F\u2028-\u202F\u2060-\u2064\u206A-\u206F\uFEFF\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u3164\uFFA0]/g;
+/** True when the text shows nothing: empty, whitespace or invisible characters only. */
+export function isBlankText(s: string): boolean {
+  return s.replace(INVISIBLE_CHARS, "").trim().length === 0;
+}
+
 export const createConversationSchema = z.object({
   type: z.enum(CONVERSATION_TYPE).default("direct"),
-  name: z.string().optional(),
-  participantIds: z.array(z.number().int().positive()).min(1),
+  name: z.string().trim().max(CONVERSATION_NAME_MAX).optional(),
+  participantIds: z.array(dbId).min(1).max(GROUP_MEMBERS_MAX),
 });
+export const groupMemberSchema = z.object({ userId: dbId });
 
 export const MESSAGE_PRIORITY = ["routine", "urgent", "stat"] as const;
 
 export const sendMessageSchema = z.object({
-  conversationId: z.number().int().positive(),
+  conversationId: dbId,
   // Empty allowed so a message can be attachment-only. The send route rejects a
   // message that has NEITHER text nor attachments (400 empty_message).
   content: z.string().max(20_000).default(""),
   priority: z.enum(MESSAGE_PRIORITY).default("routine"),
-  attachmentIds: z.array(z.number().int().positive()).max(10).optional(),
+  attachmentIds: z.array(dbId).max(10).optional(),
 });
 
 // Base64 upload of a single attachment (see the attachments route's mime
@@ -2123,7 +2188,7 @@ export const attachmentUploadSchema = z.object({
 });
 
 export const markReadSchema = z.object({
-  messageIds: z.array(z.number().int().positive()).min(1),
+  messageIds: z.array(dbId).min(1).max(1000),
 });
 
 // Forward one message. Exactly one target: an existing conversation the caller
@@ -2131,8 +2196,8 @@ export const markReadSchema = z.object({
 // on-call role target id from /api/messaging/on-call-targets.
 export const forwardMessageSchema = z
   .object({
-    conversationId: z.number().int().positive().optional(),
-    participantIds: z.array(z.number().int().positive()).min(1).max(20).optional(),
+    conversationId: dbId.optional(),
+    participantIds: z.array(dbId).min(1).max(20).optional(),
     roleTarget: z.string().min(1).max(120).optional(),
     // Default routine; the forwarder may opt to keep the original priority.
     keepPriority: z.boolean().default(false),
@@ -2162,7 +2227,7 @@ export const updateTemplateSchema = z
   .refine((v) => Object.keys(v).length > 0, { message: "nothing to update" });
 
 export const acknowledgeSchema = z.object({
-  messageIds: z.array(z.number().int().positive()).min(1),
+  messageIds: z.array(dbId).min(1).max(1000),
 });
 
 export const mfaVerifySchema = z.object({ code: z.string().min(4).max(10) });
@@ -2174,7 +2239,16 @@ export const addCareTeamMemberSchema = z.object({
 export const toggleOnCallSchema = z.object({ onCall: z.boolean() });
 
 export const createConsultSchema = z.object({
-  specialty: z.string().trim().min(1).max(120),
+  // The specialty the consult is filed under. Optional when a catalog
+  // serviceId is given (the service's name is used).
+  specialty: z.string().trim().min(1).max(120).optional(),
+  // A consult SERVICE from the org's catalog: the SERVER resolves who is on
+  // call for it at send time (never the browser's copy of the schedule).
+  serviceId: z.string().trim().min(1).max(64).optional(),
+  urgency: z.enum(CONSULT_URGENCY).optional(),
+  // Short reason for the consult — PHI, shown in the app only.
+  reason: z.string().trim().max(280).optional(),
+  callbackNumber: z.string().trim().max(32).regex(/^[0-9+()\-.\sxX#*]*$/).optional(),
   consultantUserId: z.number().int().positive().optional(),
   // Optional explicit team to consult (the consult service's on-call + members),
   // so the requester records WHO was called by name even when a consultant has
@@ -2183,10 +2257,12 @@ export const createConsultSchema = z.object({
     .array(z.object({ name: z.string().trim().min(1).max(120), userId: z.number().int().positive().optional() }))
     .max(20)
     .optional(),
-});
+}).refine((v) => !!v.specialty || !!v.serviceId, { message: "specialty or serviceId is required" });
 export const updateConsultSchema = z.object({
   status: z.enum(CONSULT_STATUS).optional(),
   consultantUserId: z.number().int().positive().optional(),
+  // Optional short reason with a decline, shown to the requester.
+  declineReason: z.string().trim().max(200).optional(),
 });
 
 export const censusOverrideSchema = z.object({
@@ -2194,8 +2270,10 @@ export const censusOverrideSchema = z.object({
   reason: z.string().min(1),
 });
 
+/** A broadcast is bounded like any message (sendMessageSchema's limit). */
+export const BROADCAST_MESSAGE_MAX = 20_000;
 export const createBroadcastSchema = z.object({
-  message: z.string().min(1),
+  message: z.string().min(1).max(BROADCAST_MESSAGE_MAX),
   severity: z.enum(BROADCAST_SEVERITY).default("urgent"),
   // "all" (or absent) = everyone in the org; otherwise the roles to send to.
   audience: z
@@ -2274,6 +2352,11 @@ export const attestationUpsertSchema = z.object({
 export const orgConfigSchema = z
   .object({
     assignmentTimeoutMin: z.number().int().min(1).max(120).optional(),
+    // Unanswered consults (services/consults.ts): minutes until the
+    // consultant is re-alerted, and until the requester and the directors
+    // are told (and the service's backup is sent it). Org settings.
+    consultRealertMin: z.number().int().min(1).max(120).optional(),
+    consultEscalateMin: z.number().int().min(1).max(240).optional(),
     // The org's ROUTABLE shift types (Settings → Shift types). Never empty — an
     // empty set would leave no one to route an admission to — and no repeats.
     roundRobinShiftTypes: z
@@ -2334,7 +2417,14 @@ export const consultOnCallSchema = z
   .nullable();
 export const consultServiceCreateSchema = z.object({ name: consultServiceName }).strict();
 export const consultServicePatchSchema = z
-  .object({ name: consultServiceName.optional(), onCall: consultOnCallSchema.optional() })
+  .object({
+    name: consultServiceName.optional(),
+    onCall: consultOnCallSchema.optional(),
+    // Who an unanswered consult is sent on to (same shape as onCall).
+    backup: consultOnCallSchema.optional(),
+    // The service's phone line, shown wherever nobody could be alerted. "" clears it.
+    phone: z.string().trim().max(32).regex(/^[0-9+()\-.\sxX#*]*$/).optional(),
+  })
   .strict()
   .refine((v) => Object.keys(v).length > 0, { message: "at least one field is required" });
 export const consultMemberCreateSchema = z

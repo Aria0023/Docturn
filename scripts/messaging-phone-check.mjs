@@ -15,8 +15,9 @@
  *       thread, Back -> re-open, a late-loading image at the bottom, and a
  *       desktop switch between two threads with the same message count;
  *   receipts (A.CON-SHO-26)
- *     • a fresh 1:1 message shows "Delivered" (never a hard-coded "Read"), turns
- *       "Read" live when the recipient reads it, a failed/offline send shows
+ *     • a fresh 1:1 message shows "Sent" (never an assumed "Delivered" or a
+ *       hard-coded "Read"), turns "Delivered" when the recipient's device
+ *       receives it and "Read" live when the recipient reads it, a failed/offline send shows
  *       "Not sent", keeps the text (Edit puts it back in the composer) and
  *       Retry delivers it;
  *   modules  (A.CON-SHO-40)
@@ -255,7 +256,7 @@ for (const width of WIDTHS) {
   rec("priority chips + Templates share one row (no wasted thread height)", row.tops.length === 1, JSON.stringify(row));
   // Software keyboard (emulated as a shorter viewport while the composer has
   // focus): the newest message and Send stay on screen.
-  await page.locator('input[aria-label="Message"]').focus();
+  await page.locator('textarea[aria-label="Message"]').focus();
   await page.setViewportSize({ width, height: ALL[width] - 290 });
   // Let the (deliberately slow) thumbnails finish: their load handler re-pins.
   await page.waitForFunction(() => [...document.querySelectorAll("[data-thread-scroll] img")].every((i) => i.complete), null, { timeout: 8000 }).catch(() => {});
@@ -296,7 +297,7 @@ pctx.on("page", (p) => popups.push(p.url()));
 await uiLogin(page, "hospitalist", "ISPN", "chen");
 await openMessages(page);
 await tapThread(page, PATEL);
-const composer = page.locator('input[aria-label="Message"]');
+const composer = page.locator('textarea[aria-label="Message"]');
 const typeAndSend = async (text) => { await composer.fill(text); await page.locator('button[title="Send"]').click(); };
 const bubble = (text) => page.locator("[data-message]", { hasText: text });
 const receiptOf = (text) => page.evaluate((t) => { const el = [...document.querySelectorAll("[data-message]")].find((m) => (m.textContent || "").includes(t)); if (!el) return null; const r = el.querySelector("[data-receipt]"); return r ? r.getAttribute("data-receipt") : "none"; }, text);
@@ -305,10 +306,15 @@ const receiptOf = (text) => page.evaluate((t) => { const el = [...document.query
 {
   const t = "Receipt probe " + Date.now();
   await typeAndSend(t);
-  await page.waitForFunction((t) => [...document.querySelectorAll("[data-message]")].some((m) => (m.textContent || "").includes(t) && m.querySelector('[data-receipt="delivered"]')), t, { timeout: 8000 }).catch(() => {});
+  // "Delivered" is recorded when one of the recipient's devices actually
+  // receives the message — never at send time. patel is not connected here,
+  // so the fresh message reads Sent; his device fetching it makes it Delivered.
+  await page.waitForFunction((t) => [...document.querySelectorAll("[data-message]")].some((m) => (m.textContent || "").includes(t) && m.querySelector('[data-receipt="sent"]')), t, { timeout: 8000 }).catch(() => {});
   const before = await receiptOf(t);
-  rec("a fresh 1:1 message reads Delivered, not Read", before === "delivered", "receipt=" + before);
+  rec("a fresh 1:1 message reads Sent — not Delivered, not Read — until a device has it", before === "sent", "receipt=" + before);
   const msgs = (await patel.call("GET", `/api/messaging/conversations/${pConv.id}/messages`)).body;
+  const got = await page.waitForFunction((t) => [...document.querySelectorAll("[data-message]")].some((m) => (m.textContent || "").includes(t) && m.querySelector('[data-receipt="delivered"]')), t, { timeout: 6000 }).then(() => true).catch(() => false);
+  rec("it turns Delivered live when the recipient's device receives it", got, "receipt=" + (await receiptOf(t)));
   const mine = msgs.find((m) => m.content === t);
   await patel.call("POST", "/api/messaging/messages/mark-read", { messageIds: [mine.id] });
   const live = await page.waitForFunction((t) => [...document.querySelectorAll("[data-message]")].some((m) => (m.textContent || "").includes(t) && m.querySelector('[data-receipt="read"]')), t, { timeout: 6000 }).then(() => true).catch(() => false);
@@ -327,7 +333,7 @@ const receiptOf = (text) => page.evaluate((t) => { const el = [...document.query
   rec("Retry is a >= 44px control on the failed message", rr && rr.height >= TAP && rr.width >= TAP, JSON.stringify(rr));
   await page.unroute("**/api/messaging/send");
   await retry.click().catch(() => {});
-  const ok = await page.waitForFunction((t) => { const els = [...document.querySelectorAll("[data-message]")].filter((m) => (m.textContent || "").includes(t)); return els.length === 1 && els[0].querySelector('[data-receipt="delivered"], [data-receipt="read"]'); }, t, { timeout: 8000 }).then(() => true).catch(() => false);
+  const ok = await page.waitForFunction((t) => { const els = [...document.querySelectorAll("[data-message]")].filter((m) => (m.textContent || "").includes(t)); return els.length === 1 && els[0].querySelector('[data-receipt="sent"], [data-receipt="delivered"], [data-receipt="read"]'); }, t, { timeout: 8000 }).then(() => true).catch(() => false);
   const server = ((await patel.call("GET", `/api/messaging/conversations/${pConv.id}/messages`)).body || []).filter((m) => m.content === t).length;
   rec("Retry delivers it exactly once", ok && server === 1, `on server: ${server}`);
   // Edit returns a failed message's text to the composer (the draft is kept).
@@ -355,7 +361,7 @@ const receiptOf = (text) => page.evaluate((t) => { const el = [...document.query
   rec("a STAT refused by the server (priority switched off) shows Not sent, not Awaiting ack", st === "failed" && !/Awaiting ack/.test(reason), "receipt=" + st);
   rec("…with the reason and a Send as routine action", /switched off/i.test(reason) && (await bubble(t).locator("button[data-send-routine]").count()) === 1, reason.slice(0, 120));
   await bubble(t).locator("button[data-send-routine]").click().catch(() => {});
-  const ok = await page.waitForFunction((t) => [...document.querySelectorAll("[data-message]")].some((m) => (m.textContent || "").includes(t) && m.querySelector('[data-receipt="delivered"], [data-receipt="read"]')), t, { timeout: 8000 }).then(() => true).catch(() => false);
+  const ok = await page.waitForFunction((t) => [...document.querySelectorAll("[data-message]")].some((m) => (m.textContent || "").includes(t) && m.querySelector('[data-receipt="sent"], [data-receipt="delivered"], [data-receipt="read"]')), t, { timeout: 8000 }).then(() => true).catch(() => false);
   const srv = ((await patel.call("GET", `/api/messaging/conversations/${pConv.id}/messages`)).body || []).find((m) => m.content === t);
   rec("Send as routine delivers it as routine", ok && srv && srv.priority === "routine", srv ? srv.priority : "missing");
   const chipsGone = await page.waitForFunction(() => ![...document.querySelectorAll("button")].some((b) => /^(STAT|Urgent)$/.test((b.textContent || "").trim()) && b.offsetParent !== null), null, { timeout: 6000 }).then(() => true).catch(() => false);
@@ -547,11 +553,11 @@ await pctx.close();
   await pb.waitForFunction(() => { const s = window.DT && window.DT.getState(); return s && s.session && s.modules && s.modules["messaging.patientThreads"] !== false; }, null, { timeout: 15000 }).catch(() => {});
   await toBoard(pb);
   await pb.locator("button", { hasText: "Message team" }).first().click().catch(() => {});
-  const opened = await pb.waitForFunction(() => window.DT.getState().ui.nav === "messages" && !!document.querySelector('input[aria-label="Message"]'), null, { timeout: 8000 }).then(() => true).catch(() => false);
+  const opened = await pb.waitForFunction(() => window.DT.getState().ui.nav === "messages" && !!document.querySelector('textarea[aria-label="Message"]'), null, { timeout: 8000 }).then(() => true).catch(() => false);
   rec("on: \"Message team\" opens the thread itself on a phone (composer on screen)", opened);
   await pb.evaluate(() => window.DT.actions.setNav("board")); await sleep(400);
   await pb.evaluate(() => window.DT.actions.setNav("messages")); await sleep(700);
-  const atList = await pb.evaluate(() => !document.querySelector('input[aria-label="Message"]'));
+  const atList = await pb.evaluate(() => !document.querySelector('textarea[aria-label="Message"]'));
   rec("…and a later visit to Messages starts at the list again", atList);
   await ctx.close();
 }

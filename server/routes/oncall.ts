@@ -98,6 +98,10 @@ export interface BoardRow {
   service: string;
   holderName: string | null;
   holderUserId: number | null;
+  /** Consult services: nobody with an active account is on call for it. */
+  uncovered?: boolean;
+  /** Consult services: the service's phone line, when the catalog has one. */
+  phone?: string | null;
   /** Set when the holder is on DND and designated a covering provider. */
   covering: { userId: number; name: string } | null;
   dnd: boolean;
@@ -142,7 +146,10 @@ export async function buildOnCallBoard(
   ) {
     // A holder must be a real in-org user to be addressable; a named-but-
     // unmatched holder still shows (the schedule says so) but isn't messageable.
-    const holderUserId = base.holderUserId != null && byId.has(base.holderUserId) ? base.holderUserId : null;
+    // A deactivated account holds nothing: it cannot sign in, so it is never
+    // offered as the person to message or consult.
+    const holderUser = base.holderUserId != null ? byId.get(base.holderUserId) : undefined;
+    const holderUserId = holderUser && !holderUser.disabledAt ? holderUser.id : null;
     const key = `${base.kind}|${base.label.toLowerCase()}|${holderUserId ?? (base.holderName ?? "").toLowerCase()}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -199,6 +206,10 @@ export async function buildOnCallBoard(
       if (userId == null && typeof onCall?.name === "string") {
         userId = byName.get(onCall.name.trim().toLowerCase())?.id ?? null;
       }
+      // Checked at read time: a listed on-call whose account is deactivated
+      // (or who has no account) leaves the service UNCOVERED on this board.
+      const holder = userId != null ? byId.get(userId) : undefined;
+      const uncovered = !holder || !!holder.disabledAt;
       await push({
         kind: "consult_service",
         id: `consult_service:${svc.id ?? svc.name}`,
@@ -211,7 +222,9 @@ export async function buildOnCallBoard(
         hours: "",
         source: "consults",
         asOf: null,
-        secure: userId != null,
+        secure: !uncovered,
+        uncovered,
+        phone: typeof svc?.phone === "string" && svc.phone ? svc.phone : null,
       });
     }
   }

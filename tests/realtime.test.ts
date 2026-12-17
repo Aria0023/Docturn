@@ -197,7 +197,7 @@ describe("realtime websocket", () => {
       const chen = supertest.agent(ctx.app);
       await chen.post("/api/login").send({ orgCode: "ISPN", username: "chen", password: DEV_PASSWORD });
       const convo = await chen.post("/api/messaging/conversations").send({ type: "direct", participantIds: [patelId] });
-      expect(convo.status).toBe(201);
+      expect([200, 201]).toContain(convo.status); // 200 = this pair's existing thread
 
       // The client lies: names lopez (same org, not a member) and dev (other tenant).
       const patelGot = patelWs.waitFor((m) => m.type === "user_typing" && m.conversationId === convo.body.id);

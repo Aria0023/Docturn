@@ -847,6 +847,8 @@
     "liveDemo",
     // consults addressed to me (patient initials, room, issue)
     "myConsults",
+    // consults I asked for (patient initials, room) and their timings
+    "sentConsults", "consultTimings",
   ];
   // The signed-in person's identity and per-user settings — reset on sign-out
   // so nothing of the previous user survives in memory either.

@@ -380,6 +380,50 @@ export async function ensureDemoStaff(storage: DatabaseStorage, orgId: number): 
 }
 
 /**
+ * The demo's consult services, so "an ER consult goes straight to the
+ * consultant on call" can be shown without any set-up: four services, each
+ * with an on-call who HAS an account (and so is really alerted), a backup for
+ * one, and a phone line. Added once at server start on synthetic instances
+ * only (never by seed(), which the test suite counts against), and only to an
+ * organization that has no catalog of its own. Fictional numbers.
+ */
+const DEMO_CONSULT_SERVICES: Array<{ id: string; name: string; onCall: string; backup?: string; phone: string }> = [
+  { id: "cs_demo_cardiology", name: "Cardiology", onCall: "liu", backup: "kazanchyan", phone: "555-0141" },
+  { id: "cs_demo_gi", name: "GI", onCall: "lopez", phone: "555-0142" },
+  { id: "cs_demo_neurology", name: "Neurology", onCall: "patel", phone: "555-0143" },
+  { id: "cs_demo_nephrology", name: "Nephrology", onCall: "chen", phone: "555-0144" },
+];
+export async function ensureDemoConsultServices(storage: DatabaseStorage, orgId: number): Promise<number> {
+  if (!isSyntheticDataMode()) return 0;
+  if ((await storage.getOrgSetting(orgId, "demoConsultServicesSeeded")) === true) return 0;
+  const existing = await storage.getOrgSetting(orgId, "consultServices");
+  let added = 0;
+  if (!Array.isArray(existing) || existing.length === 0) {
+    const short = (name: string) => name.replace(/^Dr\.?\s*/i, "").split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
+    const list = [];
+    for (const d of DEMO_CONSULT_SERVICES) {
+      const on = await storage.getUserByUsername(orgId, d.onCall);
+      const bk = d.backup ? await storage.getUserByUsername(orgId, d.backup) : undefined;
+      if (!on || on.disabledAt) continue;
+      list.push({
+        id: d.id,
+        name: d.name,
+        onCall: { name: on.displayName, userId: on.id, avatar: short(on.displayName) },
+        backup: bk && !bk.disabledAt ? { name: bk.displayName, userId: bk.id, avatar: short(bk.displayName) } : null,
+        phone: d.phone,
+        members: [],
+      });
+    }
+    if (list.length) {
+      await storage.setOrgSetting(orgId, "consultServices", list, null as unknown as number);
+      added = list.length;
+    }
+  }
+  await storage.setOrgSetting(orgId, "demoConsultServicesSeeded", true, null as unknown as number);
+  return added;
+}
+
+/**
  * A believable board for the demo: each hospitalist's seeded census number
  * gets that many accepted patients behind it, so Team census, the Patient
  * board, hand-off and the trends have something real to show. Entirely

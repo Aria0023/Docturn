@@ -123,7 +123,7 @@ import {
 } from "@shared/schema";
 
 /** Insert shape for a patient — the EHR id (MRN/CSN) is optional. */
-type PatientOptional = "ehrId" | "fullName" | "dateOfBirth" | "mrn" | "source" | "bedUnit" | "bedReadyAt" | "bedReadyBy" | "escalatedAt" | "dischargedAt";
+type PatientOptional = "ehrId" | "fullName" | "dateOfBirth" | "mrn" | "source" | "bedUnit" | "bedReadyAt" | "bedReadyBy" | "escalatedAt" | "dischargedAt" | "consultOnly";
 export type NewPatient = Omit<Patient, "id" | "createdAt" | PatientOptional> & Partial<Pick<Patient, PatientOptional>>;
 
 /** The executor handed to a `db.transaction()` callback. */
@@ -389,8 +389,14 @@ export interface IStorage {
     id: number,
   ): Promise<Conversation | undefined>;
   createConversation(
-    c: Omit<Conversation, "id" | "createdAt">,
+    c: Omit<Conversation, "id" | "createdAt" | "createdByUserId"> & { createdByUserId?: number | null },
   ): Promise<Conversation>;
+  /** Replace a conversation's member list (group membership changes). */
+  setConversationParticipants(
+    orgId: number,
+    conversationId: number,
+    participantIds: number[],
+  ): Promise<Conversation | undefined>;
   getConversationByPatient(
     orgId: number,
     patientId: number,
@@ -473,9 +479,27 @@ export interface IStorage {
   getMessage(orgId: number, id: number): Promise<Message | undefined>;
   softDeleteMessage(orgId: number, id: number): Promise<void>;
   createDeliveryStatuses(
-    rows: Omit<MessageDeliveryStatus, "id">[],
+    rows: Array<Omit<MessageDeliveryStatus, "id" | "escalatedToUserId"> & { escalatedToUserId?: number | null }>,
   ): Promise<void>;
   markRead(userId: number, messageIds: number[]): Promise<void>;
+  /**
+   * Stamp delivered_at on this user's not-yet-delivered rows (the given
+   * messages, or all of them): one of THEIR devices has now received the
+   * message. Returns only the rows this call changed.
+   */
+  markDelivered(
+    orgId: number,
+    userId: number,
+    messageIds?: number[],
+  ): Promise<{ at: Date; rows: Array<{ messageId: number; conversationId: number; senderId: number }> }>;
+  /** Who the escalation step handed a delivery row's message to. */
+  setDeliveryEscalatedTo(deliveryId: number, userId: number): Promise<void>;
+  /** STATs from others that `userId` has not acknowledged, oldest first: ids only. */
+  statAwaitingDetailFor(
+    orgId: number,
+    userId: number,
+    conversationIds: number[],
+  ): Promise<Array<{ conversationId: number; messageId: number; senderId: number; createdAt: Date }>>;
   listDeliveryForMessages(
     messageIds: number[],
   ): Promise<MessageDeliveryStatus[]>;
@@ -1309,9 +1333,19 @@ export class DatabaseStorage implements IStorage {
       );
     return row;
   }
-  async createConversation(c: Omit<Conversation, "id" | "createdAt">) {
+  async createConversation(
+    c: Omit<Conversation, "id" | "createdAt" | "createdByUserId"> & { createdByUserId?: number | null },
+  ) {
     const [row] = await this.db.insert(conversations).values(c).returning();
     return row!;
+  }
+  async setConversationParticipants(orgId: number, conversationId: number, participantIds: number[]) {
+    const [row] = await this.db
+      .update(conversations)
+      .set({ participantIds: Array.from(new Set(participantIds)) })
+      .where(and(eq(conversations.organizationId, orgId), eq(conversations.id, conversationId)))
+      .returning();
+    return row;
   }
   async listMessagesPage(orgId: number, conversationId: number, opts: MessagePageOptions = {}) {
     const limit = clampPage(opts.limit);
@@ -1516,7 +1550,9 @@ export class DatabaseStorage implements IStorage {
           participantIds.map((uid) => ({
             messageId: row!.id,
             userId: uid,
-            deliveredAt: now,
+            // "Delivered" is recorded when one of the recipient's devices
+            // actually receives it (markDelivered) — never assumed at send.
+            deliveredAt: uid === m.senderId ? now : null,
             readAt: uid === m.senderId ? now : null,
             acknowledgedAt: uid === m.senderId ? now : null,
             realertedAt: null,
@@ -1540,15 +1576,93 @@ export class DatabaseStorage implements IStorage {
       .set({ deletedAt: new Date() })
       .where(and(eq(messages.organizationId, orgId), eq(messages.id, id)));
   }
-  async createDeliveryStatuses(rows: Omit<MessageDeliveryStatus, "id">[]) {
+  async createDeliveryStatuses(
+    rows: Array<Omit<MessageDeliveryStatus, "id" | "escalatedToUserId"> & { escalatedToUserId?: number | null }>,
+  ) {
     if (rows.length === 0) return;
     await this.db.insert(messageDeliveryStatus).values(rows);
   }
-  async markRead(userId: number, messageIds: number[]) {
-    if (messageIds.length === 0) return;
+  async markDelivered(orgId: number, userId: number, messageIds?: number[]) {
+    const at = new Date();
+    if (messageIds && messageIds.length === 0) return { at, rows: [] };
+    const conds = [
+      eq(messageDeliveryStatus.userId, userId),
+      isNull(messageDeliveryStatus.deliveredAt),
+      // Unread only: reading stamps delivered itself (markRead), and this
+      // keeps the lookup on the per-user unread index.
+      isNull(messageDeliveryStatus.readAt),
+      eq(messages.organizationId, orgId),
+      isNull(messages.deletedAt),
+    ];
+    if (messageIds) conds.push(inArray(messageDeliveryStatus.messageId, messageIds));
+    const found = await this.db
+      .select({
+        deliveryId: messageDeliveryStatus.id,
+        messageId: messages.id,
+        conversationId: messages.conversationId,
+        senderId: messages.senderId,
+      })
+      .from(messageDeliveryStatus)
+      .innerJoin(messages, eq(messages.id, messageDeliveryStatus.messageId))
+      .where(and(...conds))
+      .limit(2000);
+    if (found.length === 0) return { at, rows: [] };
+    const changed = await this.db
+      .update(messageDeliveryStatus)
+      .set({ deliveredAt: at })
+      .where(
+        and(
+          inArray(messageDeliveryStatus.id, found.map((r) => r.deliveryId)),
+          isNull(messageDeliveryStatus.deliveredAt),
+        ),
+      )
+      .returning({ id: messageDeliveryStatus.id });
+    const ok = new Set(changed.map((r) => r.id));
+    return {
+      at,
+      rows: found
+        .filter((r) => ok.has(r.deliveryId))
+        .map((r) => ({ messageId: r.messageId, conversationId: r.conversationId, senderId: r.senderId })),
+    };
+  }
+  async setDeliveryEscalatedTo(deliveryId: number, userId: number) {
     await this.db
       .update(messageDeliveryStatus)
-      .set({ readAt: new Date() })
+      .set({ escalatedToUserId: userId })
+      .where(eq(messageDeliveryStatus.id, deliveryId));
+  }
+  async statAwaitingDetailFor(orgId: number, userId: number, conversationIds: number[]) {
+    if (conversationIds.length === 0) return [];
+    return this.db
+      .select({
+        conversationId: messages.conversationId,
+        messageId: messages.id,
+        senderId: messages.senderId,
+        createdAt: messages.createdAt,
+      })
+      .from(messageDeliveryStatus)
+      .innerJoin(messages, eq(messages.id, messageDeliveryStatus.messageId))
+      .where(
+        and(
+          eq(messages.organizationId, orgId),
+          inArray(messages.conversationId, conversationIds),
+          isNull(messages.deletedAt),
+          eq(messages.priority, "stat"),
+          ne(messages.senderId, userId),
+          eq(messageDeliveryStatus.userId, userId),
+          isNull(messageDeliveryStatus.acknowledgedAt),
+        ),
+      )
+      .orderBy(asc(messages.id))
+      .limit(200);
+  }
+  async markRead(userId: number, messageIds: number[]) {
+    if (messageIds.length === 0) return;
+    const now = new Date();
+    await this.db
+      .update(messageDeliveryStatus)
+      // Reading it is proof a device received it.
+      .set({ readAt: now, deliveredAt: sql`coalesce(${messageDeliveryStatus.deliveredAt}, ${now})` })
       .where(
         and(
           eq(messageDeliveryStatus.userId, userId),
@@ -1636,7 +1750,7 @@ export class DatabaseStorage implements IStorage {
   }
   /** Give an escalation claim back so the next sweep retries it. */
   async releaseDeliveryEscalation(deliveryId: number) {
-    await this.db.update(messageDeliveryStatus).set({ escalatedAt: null }).where(eq(messageDeliveryStatus.id, deliveryId));
+    await this.db.update(messageDeliveryStatus).set({ escalatedAt: null, escalatedToUserId: null }).where(eq(messageDeliveryStatus.id, deliveryId));
   }
 
   // ── Message attachments ──────────────────────────────────────────────────
@@ -3282,7 +3396,14 @@ export class DatabaseStorage implements IStorage {
         id: patientConsults.id,
         patientId: patientConsults.patientId,
         specialty: patientConsults.specialty,
+        status: patientConsults.status,
         createdAt: patientConsults.createdAt,
+        acknowledgedAt: patientConsults.acknowledgedAt,
+        urgency: patientConsults.urgency,
+        reason: patientConsults.reason,
+        callbackNumber: patientConsults.callbackNumber,
+        requestedByUserId: patientConsults.requestedByUserId,
+        coverForUserId: patientConsults.coverForUserId,
         initials: patients.initials,
         roomNumber: patients.roomNumber,
         issueSummary: patients.issueSummary,
@@ -3295,10 +3416,103 @@ export class DatabaseStorage implements IStorage {
         and(
           eq(patientConsults.organizationId, orgId),
           eq(patientConsults.consultantUserId, userId),
-          eq(patientConsults.status, "requested"),
+          inArray(patientConsults.status, ["requested", "acknowledged"]),
         ),
       )
       .orderBy(desc(patientConsults.createdAt));
+  }
+  /**
+   * The consults ONE person asked for that are still open, or carry a change
+   * they have not yet seen — with the minimum of the patient to recognise them.
+   */
+  async listConsultsRequestedBy(orgId: number, userId: number) {
+    return this.db
+      .select({
+        consult: patientConsults,
+        initials: patients.initials,
+        roomNumber: patients.roomNumber,
+      })
+      .from(patientConsults)
+      .innerJoin(patients, and(eq(patients.id, patientConsults.patientId), eq(patients.organizationId, patientConsults.organizationId)))
+      .where(
+        and(
+          eq(patientConsults.organizationId, orgId),
+          eq(patientConsults.requestedByUserId, userId),
+          ne(patients.status, "discharged"),
+          or(
+            inArray(patientConsults.status, ["requested", "acknowledged"]),
+            isNotNull(patientConsults.requesterNotice),
+          ),
+        ),
+      )
+      .orderBy(desc(patientConsults.createdAt));
+  }
+  /** Open requests (not yet accepted or declined) addressed to one account. */
+  async listOpenConsultsForConsultant(orgId: number, userId: number) {
+    return this.db
+      .select()
+      .from(patientConsults)
+      .where(
+        and(
+          eq(patientConsults.organizationId, orgId),
+          eq(patientConsults.consultantUserId, userId),
+          inArray(patientConsults.status, ["requested", "acknowledged"]),
+        ),
+      );
+  }
+  /**
+   * Unanswered, alerted consults with a chase step due (every org — the sweep
+   * handles each row inside its own organization).
+   */
+  async listConsultsDue(now: Date, limit: number) {
+    return this.db
+      .select()
+      .from(patientConsults)
+      .where(
+        and(
+          eq(patientConsults.status, "requested"),
+          eq(patientConsults.delivery, "alerted"),
+          or(
+            and(isNull(patientConsults.realertedAt), lte(patientConsults.realertAt, now)),
+            and(isNull(patientConsults.escalatedAt), lte(patientConsults.escalateAt, now)),
+          ),
+        ),
+      )
+      .orderBy(asc(patientConsults.createdAt))
+      .limit(limit);
+  }
+  /** Open consults still addressed to an account that can no longer sign in. */
+  async listOpenConsultsOfDisabledUsers(limit: number) {
+    const rows = await this.db
+      .select({ consult: patientConsults })
+      .from(patientConsults)
+      .innerJoin(users, eq(users.id, patientConsults.consultantUserId))
+      .where(and(inArray(patientConsults.status, ["requested", "acknowledged"]), isNotNull(users.disabledAt)))
+      .limit(limit);
+    return rows.map((r) => r.consult);
+  }
+  /**
+   * Claim one chase step exactly once: stamps the step's time only if it is
+   * still unstamped and the consult is still unanswered. Null = someone else
+   * (another instance, or an answer) got there first.
+   */
+  async claimConsultStep(orgId: number, id: number, step: "realert" | "escalate", at: Date) {
+    const col = step === "realert" ? patientConsults.realertedAt : patientConsults.escalatedAt;
+    const [row] = await this.db
+      .update(patientConsults)
+      .set(step === "realert" ? { realertedAt: at } : { escalatedAt: at })
+      .where(and(eq(patientConsults.organizationId, orgId), eq(patientConsults.id, id), eq(patientConsults.status, "requested"), isNull(col)))
+      .returning();
+    return row ?? null;
+  }
+  /** Change a consult only if it is still in one of `from` (first answer wins). */
+  async transitionConsult(orgId: number, id: number, from: PatientConsult["status"][], patch: Partial<PatientConsult>) {
+    const [row] = await this.db
+      .update(patientConsults)
+      .set(patch)
+      .where(and(eq(patientConsults.organizationId, orgId), eq(patientConsults.id, id), inArray(patientConsults.status, from)))
+      .returning();
+    return row ?? null;
   }
   async listActiveConsults(orgId: number) {
     // Include accepted/declined so the board can show who responded (and who
@@ -3309,17 +3523,17 @@ export class DatabaseStorage implements IStorage {
       .where(
         and(
           eq(patientConsults.organizationId, orgId),
-          inArray(patientConsults.status, ["requested", "accepted", "declined", "active"]),
+          inArray(patientConsults.status, ["requested", "acknowledged", "accepted", "declined", "active"]),
         ),
       );
   }
   async createConsult(
-    row: Omit<PatientConsult, "id" | "createdAt" | "respondedAt" | "consultantName">
-      & { respondedAt?: Date | null; consultantName?: string | null },
+    row: Pick<PatientConsult, "organizationId" | "patientId" | "specialty" | "consultantUserId" | "status">
+      & Partial<Omit<PatientConsult, "id" | "organizationId" | "patientId" | "specialty" | "consultantUserId" | "status">>,
   ) {
     const [created] = await this.db
       .insert(patientConsults)
-      .values(row)
+      .values({ ...row, delivery: row.delivery ?? (row.consultantUserId == null ? "not_alerted" : "alerted") })
       .returning();
     return created!;
   }

@@ -138,6 +138,14 @@ self.addEventListener("fetch", (event) => {
 // Message wake-ups ("New secure message", "STAT secure message", "Escalated
 // STAT message needs attention", …) open the Messages screen when tapped.
 const isMessagePush = (title) => /message/i.test(title || "");
+// The alert's kind, from its (content-free) title.
+const pushTag = (title) => {
+  const t = String(title || "");
+  if (/stat|escalat/i.test(t)) return "docturn-stat";
+  if (/urgent/i.test(t)) return "docturn-urgent";
+  if (/message/i.test(t)) return "docturn-msg";
+  return "docturn-other";
+};
 
 self.addEventListener("push", (event) => {
   let title = "DocTurn";
@@ -151,7 +159,14 @@ self.addEventListener("push", (event) => {
       body: "Open DocTurn to view.",
       icon: "/icons/icon-192.png",
       badge: "/icons/icon-192.png",
-      tag: "docturn-msg",
+      // One notification per KIND: a later routine alert replaces only the
+      // routine one — it can never overwrite a STAT (or escalated / urgent)
+      // alert that is still waiting to be seen.
+      tag: pushTag(title),
+      // A STAT stays on screen until the user deals with it, and alerts again
+      // if a second one arrives.
+      requireInteraction: pushTag(title) === "docturn-stat",
+      renotify: pushTag(title) === "docturn-stat",
       data: { nav },
     }),
     // App-icon badge (A.CON-MIN-17) while the app is not in front: the payload

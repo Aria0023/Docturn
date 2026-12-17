@@ -23,6 +23,7 @@ import { randomBytes } from "node:crypto";
 import type { Role, User } from "@shared/schema";
 import { appendAudit } from "../audit.js";
 import { releasePendingForHospitalist } from "./assignments.js";
+import { releaseConsultsForUser } from "./consults.js";
 import { endSessionsOfDeactivatedUser, hashPassword } from "../auth.js";
 import { broadcastRotationChange } from "./notifications.js";
 import { storage } from "../storage.js";
@@ -150,6 +151,7 @@ export async function deactivateAccount(target: User): Promise<void> {
       broadcastRotationChange(target.organizationId);
     }
     if (profile) await releasePendingForHospitalist(storage(), target.organizationId, profile.id);
+    await releaseConsultsForUser(storage(), target.organizationId, target.id);
   }
   endSessionsOfDeactivatedUser(target.id);
 }

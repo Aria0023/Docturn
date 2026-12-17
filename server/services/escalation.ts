@@ -63,7 +63,9 @@ async function sendStatSmsFallback(
  *                                 changed), notify, and audit (risk high).
  *                                 The sender and the recipient get a
  *                                 STAT_ESCALATED frame whether or not anyone
- *                                 was covering.
+ *                                 was covering; it and the delivery row
+ *                                 (escalated_to_user_id) say WHO received it,
+ *                                 or that nobody did.
  *
  * Each step fires exactly once per recipient (realerted_at / escalated_at on the
  * delivery row). No PHI leaves the system: pushes are generic wake-ups and audit
@@ -232,7 +234,8 @@ export async function runStatEscalationSweep(
                 {
                   messageId: row.messageId,
                   userId: coveringId,
-                  deliveredAt: new Date(),
+                  deliveredAt: null, // stamped when their device confirms it
+
                   readAt: null,
                   acknowledgedAt: null,
                   realertedAt: new Date(), // covering starts past the re-alert step
@@ -289,6 +292,15 @@ export async function runStatEscalationSweep(
         }
       }
       handedOver = true;
+      // The REAL outcome, on the row: who was handed the message. It stays
+      // NULL when nobody was — the sender must never read "Escalated" for a
+      // message that went to no one (they have to pick up the phone).
+      let escalatedTo: { userId: number; displayName: string } | null = null;
+      if (delivery != null && coveringId != null) {
+        await s.setDeliveryEscalatedTo(row.deliveryId, coveringId);
+        const cu = await s.getUser(row.organizationId, coveringId);
+        escalatedTo = { userId: coveringId, displayName: cu?.displayName ?? "" };
+      }
       // Last-resort PHI-free SMS nudge to the unresponsive recipient (default
       // on; developer/operator can disable per org). No-op stub without creds.
       const smsSent = await sendStatSmsFallback(
@@ -309,6 +321,9 @@ export async function runStatEscalationSweep(
         userId: row.userId,
         escalatedAt: escalatedAt.toISOString(),
         coveringUserId: delivery != null ? coveringId : null,
+        // Who received it (a staff name, never patient data); null = no
+        // covering provider — NOT escalated to anyone.
+        escalatedTo,
         coveringRowAdded,
       });
       await appendAudit({

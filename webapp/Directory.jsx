@@ -203,6 +203,8 @@ function Directory({ providers, onMessage }) {
         })}
         {list.length === 0 && <div style={{ textAlign: "center", padding: 40, color: "var(--muted-foreground)", fontSize: 13 }}>No providers match "{q}".</div>}
       </Card>
+      {/* Everyone else in the organization — all roles (Messaging.jsx). */}
+      {window.OrgPeopleDirectory ? <window.OrgPeopleDirectory q={q} onMessage={onMessage} /> : null}
     </PageWrap>
   );
 }

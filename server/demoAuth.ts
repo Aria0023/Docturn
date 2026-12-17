@@ -67,6 +67,8 @@ export async function resolveDemoUser(token: string): Promise<User | null> {
 // generation check above would refuse them anyway on their next use); the
 // operator's "Sign out all" drops every token but the operator's own.
 onSessionsRevoked((r) => {
+  // ONE cookie session signed out: that is not this person's demo tokens.
+  if (!r.all && r.reason === "signed_out") return;
   for (const [t, p] of tokens) {
     if ((r.all || p.id === r.userId) && demoConnectionId(t) !== r.exceptSessionId) {
       tokens.delete(t);

@@ -420,6 +420,14 @@ function ConsultAdd({ services, onPick, label, only }) {
   const personOnly = only === "person" || !hasCatalog;
   const [tab, setTab] = React.useState(personOnly ? "person" : "service");
   const [q, setQ] = React.useState("");
+  // Sent with the request: how urgent, why (short), and the number to call
+  // back. The reason is about the patient — it is shown in the app to the
+  // people involved and never put in an alert.
+  const [urgency, setUrgency] = React.useState("routine");
+  const [reason, setReason] = React.useState("");
+  const [callback, setCallback] = React.useState("");
+  const withDetails = only !== "person";
+  const details = () => ({ urgency, reason: reason.trim(), callbackNumber: callback.trim() });
   const btnRef = React.useRef(null);
   const list = hasCatalog ? services : [];
   React.useEffect(() => { if (personOnly && tab !== "person") setTab("person"); }, [personOnly]);
@@ -444,7 +452,7 @@ function ConsultAdd({ services, onPick, label, only }) {
     const room = Math.max(160, Math.round((up ? r.top : below) - 18));
     return { left, width, room, top: up ? null : Math.round(r.bottom + 6), bottom: up ? Math.round(vh - r.top + 6) : null };
   }
-  function toggle() { setOpen((v) => { const nv = !v; if (nv) { setPos(place()); setQ(""); } return nv; }); }
+  function toggle() { setOpen((v) => { const nv = !v; if (nv) { setPos(place()); setQ(""); setUrgency("routine"); setReason(""); setCallback(""); } return nv; }); }
   const tabBtn = (id, text) => (
     <button type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
       style={{ flex: 1, height: 32, border: "none", borderRadius: "var(--radius-sm, 6px)", cursor: "pointer", fontSize: 12.5, fontWeight: 600, fontFamily: "var(--font-sans)",
@@ -460,6 +468,22 @@ function ConsultAdd({ services, onPick, label, only }) {
         <React.Fragment>
           <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 9998 }} />
           <div data-consult-menu style={{ position: "fixed", left: pos.left, top: pos.top == null ? undefined : pos.top, bottom: pos.bottom == null ? undefined : pos.bottom, zIndex: 9999, width: pos.width, maxWidth: "92vw", maxHeight: Math.min(pos.room, Math.round((window.innerHeight || 768) * 0.7)), display: "flex", flexDirection: "column", background: "var(--card)", border: "1px solid var(--border)", borderRadius: "var(--radius-md)", boxShadow: "var(--shadow-xl)", padding: 10, gap: 8 }}>
+            {withDetails && (
+              <div data-consult-details style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div role="radiogroup" aria-label="Urgency" style={{ display: "flex", gap: 2, padding: 3, background: "var(--secondary)", borderRadius: "var(--radius-md)" }}>
+                  {[["routine", "Routine"], ["urgent", "Urgent"], ["stat", "STAT"]].map(([id, text]) => (
+                    <button key={id} type="button" role="radio" aria-checked={urgency === id} data-consult-urgency={id} onClick={() => setUrgency(id)}
+                      style={{ flex: 1, height: 30, border: "none", borderRadius: "var(--radius-sm, 6px)", cursor: "pointer", fontSize: 12, fontWeight: 700, fontFamily: "var(--font-sans)",
+                        background: urgency === id ? (id === "stat" ? "var(--status-rejected-bg)" : "var(--card)") : "transparent", color: urgency === id ? (id === "stat" ? "var(--status-rejected-fg)" : "var(--primary-ink)") : "var(--muted-foreground)", boxShadow: urgency === id ? "var(--shadow-sm)" : "none" }}>{text}</button>
+                  ))}
+                </div>
+                <input data-consult-reason value={reason} onChange={(e) => setReason(e.target.value.slice(0, 280))} placeholder="Reason for consult (optional)" aria-label="Reason for consult"
+                  style={{ height: 34, padding: "0 10px", border: "1px solid var(--input)", borderRadius: "var(--radius-md)", fontSize: 13.5, fontFamily: "inherit", background: "var(--card)", color: "var(--foreground)", outline: "none" }} />
+                <input data-consult-callback value={callback} onChange={(e) => setCallback(e.target.value.replace(/[^0-9+()\-.\sxX#*]/g, "").slice(0, 32))} placeholder="Callback number (optional)" aria-label="Callback number" inputMode="tel"
+                  style={{ height: 34, padding: "0 10px", border: "1px solid var(--input)", borderRadius: "var(--radius-md)", fontSize: 13.5, fontFamily: "inherit", background: "var(--card)", color: "var(--foreground)", outline: "none" }} />
+                <div style={{ fontSize: 11, color: "var(--muted-foreground)", lineHeight: 1.35 }}>Then pick who to ask. The server alerts whoever is on call for the service right now.</div>
+              </div>
+            )}
             {!personOnly && (
               <div role="tablist" aria-label="Consult by" style={{ display: "flex", gap: 2, padding: 3, background: "var(--secondary)", borderRadius: "var(--radius-md)" }}>
                 {tabBtn("service", "Service (on call)")}
@@ -471,7 +495,7 @@ function ConsultAdd({ services, onPick, label, only }) {
                 {list.map((s) => {
                   const c = specialtyColor(s);
                   return (
-                    <button key={s} onClick={() => { onPick(s); setOpen(false); }}
+                    <button key={s} data-consult-service={s} onClick={() => { onPick(s, withDetails ? details() : undefined); setOpen(false); }}
                       style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "4px 9px", borderRadius: "var(--radius-full)", cursor: "pointer", fontSize: 11.5, fontWeight: 700, fontFamily: "var(--font-sans)", whiteSpace: "nowrap", border: `1px solid ${c.color}`, background: c.bg, color: c.color }}>
                       <span style={{ width: 6, height: 6, borderRadius: 99, background: c.color }} />{s}
                     </button>
@@ -487,7 +511,7 @@ function ConsultAdd({ services, onPick, label, only }) {
                     <div style={{ padding: "12px 6px", fontSize: 12.5, color: "var(--muted-foreground)" }}>{people.length ? "No one matches “" + q + "”." : "No one else is listed in your organization yet."}</div>
                   )}
                   {matches.map((p) => (
-                    <button key={p.key} type="button" role="option" data-consult-person={p.userId || p.name} onClick={() => { onPick({ person: p }); setOpen(false); }}
+                    <button key={p.key} type="button" role="option" data-consult-person={p.userId || p.name} onClick={() => { onPick(withDetails ? { person: p, details: details() } : { person: p }); setOpen(false); }}
                       onMouseEnter={(e) => e.currentTarget.style.background = "var(--secondary)"} onMouseLeave={(e) => e.currentTarget.style.background = "transparent"}
                       style={{ display: "flex", alignItems: "center", gap: 9, padding: "7px 6px", border: "none", borderRadius: "var(--radius-md)", background: "transparent", cursor: "pointer", textAlign: "left", fontFamily: "var(--font-sans)", color: "var(--foreground)" }}>
                       <Avatar initials={p.avatar} size={26} tint="slate" />
@@ -510,21 +534,56 @@ function ConsultAdd({ services, onPick, label, only }) {
 // Per-specialty consult roster: shows WHO was consulted on each service and who
 // accepted / declined / is still pending. `details` = [{id, specialty, name,
 // credential, status}]. When onRespond is given, pending rows get Accept/Decline.
-function consultStatusStyle(status) {
-  if (status === "accepted") return { label: "Accepted", color: "var(--status-accepted-fg)", bg: "var(--status-accepted-bg)", icon: "check" };
+function consultStatusStyle(status, delivery) {
+  if (status === "accepted" || status === "active") return { label: "Accepted", color: "var(--status-accepted-fg)", bg: "var(--status-accepted-bg)", icon: "check" };
   if (status === "declined") return { label: "Declined", color: "var(--status-rejected-fg)", bg: "var(--status-rejected-bg)", icon: "x" };
+  if (status === "cancelled") return { label: "Cancelled", color: "var(--muted-foreground)", bg: "var(--secondary)", icon: "x" };
+  if (status === "closed") return { label: "Closed", color: "var(--muted-foreground)", bg: "var(--secondary)", icon: "check" };
+  if (status === "acknowledged") return { label: "Acknowledged — will call / see", color: "var(--primary-ink)", bg: "color-mix(in srgb, var(--primary) 14%, var(--card))", icon: "eye" };
+  // Nobody with an account was alerted: NOT the same as waiting on a
+  // consultant. Solid, outlined and worded so it cannot be read as "Pending".
+  if (delivery === "not_alerted") return { label: "Not alerted — call the service", color: "var(--on-fixed, #fff)", bg: "var(--destructive)", icon: "triangle-alert", notAlerted: true };
   return { label: "Pending", color: "var(--status-pending-fg)", bg: "var(--status-pending-bg)", icon: "clock" };
 }
+// "7m", "1h 05m" — how long a consult has waited / took to be answered.
+function consultDur(ms) {
+  if (ms == null || isNaN(ms)) return "";
+  // The 30-second clock can be a moment behind a row that just arrived.
+  const m = Math.floor(Math.max(0, ms) / 60000);
+  if (m < 1) return "<1m";
+  if (m < 60) return m + "m";
+  return Math.floor(m / 60) + "h " + String(m % 60).padStart(2, "0") + "m";
+}
+// Re-render every 30s so waiting times move without a reload.
+function useConsultClock() {
+  const [now, setNow] = React.useState(Date.now());
+  React.useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
+  return now;
+}
+function ConsultUrgency({ level }) {
+  if (level !== "stat" && level !== "urgent") return null;
+  const stat = level === "stat";
+  return <span data-consult-urgency-chip={level} style={{ display: "inline-flex", alignItems: "center", padding: "1px 6px", borderRadius: "var(--radius-full)", fontSize: 10.5, fontWeight: 800, letterSpacing: ".04em", flex: "none", color: stat ? "var(--on-fixed, #fff)" : "var(--status-pending-fg)", background: stat ? "var(--destructive)" : "var(--status-pending-bg)" }}>{stat ? "STAT" : "URGENT"}</span>;
+}
+// Asking the decliner for an optional short reason (shown to the requester).
+// Cancel in the prompt = don't decline.
+function consultDeclineReason() {
+  const r = window.prompt("Decline this consult? Optional: a short reason for the requester (leave blank for none).", "");
+  return r === null ? null : String(r).trim().slice(0, 200);
+}
 // Who may answer: ONLY the consultant a row is addressed to (`mine`). Anyone
-// else sees its state — Pending / Accepted / Declined — never an Accept that
-// would answer for a colleague (the server refuses that too). onRemove (the
-// board's editors) adds a remove control.
-function ConsultRoster({ details, onRespond, canAnswer, onRemove, compact }) {
+// else sees its state — Pending / Acknowledged / Accepted / Declined / Not
+// alerted — never an Accept that would answer for a colleague (the server
+// refuses that too). onRemove adds a cancel control on the rows the viewer
+// may cancel: their own requests, or any when removeAny (directors).
+function ConsultRoster({ details, onRespond, canAnswer, onRemove, removeAny, compact }) {
   const mayAnswer = canAnswer || ((m) => !!m.mine);
+  const now = useConsultClock();
   const list = details || [];
   if (!list.length) return null;
   const bySpec = {};
   list.forEach((c) => { (bySpec[c.specialty] = bySpec[c.specialty] || []).push(c); });
+  const hhmm = (t) => (t && window.dtFmt ? window.dtFmt.hhmm(t) : "");
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%" }}>
       {Object.keys(bySpec).map((spec) => {
@@ -545,32 +604,52 @@ function ConsultRoster({ details, onRespond, canAnswer, onRemove, compact }) {
               <span style={{ marginLeft: "auto", flex: "none", whiteSpace: "nowrap", fontSize: 11, color: "var(--foreground)", fontWeight: 600 }}>{accepted}/{members.length} accepted</span>
             </div>
             {members.map((m, i) => {
-              const ss = consultStatusStyle(m.status);
+              const ss = consultStatusStyle(m.status, m.delivery);
+              const open = m.status === "requested" || m.status === "acknowledged";
+              const answeredAt = m.acknowledgedAt || m.respondedAt;
+              // Elapsed waiting time while unanswered; time-to-answer after.
+              const timing = !m.requestedAt ? ""
+                : m.status === "requested" ? (ss.notAlerted ? "requested " + consultDur(now - m.requestedAt) + " ago" : "waiting " + consultDur(now - m.requestedAt))
+                : answeredAt ? "answered in " + consultDur(answeredAt - m.requestedAt) : "";
+              const notes = [
+                m.requestedBy ? "by " + m.requestedBy : "",
+                timing,
+                m.coverFor ? "covering for " + m.coverFor : "",
+                open && m.escalatedAt ? "no answer — requester and directors told " + hhmm(m.escalatedAt) : (open && m.realertedAt ? "re-alerted " + hhmm(m.realertedAt) : ""),
+              ].filter(Boolean);
+              const canRemove = onRemove && m.id != null && !m.mine && (removeAny || m.requestedByMe || !m.requestedBy);
               return (
                 // The name keeps a readable minimum and never breaks word by
                 // word; when the name and the answer controls don't both fit,
                 // the controls drop to their own line, right-aligned, instead
                 // of sitting on top of the name.
-                <div key={m.id || i} data-consult-member style={{ display: "flex", alignItems: "center", flexWrap: "wrap", columnGap: 8, rowGap: 6, padding: "6px 9px", borderTop: "1px solid var(--border)" }}>
+                <div key={m.id || i} data-consult-member data-consult-state={ss.notAlerted ? "not_alerted" : m.status} style={{ display: "flex", alignItems: "center", flexWrap: "wrap", columnGap: 8, rowGap: 6, padding: "6px 9px", borderTop: "1px solid var(--border)" }}>
                   <div style={{ flex: "1 1 auto", minWidth: 0, maxWidth: "100%", display: "flex", alignItems: "center", gap: 8 }}>
                     <Avatar initials={(m.name || "?").replace(/^Dr\.?\s*/, "").split(/\s+/).map((w) => w[0]).filter(Boolean).slice(0, 2).join("").toUpperCase()} size={26} tint="slate" />
-                    <div style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={m.name || "On-call team"}>
-                      <span style={{ fontSize: 12.5, fontWeight: 600 }}>{m.name || "On-call team"}</span>
-                      {m.credential ? <span style={{ fontSize: 11, color: "var(--muted-foreground)", marginLeft: 5 }}>{m.credential}</span> : null}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }} title={m.name || "On-call team"}>
+                        <span style={{ fontSize: 12.5, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{m.name || "On-call team"}</span>
+                        {m.credential ? <span style={{ fontSize: 11, color: "var(--muted-foreground)", flex: "none" }}>{m.credential}</span> : null}
+                        <ConsultUrgency level={m.urgency} />
+                      </div>
+                      {notes.length ? <div data-consult-timing style={{ fontSize: 11, color: "var(--muted-foreground)", lineHeight: 1.35, overflowWrap: "anywhere" }}>{notes.join(" · ")}</div> : null}
+                      {m.status === "declined" && m.declineReason ? <div data-consult-decline-reason style={{ fontSize: 11, color: "var(--status-rejected-fg)", lineHeight: 1.35, overflowWrap: "anywhere" }}>Reason: {m.declineReason}</div> : null}
                     </div>
                   </div>
-                  {onRespond && mayAnswer(m) && m.status !== "accepted" && m.status !== "declined" ? (
-                    <span data-consult-answer style={{ display: "inline-flex", gap: 4, flex: "none", marginLeft: "auto" }}>
-                      <button onClick={() => onRespond(m.id, "declined")} title="Decline consult"
+                  {onRespond && mayAnswer(m) && open ? (
+                    <span data-consult-answer style={{ display: "inline-flex", gap: 4, flex: "none", marginLeft: "auto", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                      <button onClick={() => { const r = consultDeclineReason(); if (r !== null) onRespond(m.id, "declined", r); }} title="Decline consult"
                         style={{ display: "inline-flex", alignItems: "center", gap: 3, padding: "2px 7px", borderRadius: "var(--radius-full)", border: "1px solid var(--border)", background: "var(--card)", cursor: "pointer", fontSize: 11, fontWeight: 600, color: "var(--muted-foreground)", fontFamily: "var(--font-sans)", whiteSpace: "nowrap" }}><Icon name="x" size={11} />Decline</button>
+                      {m.status === "requested" && <button onClick={() => onRespond(m.id, "acknowledged")} title="Acknowledge — I will call or see the patient"
+                        style={{ display: "inline-flex", alignItems: "center", gap: 3, padding: "2px 7px", borderRadius: "var(--radius-full)", border: "1px solid var(--primary)", background: "var(--card)", cursor: "pointer", fontSize: 11, fontWeight: 700, color: "var(--primary-ink)", fontFamily: "var(--font-sans)", whiteSpace: "nowrap" }}><Icon name="eye" size={11} />Acknowledge</button>}
                       <button onClick={() => onRespond(m.id, "accepted")} title="Accept consult"
                         style={{ display: "inline-flex", alignItems: "center", gap: 3, padding: "2px 7px", borderRadius: "var(--radius-full)", border: "1px solid var(--status-accepted)", background: "var(--status-accepted-bg)", cursor: "pointer", fontSize: 11, fontWeight: 700, color: "var(--status-accepted-fg)", fontFamily: "var(--font-sans)", whiteSpace: "nowrap" }}><Icon name="check" size={11} />Accept</button>
                     </span>
                   ) : (
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 8px", borderRadius: "var(--radius-full)", fontSize: 11, fontWeight: 700, color: ss.color, background: ss.bg, flex: "none", marginLeft: "auto", whiteSpace: "nowrap" }} title={m.respondedAt ? ss.label + " at " + new Date(m.respondedAt).toLocaleString() : ss.label}><Icon name={ss.icon} size={10} />{ss.label}{m.respondedAt && window.dtFmt ? " · " + window.dtFmt.hhmm(m.respondedAt) : ""}</span>
+                    <span data-consult-status={ss.notAlerted ? "not_alerted" : m.status} style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 8px", borderRadius: "var(--radius-full)", fontSize: 11, fontWeight: 700, color: ss.color, background: ss.bg, flex: "0 1 auto", marginLeft: "auto", maxWidth: "100%", whiteSpace: ss.notAlerted ? "normal" : "nowrap", textAlign: "left" }} title={m.respondedAt ? ss.label + " at " + new Date(m.respondedAt).toLocaleString() : ss.label}><Icon name={ss.icon} size={10} />{ss.label}{ss.notAlerted && m.servicePhone ? " · " + m.servicePhone : ""}{!ss.notAlerted && (m.respondedAt || m.acknowledgedAt) && window.dtFmt ? " · " + window.dtFmt.hhmm(m.status === "acknowledged" ? m.acknowledgedAt : (m.respondedAt || m.acknowledgedAt)) : ""}</span>
                   )}
-                  {onRemove && m.id != null && (
-                    <button type="button" data-consult-remove onClick={() => { if (window.confirm("Cancel this " + (m.specialty || "consult") + " consult" + (m.name ? " (" + m.name + ")" : "") + "? It is withdrawn for everyone.")) onRemove(m.id); }}
+                  {canRemove && (
+                    <button type="button" data-consult-remove onClick={() => { if (window.confirm("Cancel this " + (m.specialty || "consult") + " consult" + (m.name ? " (" + m.name + ")" : "") + "? It is withdrawn for everyone, and the consultant is told.")) onRemove(m.id); }}
                       title="Cancel consult" aria-label={"Cancel consult: " + (m.name || "On-call team")}
                       onMouseEnter={(e) => e.currentTarget.style.color = "var(--destructive)"} onMouseLeave={(e) => e.currentTarget.style.color = "var(--muted-foreground)"}
                       style={{ flex: "none", width: 26, height: 26, display: "inline-flex", alignItems: "center", justifyContent: "center", border: "none", background: "transparent", borderRadius: "var(--radius-md)", cursor: "pointer", color: "var(--muted-foreground)" }}>
@@ -587,7 +666,7 @@ function ConsultRoster({ details, onRespond, canAnswer, onRemove, compact }) {
   );
 }
 
-Object.assign(window, { Icon, Button, Badge, StatusDot, Avatar, Card, Field, Logo, StatTile, STATUS, Modal, EditableText, AcuityChip, ESI, specialtyColor, SpecialtyTag, ConsultAdd, ConsultRoster });
+Object.assign(window, { Icon, Button, Badge, StatusDot, Avatar, Card, Field, Logo, StatTile, STATUS, Modal, EditableText, AcuityChip, ESI, specialtyColor, SpecialtyTag, ConsultAdd, ConsultRoster, consultStatusStyle, consultDur, useConsultClock, ConsultUrgency, consultDeclineReason });
 
 function StatTile({ label, value, icon, tint = "blue", sub }) {
   const tints = { blue: "var(--primary)", emerald: "var(--status-accepted)", amber: "var(--status-pending)", slate: "var(--status-neutral)" };
@@ -631,40 +710,52 @@ Object.assign(window, { fmtCommsDur, commsStatTiles });
 function MyConsultRequests() {
   const st = useStore();
   const a = useActions();
+  const now = useConsultClock();
   const list = st.myConsults || [];
   const [busy, setBusy] = React.useState({});
   if (!list.length) return null;
   const answer = (c, status) => {
     if (busy[c.id]) return;
+    let reason;
+    if (status === "declined") { reason = consultDeclineReason(); if (reason === null) return; }
     setBusy((b) => Object.assign({}, b, { [c.id]: true }));
-    Promise.resolve(a.respondConsult(c.id, status)).then(() => setBusy((b) => { const n = Object.assign({}, b); delete n[c.id]; return n; }));
+    Promise.resolve(a.respondConsult(c.id, status, reason)).then(() => setBusy((b) => { const n = Object.assign({}, b); delete n[c.id]; return n; }));
   };
+  const waiting = list.filter((c) => c.status !== "acknowledged").length;
   return (
     <div data-my-consults style={{ marginBottom: 16 }}>
     <Card style={{ padding: 0, overflow: "hidden", border: "1px solid var(--status-pending)" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", background: "var(--status-pending-bg)", color: "var(--status-pending-fg)", fontSize: 13.5, fontWeight: 700 }}>
         <Icon name="stethoscope" size={15} />Consult requests for you
-        <span style={{ marginLeft: "auto", fontSize: 12, fontWeight: 600 }}>{list.length} waiting</span>
+        <span style={{ marginLeft: "auto", fontSize: 12, fontWeight: 600 }}>{waiting} waiting{list.length - waiting ? " · " + (list.length - waiting) + " acknowledged" : ""}</span>
       </div>
       {list.map((c, i) => {
         const sc = specialtyColor(c.specialty);
+        const since = c.createdAt ? Date.parse(c.createdAt) : null;
+        const acked = c.status === "acknowledged";
         return (
-          <div key={c.id} data-my-consult={c.id} style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, padding: "10px 14px", borderTop: i ? "1px solid var(--border)" : "none" }}>
+          <div key={c.id} data-my-consult={c.id} data-my-consult-status={c.status || "requested"} style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, padding: "10px 14px", borderTop: i ? "1px solid var(--border)" : "none" }}>
             <Avatar initials={c.initials} size={34} tint="amber" />
-            <div style={{ flex: "1 1 180px", minWidth: 0 }}>
+            <div style={{ flex: "1 1 200px", minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 13.5, fontWeight: 700 }}>
                 Patient {c.initials}
+                <ConsultUrgency level={c.urgency} />
                 {c.acuity ? <AcuityChip level={c.acuity} size="sm" /> : null}
                 {c.roomNumber ? <span style={{ fontSize: 12, fontWeight: 500, color: "var(--muted-foreground)" }}>· Room {c.roomNumber}</span> : null}
               </div>
+              {c.reason ? <div data-my-consult-reason style={{ fontSize: 12.5, fontWeight: 600, overflowWrap: "anywhere" }}>Reason: {c.reason}</div> : null}
               {c.issueSummary ? <div style={{ fontSize: 12.5, overflowWrap: "anywhere" }}>{c.issueSummary}</div> : null}
               <div style={{ fontSize: 11.5, color: "var(--muted-foreground)", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: sc.color, fontWeight: 600 }}><span style={{ width: 6, height: 6, borderRadius: 99, background: sc.color }} />{c.specialty}</span>
-                {c.admittedBy ? <span>· admitted by {c.admittedBy}</span> : null}
+                {c.requestedBy ? <span data-my-consult-by>· requested by {c.requestedBy}</span> : (c.admittedBy ? <span>· admitted by {c.admittedBy}</span> : null)}
+                {since ? <span data-my-consult-waiting>· {acked ? "acknowledged · asked " + consultDur(now - since) + " ago" : "waiting " + consultDur(now - since)}</span> : null}
+                {c.coverFor ? <span>· you are covering for {c.coverFor}</span> : null}
+                {c.callbackNumber ? <span>· call back <a href={"tel:" + c.callbackNumber.replace(/[^0-9+]/g, "")} data-my-consult-callback style={{ color: "var(--primary-ink)", fontWeight: 700 }}>{c.callbackNumber}</a></span> : null}
               </div>
             </div>
-            <div style={{ display: "flex", gap: 6, marginLeft: "auto", opacity: busy[c.id] ? 0.55 : 1 }}>
+            <div style={{ display: "flex", gap: 6, marginLeft: "auto", flexWrap: "wrap", justifyContent: "flex-end", opacity: busy[c.id] ? 0.55 : 1 }}>
               <Button size="sm" variant="outline" icon="x" onClick={() => answer(c, "declined")}>Decline</Button>
+              {!acked && <Button size="sm" variant="outline" icon="eye" onClick={() => answer(c, "acknowledged")}>Acknowledge</Button>}
               <Button size="sm" icon="check" onClick={() => answer(c, "accepted")}>Accept</Button>
             </div>
           </div>
@@ -675,4 +766,82 @@ function MyConsultRequests() {
   );
 }
 
-Object.assign(window, { MyConsultRequests });
+// "Your consult requests": every consult the signed-in clinician asked for
+// that is still open, or changed since they last looked (GET
+// /api/consults/sent). The lasting marker for the requester: an answer, a
+// decline, "no answer", "nobody alerted" stay here — with the time it took —
+// until they dismiss them. Renders nothing when there are none.
+const CONSULT_NOTICE = {
+  accepted: "Accepted", acknowledged: "Acknowledged — will call / see", declined: "Declined",
+  cancelled: "Cancelled", repointed: "Sent to someone else", released: "Consultant's account was deactivated — nobody is alerted",
+  no_answer: "No answer — call or choose another", sent_to_backup: "No answer — sent to the service's backup",
+};
+function MySentConsults() {
+  const st = useStore();
+  const a = useActions();
+  const now = useConsultClock();
+  const list = st.sentConsults || [];
+  if (!list.length) return null;
+  const t = st.consultTimings;
+  const fresh = list.filter((c) => c.notice).length;
+  return (
+    <div data-sent-consults style={{ marginBottom: 16 }}>
+    <Card style={{ padding: 0, overflow: "hidden" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", background: "var(--secondary)", fontSize: 13.5, fontWeight: 700, flexWrap: "wrap" }}>
+        <Icon name="stethoscope" size={15} />Your consult requests
+        {fresh ? <span data-sent-consults-new style={{ padding: "1px 8px", borderRadius: "var(--radius-full)", background: "var(--primary)", color: "var(--primary-foreground, #fff)", fontSize: 11, fontWeight: 800 }}>{fresh} new</span> : null}
+        {t ? <span style={{ marginLeft: "auto", fontSize: 11.5, fontWeight: 500, color: "var(--muted-foreground)" }}>Unanswered: re-alerted after {t.realertMin} min · you and the directors told after {t.escalateMin} min</span> : null}
+      </div>
+      {list.map((c, i) => {
+        const ss = consultStatusStyle(c.status, c.delivery);
+        const since = c.createdAt ? Date.parse(c.createdAt) : null;
+        const ans = c.acknowledgedAt || c.respondedAt;
+        const timing = !since ? "" : c.status === "requested" ? (ss.notAlerted ? "requested " + consultDur(now - since) + " ago" : "waiting " + consultDur(now - since)) : ans ? "answered in " + consultDur(Date.parse(ans) - since) : "";
+        return (
+          <div key={c.id} data-sent-consult={c.id} data-sent-consult-notice={c.notice || ""} data-sent-consult-status={ss.notAlerted ? "not_alerted" : c.status}
+            style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 10, padding: "10px 14px", borderTop: i ? "1px solid var(--border)" : "none", background: c.notice ? "color-mix(in srgb, var(--primary) 7%, var(--card))" : "transparent" }}>
+            <div style={{ flex: "1 1 220px", minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 13.5, fontWeight: 700 }}>
+                {c.specialty} · Patient {c.initials}{c.roomNumber ? <span style={{ fontSize: 12, fontWeight: 500, color: "var(--muted-foreground)" }}>Room {c.roomNumber}</span> : null}
+                <ConsultUrgency level={c.urgency} />
+              </div>
+              <div style={{ fontSize: 12, color: "var(--muted-foreground)", overflowWrap: "anywhere" }}>
+                {ss.notAlerted ? "Nobody alerted" + (c.consultant ? " (listed: " + c.consultant + ")" : "") : (c.consultant || "Consultant")}{c.coverFor ? " — covering for " + c.coverFor : ""}{timing ? " · " + timing : ""}
+                {c.status === "requested" && !ss.notAlerted && c.escalatedAt ? " · no answer, directors told" : (c.status === "requested" && !ss.notAlerted && c.realertedAt ? " · re-alerted" : "")}
+              </div>
+              {c.notice ? <div data-sent-consult-news style={{ fontSize: 12.5, fontWeight: 700, color: c.notice === "accepted" || c.notice === "acknowledged" ? "var(--status-accepted-fg)" : "var(--status-rejected-fg)", overflowWrap: "anywhere" }}>
+                {CONSULT_NOTICE[c.notice] || c.notice}{c.notice === "cancelled" && c.closedBy ? " by " + c.closedBy : ""}{c.notice === "declined" && c.declineReason ? " — " + c.declineReason : ""}{(c.notice === "no_answer" || c.notice === "released") && c.servicePhone ? " · " + c.servicePhone : ""}
+              </div> : null}
+            </div>
+            <span data-consult-status={ss.notAlerted ? "not_alerted" : c.status} style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 8px", borderRadius: "var(--radius-full)", fontSize: 11, fontWeight: 700, color: ss.color, background: ss.bg, flex: "0 1 auto", maxWidth: "100%" }}><Icon name={ss.icon} size={10} />{ss.label}{ss.notAlerted && c.servicePhone ? " · " + c.servicePhone : ""}</span>
+            {c.notice ? <Button size="sm" variant="outline" icon="check" onClick={() => a.markConsultSeen(c.id)}>Seen</Button> : null}
+          </div>
+        );
+      })}
+    </Card>
+    </div>
+  );
+}
+
+// A lasting badge on EVERY screen while a consult awaits my answer (or one I
+// asked for has news): the 3-second toast is easy to miss mid-task. Tapping
+// it opens the dashboard, where both lists are.
+function ConsultWaitingBadge({ onOpen, hidden }) {
+  const st = useStore();
+  const waiting = (st.myConsults || []).filter((c) => c.status !== "acknowledged").length;
+  const news = (st.sentConsults || []).filter((c) => c.notice).length;
+  if (hidden || (!waiting && !news)) return null;
+  const stat = (st.myConsults || []).some((c) => c.urgency === "stat" && c.status !== "acknowledged");
+  return (
+    <button type="button" data-consult-badge data-consult-badge-waiting={waiting} data-consult-badge-news={news} onClick={onOpen}
+      aria-label={(waiting ? waiting + " consult request" + (waiting > 1 ? "s" : "") + " waiting for you" : "") + (waiting && news ? ", " : "") + (news ? news + " consult update" + (news > 1 ? "s" : "") : "")}
+      style={{ position: "fixed", right: 14, bottom: "calc(env(safe-area-inset-bottom, 0px) + 84px)", zIndex: 900, display: "inline-flex", alignItems: "center", gap: 7, minHeight: 44, padding: "8px 14px", borderRadius: "var(--radius-full)", border: "none", cursor: "pointer", fontFamily: "var(--font-sans)", fontSize: 13, fontWeight: 700, boxShadow: "var(--shadow-xl)",
+        background: waiting ? (stat ? "var(--destructive)" : "var(--status-pending)") : "var(--primary)", color: "var(--on-fixed, #fff)" }}>
+      <Icon name="stethoscope" size={15} />
+      {waiting ? waiting + " consult" + (waiting > 1 ? "s" : "") + " waiting for you" : news + " consult update" + (news > 1 ? "s" : "")}
+      {waiting && news ? <span style={{ fontWeight: 600, opacity: 0.9 }}>· {news} update{news > 1 ? "s" : ""}</span> : null}
+    </button>
+  );
+}
+
+Object.assign(window, { MyConsultRequests, MySentConsults, ConsultWaitingBadge });

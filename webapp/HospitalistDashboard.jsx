@@ -201,7 +201,7 @@ function HospitalistDashboard({ pending, onAccept, onDecline, myAdmissions = [],
       <Card style={{ padding: 0, overflow: "visible" }}>
         {shiftAdmits.length === 0 && <div style={{ padding: 28, textAlign: "center", fontSize: 13, color: "var(--muted-foreground)" }}>Nothing accepted yet this shift.</div>}
         {shiftAdmits.map((p, i) => {
-          const consultAdd = onConsult && p.patientId != null && <ConsultAdd services={consultServices} onPick={(spec) => onConsult(p.patientId, spec)} />;
+          const consultAdd = onConsult && p.patientId != null && <ConsultAdd services={consultServices} onPick={(spec, d) => onConsult(p.patientId, spec, d)} />;
           const time = <span style={{ fontSize: 12, color: "var(--muted-foreground)", whiteSpace: "nowrap" }}>{hhmm(p.at)}</span>;
           const message = onMessagePatient && p.patientId != null && patientThreadsEnabled()
             ? <Button variant="ghost" size="sm" icon="message-square" style={mobile ? { height: 44, marginLeft: "auto" } : null} onClick={() => onMessagePatient(p.patientId)}>Message team</Button>

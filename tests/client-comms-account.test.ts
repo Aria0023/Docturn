@@ -462,8 +462,12 @@ describe("#13/#14 the thread header is live presence, and no loaded-count", () =
     const info = h.w.document.querySelector("[data-thread-details] button");
     click(h, info);
     await sleep(50);
-    expect(h.state().__toast.title).toBe("Dr. Sara Grant");
-    expect(h.state().__toast.msg).not.toMatch(/messages/);
+    // (The details button now opens a panel listing who is in the conversation
+    // — it used to raise a toast.)
+    const panel = h.w.document.querySelector("[data-thread-details-panel]");
+    expect(panel).toBeTruthy();
+    expect(panel.textContent).toMatch(/Dr\. Sara Grant/);
+    expect(panel.textContent).not.toMatch(/\d+ messages/);
   });
 
   it("a connected director (presence snapshot) shows Online although not a hospitalist", async () => {

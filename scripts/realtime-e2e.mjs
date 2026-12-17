@@ -307,7 +307,11 @@ const tag = Date.now().toString(36);
   let n = 0; let first = null;
   await page.routeWebSocket(/\/ws(\?|$)/, (ws) => { n++; if (n === 1) first = ws; ws.connectToServer(); });
   await signIn(page, "ISPN", "wu");
-  await page.evaluate(() => fetch("/api/logout", { method: "POST", credentials: "include" })); // the server session ends (e.g. idle expiry)
+  // The session is gone without anything telling this tab (e.g. idle expiry):
+  // the browser no longer holds its cookie. (A POST /api/logout is no longer
+  // that case — sign-out now closes the session's sockets itself, with
+  // 1008 "signed_out"; scripts/messaging-safety-check.mjs covers it.)
+  await ctx.clearCookies();
   log.reqs.length = 0;
   first.close({ code: 4002, reason: "network drop (test)" });
   await page.waitForFunction(() => !window.DT.getState().session, null, { timeout: 8000 }).catch(() => {});
@@ -417,6 +421,11 @@ for (const w of [375, 390, 430]) {
   const t = settings.body.org;
   const chenS = await session("ISPN", "chen");
   const convo = await directWith(chenS, patel.me.id);
+  // The recipient has a covering provider, so there IS an escalation step to
+  // count down to. (Without one the label says "no covering doctor — will not
+  // escalate" and shows no escalation countdown: messaging-safety-check H3.)
+  const coverK = await session("ISPN", "lopez");
+  await patel.call("PATCH", "/api/settings/me", { key: "coveringUserId", value: coverK.me.id });
   const a = await phone(390); const b = await phone(390);
   await signIn(a.page, "ISPN", "chen");
   await signIn(b.page, "ISPN", "patel");
@@ -429,7 +438,7 @@ for (const w of [375, 390, 430]) {
   await a.page.waitForFunction((text) => [...document.querySelectorAll("[data-message]")].some((x) => x.textContent.includes(text) && x.querySelector("[data-stat-clock]")), "rt-K stat " + tag, { timeout: 8000 }).catch(() => {});
   await b.page.waitForFunction((text) => [...document.querySelectorAll("[data-message]")].some((x) => x.textContent.includes(text) && x.querySelector("[data-stat-clock]")), "rt-K stat " + tag, { timeout: 8000 }).catch(() => {});
   const s1 = await clockOf(a.page), r1 = await clockOf(b.page);
-  const re = /^Re-alert in (\d+):(\d\d) · escalates in (\d+):(\d\d)$/;
+  const re = /^Re-alert in (\d+):(\d\d) · escalates in (\d+):(\d\d)(?: to .+)?$/; // "… to <covering doctor>"
   const secs = (m, i) => Number(m[i]) * 60 + Number(m[i + 1]);
   const m1 = s1 && re.exec(s1.text);
   const okTimes = !!m1 && Math.abs(secs(m1, 1) - t.statRealertMs / 1000) <= 6 && Math.abs(secs(m1, 3) - t.statEscalateMs / 1000) <= 6;
@@ -444,6 +453,7 @@ for (const w of [375, 390, 430]) {
   const s3 = await clockOf(a.page);
   const acked = await a.page.evaluate((text) => { const m = [...document.querySelectorAll("[data-message]")].find((x) => x.textContent.includes(text)); return !!m && /Acknowledged/.test(m.textContent); }, "rt-K stat " + tag);
   rec("K MIN-18: acknowledged → the countdown is gone and the sender sees Acknowledged", !s3 && acked, JSON.stringify(s3));
+  await patel.call("PATCH", "/api/settings/me", { key: "coveringUserId", value: null });
   await a.ctx.close(); await b.ctx.close();
 }
 

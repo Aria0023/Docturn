@@ -40,7 +40,8 @@ describe("stat escalation + dnd forwarding", () => {
     const res = await agent
       .post("/api/messaging/conversations")
       .send({ type: "direct", participantIds: [otherUserId] });
-    expect(res.status).toBe(201);
+    // 200 = the one direct thread this pair already has (no duplicates).
+    expect([200, 201]).toContain(res.status);
     return res.body as { id: number; participantIds: number[] };
   }
 
@@ -257,6 +258,8 @@ describe("stat escalation + dnd forwarding", () => {
       userId: chenId,
       escalatedAt: row!.escalatedAt!.toISOString(),
       coveringUserId: null,
+      // The real outcome: nobody received it.
+      escalatedTo: null,
       coveringRowAdded: false,
     });
     // The re-alert frame carries the stored time too.
