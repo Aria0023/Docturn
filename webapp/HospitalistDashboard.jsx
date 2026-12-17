@@ -71,7 +71,8 @@ function HospitalistDashboard({ pending, onAccept, onDecline, myAdmissions = [],
     ? DTx.rotationQueue()
     : (providers || []).filter((p) => p.working && p.inRotation && p.census < p.cap).sort((a, b) => (rotationMode === "sequential" ? 0 : a.census - b.census));
   const myPos = ordered.findIndex((p) => meName && p.name === meName);
-  const rrLabel = myPos === 0 ? "You're next up"
+  const rrLabel = myProvider && myProvider.consultant ? "Consultant — you answer consults and are never sent admissions"
+    : myPos === 0 ? "You're next up"
     : myPos > 0 ? "#" + (myPos + 1) + " of " + ordered.length + " · " + myPos + " ahead of you"
     : "Not eligible for the next round-robin patient";
 

@@ -29,7 +29,8 @@ export interface SelectOptions {
  *   pool     = working, in-rotation providers in org whose shift_type ∈
  *              org.roundRobinShiftTypes (the ROUTABLE pool — nothing below
  *              ever looks outside it).
- *   eligible = pool members whose census < cap, specialty matching if required,
+ *   eligible = pool members whose census + requests waiting on them < cap,
+ *              specialty matching if required,
  *              minus the excluded (just-declined / just-expired) provider.
  *   if none and a specialty was asked → drop the specialty preference.
  *   if none and someone was excluded → re-offer them (a single-provider org
@@ -54,10 +55,16 @@ export async function selectNext(
   if (!org) return null;
 
   const pool = await routablePool(storage, org);
-  const plan = planSelection(pool, opts);
+  // Requests already WAITING on a provider count toward their cap, exactly
+  // like accepted patients: a burst cannot pile more on one doctor than the
+  // director allowed before anyone has answered.
+  const pending = await storage.pendingCountsByHospitalist(orgId);
+  const plan = planSelection(pool, opts, pending);
   let eligible = plan.eligible;
 
-  if (plan.relief) {
+  // Cap relief raises caps only when it actually finds somebody: a send that
+  // still fails must leave every cap as the director set it.
+  if (plan.relief && plan.eligible.length > 0) {
     // Cap relief: nobody in the routable pool has capacity. Let the queue
     // drain by raising the cap of every ROUTABLE provider (never a swing /
     // off-shift / non-working one, who could not be picked by this same pass).
@@ -76,7 +83,7 @@ export async function selectNext(
       riskLevel: "medium",
     });
     // Recompute on the relieved pool with the SAME rule the preview simulated.
-    eligible = eligibleWithoutRelief(await routablePool(storage, org), opts);
+    eligible = eligibleWithoutRelief(await routablePool(storage, org), opts, pending);
   }
 
   if (eligible.length === 0) return null;
@@ -84,7 +91,7 @@ export async function selectNext(
   // "Lowest census" counts the requests already WAITING on each provider, so
   // a burst of admissions spreads out instead of all landing on one person
   // before anyone has accepted. The preview below uses the same rule.
-  const pick = rankEligible(eligible, org, await storage.pendingCountsByHospitalist(orgId))[0]!;
+  const pick = rankEligible(eligible, org, pending)[0]!;
 
   // Advance the cursor so rotation stays fair over time.
   await storage.advanceRotationIndex(orgId);
@@ -129,12 +136,13 @@ export async function previewRotation(
   const org = await storage.getOrganization(orgId);
   if (!org) return null;
   const pool = await routablePool(storage, org);
-  const plan = planSelection(pool, { specialty: opts.specialty });
-  const order = rankEligible(plan.eligible, org, await storage.pendingCountsByHospitalist(orgId));
+  const pending = await storage.pendingCountsByHospitalist(orgId);
+  const plan = planSelection(pool, { specialty: opts.specialty }, pending);
+  const order = rankEligible(plan.eligible, org, pending);
   return {
     mode: org.rotationMode,
     shiftTypes: routableShiftTypes(org),
-    capRelief: plan.relief,
+    capRelief: plan.relief && order.length > 0,
     next: order[0] ?? null,
     order,
   };
@@ -165,14 +173,19 @@ export function routableShiftTypes(org: Pick<Organization, "roundRobinShiftTypes
 async function routablePool(storage: IStorage, org: Organization): Promise<Hospitalist[]> {
   const working = await storage.listWorkingHospitalists(org.id);
   const allowed = routableShiftTypes(org);
-  return working.filter((h) => allowed.includes(h.shiftType) && h.inRotation !== false);
+  // A consultant is never in the admission rotation, whatever else is set.
+  return working.filter((h) => allowed.includes(h.shiftType) && h.inRotation !== false && !h.consultantOnly);
 }
 
-/** Eligibility within an already-routable pool: exclusion, specialty, census < cap. */
+/** Requests waiting on each provider: hospitalistId → count. */
+type PendingCounts = Map<number, number>;
+
+/** Eligibility within an already-routable pool: exclusion, specialty, census + waiting < cap. */
 function eligibleFrom(
   pool: Hospitalist[],
   opts: SelectOptions,
   applyExclude: boolean,
+  pending: PendingCounts = new Map(),
 ): Hospitalist[] {
   return pool.filter((h) => {
     if (applyExclude && opts.excludeHospitalistId === h.id) return false;
@@ -181,7 +194,7 @@ function eligibleFrom(
       // specialty is a soft filter: only exclude when both are set and differ
       return false;
     }
-    if (h.currentPatientCount >= h.patientCap) return false;
+    if (h.currentPatientCount + (pending.get(h.id) ?? 0) >= h.patientCap) return false;
     return true;
   });
 }
@@ -193,14 +206,14 @@ function eligibleFrom(
  *   3. still none and someone was excluded → re-offer them (a single-provider
  *      org must still route) — BEFORE any cap relief.
  */
-function eligibleWithoutRelief(pool: Hospitalist[], opts: SelectOptions): Hospitalist[] {
-  let eligible = eligibleFrom(pool, opts, true);
+function eligibleWithoutRelief(pool: Hospitalist[], opts: SelectOptions, pending: PendingCounts = new Map()): Hospitalist[] {
+  let eligible = eligibleFrom(pool, opts, true, pending);
   // Specialty is a PREFERENCE, not a hard gate: hospitalists are generalists, so
   // if no provider of the requested specialty is free, fall back to the full
   // routable pool rather than failing to route.
   const general = { ...opts, specialty: undefined };
   if (eligible.length === 0 && opts.specialty) {
-    eligible = eligibleFrom(pool, general, true);
+    eligible = eligibleFrom(pool, general, true, pending);
   }
   // Re-offer BEFORE relief: when the only reason nobody is eligible is that we
   // excluded the previous provider, offer the patient to them again. Raising
@@ -208,10 +221,10 @@ function eligibleWithoutRelief(pool: Hospitalist[], opts: SelectOptions): Hospit
   // Everybody has been asked once: go round again, still skipping whoever
   // was asked LAST when there is anyone else.
   if (eligible.length === 0 && opts.excludeHospitalistIds && opts.excludeHospitalistIds.length) {
-    eligible = eligibleFrom(pool, { ...general, excludeHospitalistIds: undefined }, true);
+    eligible = eligibleFrom(pool, { ...general, excludeHospitalistIds: undefined }, true, pending);
   }
   if (eligible.length === 0 && (opts.excludeHospitalistId || (opts.excludeHospitalistIds && opts.excludeHospitalistIds.length))) {
-    eligible = eligibleFrom(pool, general, false);
+    eligible = eligibleFrom(pool, general, false, pending);
   }
   return eligible;
 }
@@ -225,11 +238,12 @@ function eligibleWithoutRelief(pool: Hospitalist[], opts: SelectOptions): Hospit
 function planSelection(
   pool: Hospitalist[],
   opts: SelectOptions,
+  pending: PendingCounts = new Map(),
 ): { eligible: Hospitalist[]; relief: boolean } {
-  const eligible = eligibleWithoutRelief(pool, opts);
+  const eligible = eligibleWithoutRelief(pool, opts, pending);
   if (eligible.length > 0 || pool.length === 0) return { eligible, relief: false };
   const relieved = pool.map((h) => ({ ...h, patientCap: h.patientCap + 1 }));
-  return { eligible: eligibleWithoutRelief(relieved, opts), relief: true };
+  return { eligible: eligibleWithoutRelief(relieved, opts, pending), relief: true };
 }
 
 /** The ordering rule, identical for the live pick and the preview (pick = [0]). */

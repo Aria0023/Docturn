@@ -1,5 +1,7 @@
 import type { Express } from "express";
-import { PATIENT_IDENTITY_KEYS, createPatientSchema, extractNoteSchema, patientPatchSchema, type Patient } from "@shared/schema";
+import { PATIENT_IDENTITY_KEYS, createPatientSchema, extractNoteSchema, patientPatchSchema, patientValidationMessage, type Patient } from "@shared/schema";
+import type { z } from "zod";
+import type { NewPatient } from "../storage.js";
 import { isModuleEnabled } from "../modules.js";
 import { logPhiAccess } from "../audit.js";
 import { appendAudit } from "../audit.js";
@@ -41,6 +43,45 @@ async function mrnTaken(orgId: number, mrn: string, exceptId: number | null): Pr
   return !!other && other.id !== exceptId && other.status !== "discharged";
 }
 const hasIdentity = (o: Record<string, unknown>) => PATIENT_IDENTITY_KEYS.some((k) => o[k] !== undefined);
+
+/**
+ * A new patient from a validated intake body, for POST /api/patients and the
+ * one-call "create and route" (POST /api/admissions/send): the identity
+ * module and MRN rules, then the row to insert — or the refusal to answer.
+ */
+export async function newPatientFromIntake(
+  me: { id: number; organizationId: number },
+  data: z.infer<typeof createPatientSchema>,
+): Promise<{ ok: true; values: NewPatient } | { ok: false; status: number; body: Record<string, unknown> }> {
+  if (hasIdentity(data) && !(await isModuleEnabled(me.organizationId, "patients.identity"))) {
+    return { ok: false, status: 404, body: { error: "module_disabled", module: "patients.identity" } };
+  }
+  if (data.mrn && (await mrnTaken(me.organizationId, data.mrn, null))) {
+    return { ok: false, status: 409, body: { error: "mrn_in_use", message: "Another patient who is still here already has that MRN." } };
+  }
+  return {
+    ok: true,
+    values: {
+      fullName: data.fullName ?? null,
+      dateOfBirth: data.dateOfBirth ?? null,
+      mrn: data.mrn ?? null,
+      organizationId: me.organizationId,
+      initials: data.initials.toUpperCase(),
+      roomNumber: data.roomNumber ?? null,
+      issueSummary: data.issueSummary,
+      specialty: data.specialty ?? null,
+      department: data.department ?? null,
+      acuity: data.acuity ?? null,
+      status: "waiting",
+      erDoctorId: me.id,
+      assignedHospitalistId: null,
+      consultOnly: data.consultOnly === true,
+      // EHR id (MRN/CSN) is PHI: stored here, resolved only by the audited
+      // /api/patients/:id/ehr-link route — never echoed into notifications.
+      ehrId: data.ehrId ?? null,
+    },
+  };
+}
 /** Who may say a bed is ready: staff (the charge nurse) and the roles that run the board. */
 const BED_ROLES = ["staff", "director", "er_director", "er_doctor"] as const;
 
@@ -76,32 +117,10 @@ export function registerPatientRoutes(app: Express) {
       const me = currentUser(req);
       await logPhiAccess(req, "patients");
       const parsed = createPatientSchema.safeParse(req.body);
-      if (!parsed.success) return res.status(400).json({ error: "validation_error" });
-      if (hasIdentity(parsed.data) && !(await isModuleEnabled(me.organizationId, "patients.identity"))) {
-        return res.status(404).json({ error: "module_disabled", module: "patients.identity" });
-      }
-      if (parsed.data.mrn && (await mrnTaken(me.organizationId, parsed.data.mrn, null))) {
-        return res.status(409).json({ error: "mrn_in_use" });
-      }
-      const patient = await storage().createPatient({
-        fullName: parsed.data.fullName ?? null,
-        dateOfBirth: parsed.data.dateOfBirth ?? null,
-        mrn: parsed.data.mrn ?? null,
-        organizationId: me.organizationId,
-        initials: parsed.data.initials.toUpperCase(),
-        roomNumber: parsed.data.roomNumber ?? null,
-        issueSummary: parsed.data.issueSummary,
-        specialty: parsed.data.specialty ?? null,
-        department: parsed.data.department ?? null,
-        acuity: parsed.data.acuity ?? null,
-        status: "waiting",
-        erDoctorId: me.id,
-        assignedHospitalistId: null,
-        consultOnly: parsed.data.consultOnly === true,
-        // EHR id (MRN/CSN) is PHI: stored here, resolved only by the audited
-        // /api/patients/:id/ehr-link route — never echoed into notifications.
-        ehrId: parsed.data.ehrId ?? null,
-      });
+      if (!parsed.success) return res.status(400).json({ error: "validation_error", message: patientValidationMessage(parsed.error.issues) });
+      const built = await newPatientFromIntake(me, parsed.data);
+      if (!built.ok) return res.status(built.status).json(built.body);
+      const patient = await storage().createPatient(built.values);
       res.status(201).json(patientOut(patient, await isModuleEnabled(me.organizationId, "patients.identity")));
     },
   );
@@ -110,18 +129,30 @@ export function registerPatientRoutes(app: Express) {
   // Validated (no status — it is derived from routing), tenant-scoped (a
   // foreign or unknown id is 404), PHI-logged, audited with the FIELD NAMES
   // only (never the values), and announced so every open board re-reads.
+  // The sending ER physician may also correct THEIR OWN patient's room,
+  // complaint and ESI while the request is still waiting for an answer —
+  // nothing else, and not once it is accepted.
   app.patch(
     "/api/patients/:id",
     requireAuth,
-    requireRole(...BOARD_EDIT_ROLES),
+    requireRole(...BOARD_EDIT_ROLES, "er_doctor"),
     async (req, res) => {
       const me = currentUser(req);
       const id = parseId(req.params.id);
       if (id === null) return res.status(404).json({ error: "not_found" });
       const parsed = patientPatchSchema.safeParse(req.body);
-      if (!parsed.success) return res.status(400).json({ error: "validation_error" });
+      if (!parsed.success) return res.status(400).json({ error: "validation_error", message: patientValidationMessage(parsed.error.issues) });
       const existing = await storage().getPatient(me.organizationId, id);
       if (!existing) return res.status(404).json({ error: "not_found" });
+      if (me.role === "er_doctor") {
+        if (existing.erDoctorId !== me.id) return res.status(403).json({ error: "not_your_patient" });
+        const live = await storage().activeAssignmentForPatient(me.organizationId, id);
+        if (!live || live.status !== "pending") {
+          return res.status(409).json({ error: "not_pending", message: "You can change the details only while the request is waiting for an answer. Ask a director to change it now." });
+        }
+        const allowed = new Set(["roomNumber", "issueSummary", "acuity"]);
+        if (Object.keys(parsed.data).some((k) => !allowed.has(k))) return res.status(403).json({ error: "forbidden" });
+      }
       if (hasIdentity(parsed.data) && !(await isModuleEnabled(me.organizationId, "patients.identity"))) {
         return res.status(404).json({ error: "module_disabled", module: "patients.identity" });
       }

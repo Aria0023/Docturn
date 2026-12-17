@@ -30,7 +30,7 @@ function AdmissionsLog({ admissions, resetAt, info, bare, onPurge }) {
   // How long a patient — and its row here — stays (the org's auto-clean).
   const keepNote = !server || !ready ? null
     : info.autoCleanHours === 0 ? "Auto-clean is off here: patients stay in this log until someone clears them. Cleared patients still count in the tiles."
-    : "Auto-clean removes patients — and their rows here — after " + (info.autoCleanHours || 24) + " h. Removed patients still count in “Last 24 hours” and “Since last reset”.";
+    : "Auto-clean removes patients — and their rows here — after " + (info.autoCleanHours || 24) + " h: requests nobody accepted, and patients discharged that long ago. A patient still admitted, still waiting for an answer or with an open consult is never removed. Removed patients still count in “Last 24 hours” and “Since last reset”.";
   const capped = server && ready && info.total > log.length;
 
   const statusTint = (s) => s === "accepted" ? "accepted" : (s === "rejected" || s === "declined") ? "rejected" : "pending";

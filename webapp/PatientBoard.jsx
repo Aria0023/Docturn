@@ -93,10 +93,10 @@ function AddAdmissionModal({ providers, onClose, onAdd }) {
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
             <div style={{ width: 120 }}><Field label="Initials" icon="user" value={f.initials} onChange={(v) => set("initials", v.toUpperCase().slice(0, 3))} placeholder="A.B." /></div>
-            <div style={{ width: 110 }}><Field label="Room" icon="door-open" value={f.room} onChange={(v) => set("room", v)} placeholder="318" /></div>
+            <div style={{ width: 110 }}><Field label="Room" icon="door-open" value={f.room} onChange={(v) => set("room", String(v).slice(0, 40))} placeholder="318" inputProps={{ maxLength: 40 }} /></div>
             <DSelect label="Unit" icon="building" value={f.dept} onChange={(v) => set("dept", v)} options={DEPT_OPTS.map((d) => ({ value: d, label: d }))} />
           </div>
-          <Field label="Presenting issue" icon="clipboard-list" value={f.issue} onChange={(v) => set("issue", v)} placeholder="e.g. CHF exacerbation" />
+          <Field label="Presenting issue" icon="clipboard-list" value={f.issue} onChange={(v) => set("issue", String(v).slice(0, 500))} placeholder="e.g. CHF exacerbation" inputProps={{ maxLength: 500 }} />
           <DSelect label="Send to" icon="stethoscope" value={f.attending} onChange={(v) => set("attending", v)}
             options={[{ value: "", label: "Round-robin — next eligible hospitalist" }].concat(providers.map((p) => ({ value: p.name, label: p.name })))} />
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
@@ -152,7 +152,23 @@ function BoardCustomize({ modules, onSetModule, onClose }) {
 // "Responsible" — attending + on-call unit, or the routing/declined state with a
 // reassign control. Shared by the desktop table and the mobile card so the two
 // layouts can never drift apart.
-function ResponsibleCell({ p, providers, canEdit, onReassign }) {
+// The hospitalist director's "Cancel request" on a waiting or accepted row:
+// the request ends (the hospitalist is told if they had accepted) and the
+// patient waits to be sent again. It carries the state this screen showed,
+// so a cancel pressed a moment after an acceptance is refused, never silent.
+function BoardCancel({ p }) {
+  const act = window.DT && window.DT.actions && window.DT.actions.cancelBoardRequest;
+  if (!act || p.assignmentId == null) return null;
+  const accepted = p.status === "assigned" || p.status === "admitted";
+  return (
+    <button type="button" data-board-cancel={p.id} onClick={() => { if (window.confirm(accepted ? "Cancel " + p.initials + "'s admission? " + (p.attending && p.attending.name ? p.attending.name : "The hospitalist") + " is told and the patient comes off their census." : "Cancel the request for " + p.initials + "? The patient waits to be sent again.")) act(p.id); }}
+      style={{ display: "inline-flex", alignItems: "center", gap: 4, height: 26, padding: "0 8px", marginTop: 2, borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "var(--card)", color: "var(--destructive)", fontSize: 11.5, fontWeight: 600, fontFamily: "var(--font-sans)", cursor: "pointer" }}>
+      <Icon name="x" size={11} />Cancel request
+    </button>
+  );
+}
+
+function ResponsibleCell({ p, providers, canEdit, onReassign, canMoveAccepted }) {
   // A consult without an admission: nobody is being asked to admit them.
   if (p.status === "consult_only") {
     return (
@@ -169,6 +185,7 @@ function ResponsibleCell({ p, providers, canEdit, onReassign }) {
       <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
         {declined && <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, fontWeight: 700, color: color }}><Icon name="x" size={13} />Declined</span>}
         <BoardReassign providers={providers} onPick={(name) => onReassign(p.id, name)} label="Assign…" />
+        {canMoveAccepted && p.status === "pending" && <BoardCancel p={p} />}
       </div>
     ) : (
       <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, color: color, fontWeight: 600 }}>
@@ -181,8 +198,10 @@ function ResponsibleCell({ p, providers, canEdit, onReassign }) {
       <AvatarStack lead={p.attending} unit={p.unit} />
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.attending.name}</div>
-        {canEdit && onReassign
-          ? <BoardReassign providers={providers} onPick={(name) => onReassign(p.id, name)} label="Reassign…" />
+        {/* Moving an ACCEPTED patient onto another census is the hospitalist
+            director's decision; the ER director is not offered it. */}
+        {canEdit && onReassign && canMoveAccepted
+          ? <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}><BoardReassign providers={providers} onPick={(name) => onReassign(p.id, name)} label="Reassign…" /><BoardCancel p={p} /></div>
           : <div style={{ fontSize: 11.5, color: "var(--muted-foreground)" }}>{p.unit && p.unit.length ? `+ ${p.unit.map((u) => u.role).join(", ")} on unit` : "Solo"}</div>}
       </div>
     </div>
@@ -211,7 +230,7 @@ function ConsultantsCell({ p, onAddConsult, onRespondConsult, canAnswerConsult, 
 
 // A single stacked patient card for phones — the same data and controls as one
 // table row, laid out vertically so nothing needs a 1080px horizontal scroll.
-function BoardPatientCard({ p, i, providers, canEdit, onReassign, onUpdate, onRemove, onAddConsult, onRespondConsult, canAnswerConsult, onRemoveConsult, removeAnyConsult, consultServices }) {
+function BoardPatientCard({ p, i, providers, canEdit, canMoveAccepted, onReassign, onUpdate, onRemove, onAddConsult, onRespondConsult, canAnswerConsult, onRemoveConsult, removeAnyConsult, consultServices }) {
   const bs = boardStatusOf(p.status);
   const canThread = p.patientId != null && patientThreadsOn();
   const Label = ({ children }) => (
@@ -233,7 +252,7 @@ function BoardPatientCard({ p, i, providers, canEdit, onReassign, onUpdate, onRe
           </div>
           <PatientIdentity p={p} />
           <div style={{ fontSize: 13, color: "var(--muted-foreground)", marginTop: 2, display: "flex", alignItems: "center", gap: 3 }}>
-            Rm {canEdit ? <EditableText value={p.room} onSave={(v) => onUpdate(p.id, { room: v })} size={13} weight={400} color="var(--muted-foreground)" /> : p.room} · {p.dept}
+            Rm {canEdit ? <EditableText value={p.room} onSave={(v) => onUpdate(p.id, { room: v })} maxLength={40} size={13} weight={400} color="var(--muted-foreground)" /> : p.room} · {p.dept}
           </div>
         </div>
         <div data-board-status={p.status} style={{ flex: "none" }}><Badge status={bs.status}>{bs.label}</Badge></div>
@@ -242,14 +261,14 @@ function BoardPatientCard({ p, i, providers, canEdit, onReassign, onUpdate, onRe
       {/* Issue */}
       <div style={{ marginTop: 12 }}>
         <Label>Issue</Label>
-        <div style={{ fontSize: 14.5, color: "var(--foreground)" }}>{canEdit ? <EditableText value={p.issue} onSave={(v) => onUpdate(p.id, { issue: v })} size={14.5} weight={400} multiline /> : p.issue}</div>
+        <div style={{ fontSize: 14.5, color: "var(--foreground)" }}>{canEdit ? <EditableText value={p.issue} onSave={(v) => onUpdate(p.id, { issue: v })} maxLength={500} size={14.5} weight={400} multiline /> : p.issue}</div>
       </div>
 
       {/* Responsible + Admitted-by side by side */}
       <div style={{ display: "flex", gap: 14, marginTop: 12, flexWrap: "wrap" }}>
         <div style={{ flex: "1 1 150px", minWidth: 0 }}>
           <Label>Responsible</Label>
-          <ResponsibleCell p={p} providers={providers} canEdit={canEdit} onReassign={onReassign} />
+          <ResponsibleCell p={p} providers={providers} canEdit={canEdit} onReassign={onReassign} canMoveAccepted={canMoveAccepted} />
         </div>
         <div style={{ flex: "1 1 130px", minWidth: 0 }}>
           <Label>Admitted by</Label>
@@ -312,6 +331,7 @@ function PatientBoard({ patients, role, providers = [], modules, canCustomize, o
   const M = modules || { admissions: true, accepted: true, awaiting: true, consultants: true, census: true };
   const DEPTS = ["ALL", "ER", "ICU", "MED", "TELE"];
   const canEdit = (role === "director" || role === "er_director") && onUpdate;
+  const canMoveAccepted = role === "director";
   const threadsOn = patientThreadsOn();
 
   const rows = patients.filter((p) =>
@@ -430,7 +450,7 @@ function PatientBoard({ patients, role, providers = [], modules, canCustomize, o
       {isMobile ? (
         <Card style={{ padding: 0, overflow: "hidden" }}>
           {rows.map((p, i) => (
-            <BoardPatientCard key={p.id || i} p={p} i={i} providers={providers} canEdit={canEdit}
+            <BoardPatientCard key={p.id || i} p={p} i={i} providers={providers} canEdit={canEdit} canMoveAccepted={canMoveAccepted}
               onReassign={onReassign} onUpdate={onUpdate} onRemove={onRemove}
               onAddConsult={onAddConsult} onRespondConsult={onRespondConsult} canAnswerConsult={canAnswerConsult} onRemoveConsult={onRemoveConsult} removeAnyConsult={removeAnyConsult} consultServices={consultServices} />
           ))}
@@ -467,16 +487,16 @@ function PatientBoard({ patients, role, providers = [], modules, canCustomize, o
                   {/* Room and unit each stay whole; if both don't fit, the unit
                       drops to its own line instead of breaking mid-phrase. */}
                   <div style={{ fontSize: 11.5, color: "var(--muted-foreground)", display: "flex", alignItems: "center", columnGap: 5, rowGap: 1, flexWrap: "wrap" }}>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 3, whiteSpace: "nowrap" }}>Rm {canEdit ? <EditableText value={p.room} onSave={(v) => onUpdate(p.id, { room: v })} size={11.5} weight={400} color="var(--muted-foreground)" /> : p.room}</span>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 3, whiteSpace: "nowrap" }}>Rm {canEdit ? <EditableText value={p.room} onSave={(v) => onUpdate(p.id, { room: v })} maxLength={40} size={11.5} weight={400} color="var(--muted-foreground)" /> : p.room}</span>
                     {p.dept ? <span style={{ whiteSpace: "nowrap" }}>· {p.dept}</span> : null}
                   </div>
                 </div>
               </div>
               {/* Issue */}
-              <span style={{ fontSize: 13, color: "var(--foreground)", minWidth: 0, overflowWrap: "anywhere" }}>{canEdit ? <EditableText value={p.issue} onSave={(v) => onUpdate(p.id, { issue: v })} size={13} weight={400} multiline /> : p.issue}</span>
+              <span style={{ fontSize: 13, color: "var(--foreground)", minWidth: 0, overflowWrap: "anywhere" }}>{canEdit ? <EditableText value={p.issue} onSave={(v) => onUpdate(p.id, { issue: v })} maxLength={500} size={13} weight={400} multiline /> : p.issue}</span>
               {/* Responsible */}
               <div style={{ minWidth: 0 }}>
-                <ResponsibleCell p={p} providers={providers} canEdit={canEdit} onReassign={onReassign} />
+                <ResponsibleCell p={p} providers={providers} canEdit={canEdit} onReassign={onReassign} canMoveAccepted={canMoveAccepted} />
               </div>
               {/* Consultants — who was consulted + who accepted/declined */}
               <div style={{ minWidth: 0, display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 6 }}>

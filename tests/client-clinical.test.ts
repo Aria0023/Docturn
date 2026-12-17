@@ -203,6 +203,8 @@ async function boot(opts: { role?: Role; server?: Partial<Server>; mobile?: bool
     if (p === "/api/patients/extract" && req.method === "POST") return { status: 200, body: server.extractReply };
     if (p === "/api/patients" && req.method === "POST") return { status: 201, body: { id: 99, initials: req.body.initials } };
     if (p === "/api/assignments" && req.method === "POST") return { status: 201, body: { id: 501, hospitalistId: req.body.hospitalistId || 2, patientId: req.body.patientId, status: "pending" } };
+    // Create-and-route in one call (POST /api/admissions/send).
+    if (p === "/api/admissions/send" && req.method === "POST") return { status: 201, body: { patient: { id: 99, initials: req.body.patient.initials }, assignment: { id: 501, hospitalistId: req.body.hospitalistId || 2, patientId: 99, status: "pending" } } };
     const pc = m(/^\/api\/patients\/(\d+)\/consults$/);
     if (pc && req.method === "POST") return { status: 201, body: server.consultReply(req.body) };
     const pp = m(/^\/api\/patients\/(\d+)$/);
@@ -474,10 +476,12 @@ describe("#13-#16 the patient board edits the server", () => {
     from = h.reqs.length;
     const ok = await h.w.DT.actions.addBoardPatient({ initials: "zz", room: "555", dept: "MED", issue: "Sweep manual admission", attending: "" });
     expect(ok).toBe(true);
-    expect(writes(h, from)).toEqual([
-      { method: "POST", path: "/api/patients", body: { initials: "ZZ", issueSummary: "Sweep manual admission", roomNumber: "555", department: "MED" } },
-      { method: "POST", path: "/api/assignments", body: { patientId: 99, mode: "round_robin" } },
-    ]);
+    // ONE call makes and routes the patient (a refused send leaves no orphan),
+    // with a one-time key so a lost answer never enters the patient twice.
+    const addW = writes(h, from);
+    expect(addW.map((r) => r.method + " " + r.path)).toEqual(["POST /api/admissions/send"]);
+    expect(addW[0]!.body).toMatchObject({ patient: { initials: "ZZ", issueSummary: "Sweep manual admission", roomNumber: "555", department: "MED" }, mode: "round_robin" });
+    expect(String(addW[0]!.body.requestKey)).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     expect(h.state().__toast.msg).toMatch(/awaiting their accept/);
     // Remove
     from = h.reqs.length;
@@ -563,9 +567,9 @@ describe("#17-#22 the ER intake extracts and sends on the server", () => {
     expect(send).toBeTruthy();
     click(h, send);
     await until(() => writes(h, from).some((r) => r.path === "/api/patients/99/consults"), 4000, "consult POST");
-    expect(writes(h, from).map((r) => r.method + " " + r.path)).toEqual(["POST /api/patients", "POST /api/assignments", "POST /api/patients/99/consults"]);
+    expect(writes(h, from).map((r) => r.method + " " + r.path)).toEqual(["POST /api/admissions/send", "POST /api/patients/99/consults"]);
     // The on-call is NOT in the request: the server resolves it when it arrives.
-    expect(writes(h, from)[2]!.body).toEqual({ specialty: "Cardiology", serviceId: "cs1", consultants: [{ name: "Pat Member, NP" }, { name: "Jordan Wu, PA-C", userId: 9 }] });
+    expect(writes(h, from)[1]!.body).toEqual({ specialty: "Cardiology", serviceId: "cs1", consultants: [{ name: "Pat Member, NP" }, { name: "Jordan Wu, PA-C", userId: 9 }] });
     await until(() => /Consults: Cardiology → Dr\. Card Io/.test((h.state().__toast || {}).msg || ""), 4000, "toast");
   });
 
@@ -604,5 +608,92 @@ describe("#23 '+ Consult' says what the server did", () => {
     h.routes.off = (r) => (r.path === "/api/patients/13/consults" ? { status: 404, body: { error: "module_disabled", module: "routing.consults" } } : undefined);
     await h.w.DT.actions.requestConsult(13, "GI");
     expect(h.state().__toast).toMatchObject({ tone: "rejected", title: "GI consult NOT requested" });
+  });
+});
+
+// Audit package 2 (admission routing and patient safety), on the real screens.
+describe("admission safety on the screens (audit findings 2, 7, 98, 139)", () => {
+  const sentRow = (id: number, patientId: number, initials: string, status: string) => ({
+    id, patientId, initials, room: "7", complaint: "synthetic", acuity: 3, provider: "Dr. Nolan Avery", hospitalistId: 1, status, endReason: null, via: "manual", createdAt: now(),
+  });
+
+  it("ER board: an accepted patient offers no re-route; a waiting one offers Edit and Withdraw, which really write", async () => {
+    const h = await boot({ role: "er_doctor", server: { sent: [sentRow(31, 13, "AC", "accepted"), sentRow(32, 14, "PW", "pending")] } });
+    await openNav(h, "dashboard");
+    await until(() => !!h.w.document.querySelector('[data-sent-row="PW"]'), 6000, "ER board rows");
+    const row = (ini: string) => h.w.document.querySelector(`[data-sent-row="${ini}"]`);
+    const move = (r: any) => r.querySelector('select[aria-label="Reassign to another hospitalist"]');
+    const btnIn = (r: any, re: RegExp) => [...r.querySelectorAll("button")].find((b: any) => re.test((b.textContent || "").trim()));
+    expect(row("AC").getAttribute("data-sent-status")).toBe("accepted");
+    expect(move(row("AC"))).toBeNull();
+    expect(btnIn(row("AC"), /^Withdraw$/)).toBeUndefined();
+    expect(move(row("PW"))).toBeTruthy();
+    // Edit: room, complaint and ESI only, to the patient record.
+    click(h, btnIn(row("PW"), /^Edit$/));
+    await until(() => !!h.w.document.querySelector("[data-sent-edit]"), 3000, "edit form");
+    const edit = h.w.document.querySelector("[data-sent-edit]");
+    const inputs = edit.querySelectorAll("input");
+    expect(inputs[0].getAttribute("maxlength")).toBe("40");
+    setValue(h, inputs[0], "14B");
+    await sleep(30);
+    let from = h.reqs.length;
+    click(h, [...edit.querySelectorAll("button")].find((b: any) => (b.textContent || "").trim() === "Save"));
+    await until(() => writes(h, from).length > 0, 3000, "edit PATCH");
+    expect(writes(h, from)[0]).toEqual({ method: "PATCH", path: "/api/patients/14", body: { roomNumber: "14B", issueSummary: "synthetic", acuity: 3 } });
+    // Withdraw.
+    from = h.reqs.length;
+    click(h, btnIn(row("PW"), /^Withdraw$/));
+    await until(() => writes(h, from).length > 0, 3000, "withdraw PATCH");
+    expect(writes(h, from)[0]).toMatchObject({ method: "PATCH", path: "/api/assignments/32/withdraw" });
+    // A re-route sends the state the screen showed.
+    from = h.reqs.length;
+    h.w.DT.actions.reassignSent("as32", "Dr. Sara Grant");
+    await until(() => writes(h, from).length > 0, 3000, "reassign PATCH");
+    expect(writes(h, from)[0]).toEqual({ method: "PATCH", path: "/api/assignments/32/reassign", body: { hospitalistId: 2, expectedStatus: "pending" } });
+  });
+
+  it("director board: Cancel request and Reassign carry the state the screen showed; the ER director is not offered a move of an accepted patient", async () => {
+    const h = await boot({ role: "director" });
+    await openNav(h, "board");
+    await until(() => !!h.w.document.querySelector("[data-board-cancel]"), 6000, "board cancel");
+    let from = h.reqs.length;
+    click(h, h.w.document.querySelector("[data-board-cancel]"));
+    await until(() => writes(h, from).length > 0, 3000, "cancel PATCH");
+    expect(writes(h, from)[0]).toEqual({ method: "PATCH", path: "/api/assignments/31/cancel", body: { expectedStatus: "accepted" } });
+    from = h.reqs.length;
+    h.w.DT.actions.reassignBoard("b13", "Dr. Sara Grant");
+    await until(() => writes(h, from).length > 0, 3000, "reassign PATCH");
+    expect(writes(h, from)[0]).toEqual({ method: "PATCH", path: "/api/assignments/31/reassign", body: { hospitalistId: 2, expectedStatus: "accepted" } });
+    await until(() => /Reassigned to/.test((h.state().__toast || {}).title || ""), 3000, "reassigned toast");
+    // A refusal says so plainly and changes nothing on screen.
+    h.routes.changed = (r) => (/\/reassign$/.test(r.path) ? { status: 409, body: { error: "This admission changed a moment ago (it may have just been accepted, declined or moved). Nothing was changed. Reload and try again." } } : undefined);
+    h.w.DT.actions.reassignBoard("b13", "Dr. Sara Grant");
+    await until(() => /changed a moment ago/.test((h.state().__toast || {}).msg || ""), 3000, "refusal toast");
+
+    const er = await boot({ role: "er_director" });
+    await openNav(er, "board");
+    await until(() => /Dr\. Nolan Avery/.test(er.text()), 6000, "er director board");
+    expect([...er.w.document.querySelectorAll("select")].some((s: any) => /Reassign/.test(s.getAttribute("aria-label") || ""))).toBe(false);
+    expect(er.w.document.querySelector("[data-board-cancel]")).toBeNull();
+  });
+
+  it("the hospitalist's request card names the ER physician who sent it", async () => {
+    const h = await boot({ role: "hospitalist" });
+    h.routes.pending = (r) => (r.path === "/api/assignments/pending"
+      ? { status: 200, body: [{ id: 41, patientId: 13, hospitalistId: 1, erDoctorId: 4, erDoctorName: "Dr. Erin Reyes", status: "pending", via: "round_robin", createdAt: now(), expiresAt: new Date(Date.now() + 600000).toISOString(), onBehalfOf: null }] }
+      : undefined);
+    h.sockets[0].emit({ type: "ASSIGNMENT_UPDATED" });
+    await until(() => (h.state().pending || []).length > 0, 6000, "pending");
+    expect(h.state().pending[0].from).toBe("Dr. Erin Reyes (ER)");
+  });
+
+  it("a hospitalist is told when a director moves a patient onto or off their census", async () => {
+    const h = await boot({ role: "hospitalist" });
+    h.sockets[0].emit({ type: "ADMISSION_MOVED", direction: "to", assignmentId: 5, patientId: 13, byUserId: 2 });
+    await until(() => /transferred to you/.test((h.state().__toast || {}).title || ""), 3000, "to toast");
+    h.sockets[0].emit({ type: "ADMISSION_MOVED", direction: "from", assignmentId: 5, patientId: 13, byUserId: 2 });
+    await until(() => /moved off your census/.test((h.state().__toast || {}).title || ""), 3000, "from toast");
+    h.sockets[0].emit({ type: "ADMISSION_WITHDRAWN", assignmentId: 6, patientId: 13, byUserId: 4 });
+    await until(() => /withdrawn/.test((h.state().__toast || {}).title || ""), 3000, "withdrawn toast");
   });
 });

@@ -147,8 +147,12 @@ export function _resetAcks() {
 
 /**
  * Push-first delivery with timeout-gated SMS escalation. Returns immediately
- * after the live WS + content-free push; escalation runs on timers and is
- * cancelled the moment the assignment is acknowledged.
+ * after the live WS + content-free push. The re-push and the SMS step are
+ * written onto the request in the DATABASE (repush_due_at / sms_due_at) and
+ * carried out by the expiry sweep (runAdmissionAlertSweep), so a server
+ * restart or a redeploy while an admission is waiting loses neither, and two
+ * servers never both send them. Anything that ends the request (accept,
+ * decline, cancel, move, timeout) clears them.
  */
 export async function notifyAssignment(
   assignment: Assignment,
@@ -168,49 +172,59 @@ export async function notifyAssignment(
   for (const userId of targetUserIds) pushInBackground(userId, { title: "New assignment" });
 
   // 3 & 4. Schedule ack-gated escalation per the org delivery profile.
-  const profile = await getNotificationProfile(assignment.organizationId);
-  scheduleEscalation(assignment, targetUserIds, profile);
+  if (assignment.status !== "pending") return;
+  try {
+    const profile = await getNotificationProfile(assignment.organizationId);
+    const now = Date.now();
+    await storage().scheduleAssignmentAlerts(
+      assignment.organizationId,
+      assignment.id,
+      new Date(now + profile.ackTimeoutSec * 1000),
+      // SMS only where the org's mode includes it.
+      profile.mode === "push" ? null : new Date(now + profile.escalationTimeoutSec * 1000),
+    );
+  } catch (err) {
+    console.error("[notify] could not schedule the re-push", (err as Error).message);
+  }
 }
 
-function scheduleEscalation(
-  assignment: Assignment,
-  targetUserIds: number[],
-  profile: {
-    mode: string;
-    smsCarrier: string;
-    ackTimeoutSec: number;
-    escalationTimeoutSec: number;
-  },
-) {
-  // Re-push after ackTimeout if still unacknowledged.
-  // "Still waiting" is read from the database when the timer fires: an
-  // accepted, declined, cancelled, reassigned or expired request alerts nobody.
-  const stillPending = async () => {
-    if (isAcknowledged(assignment.id)) return false;
-    try {
-      const cur = await storage().getAssignment(assignment.organizationId, assignment.id);
-      return !!cur && cur.status === "pending";
-    } catch {
-      return false;
+/**
+ * The database-held alert chase (see notifyAssignment): re-push every request
+ * still waiting whose re-push is due, and text those whose SMS step is due.
+ * Each row is CLAIMED (its due time cleared) in the same statement that finds
+ * it, so a second server or a re-run cannot send it twice. Run by the expiry
+ * sweep; also safe to call directly.
+ */
+export async function runAdmissionAlertSweep(now: Date = new Date(), limit = 50): Promise<{ repushed: number; texted: number }> {
+  const db = storage();
+  let repushed = 0;
+  let texted = 0;
+  for (const a of await db.claimDueAssignmentRepush(now, limit)) {
+    if (isAcknowledged(a.id)) continue;
+    const ids = await alertTargets(a);
+    for (const userId of ids) {
+      deps.push.send(userId, { title: "New assignment" }).catch((e) => console.error("[notify] re-push failed", (e as Error).message));
     }
-  };
-  const t1 = setTimeout(async () => {
-    if (!(await stillPending())) return;
-    for (const userId of targetUserIds) {
-      deps.push
-        .send(userId, { title: "New assignment" })
-        .catch((e) => console.error("[notify] re-push failed", e));
-    }
-  }, profile.ackTimeoutSec * 1000);
-  t1.unref?.();
+    repushed++;
+  }
+  for (const a of await db.claimDueAssignmentSms(now, limit)) {
+    if (isAcknowledged(a.id)) continue;
+    const profile = await getNotificationProfile(a.organizationId);
+    if (profile.mode === "push") continue;
+    await escalateSms(a, await alertTargets(a), profile.smsCarrier);
+    texted++;
+  }
+  return { repushed, texted };
+}
 
-  // SMS after escalationTimeout, only if mode includes SMS and still unacked.
-  if (profile.mode === "push") return;
-  const t2 = setTimeout(async () => {
-    if (!(await stillPending())) return;
-    void escalateSms(assignment, targetUserIds, profile.smsCarrier);
-  }, profile.escalationTimeoutSec * 1000);
-  t2.unref?.();
+/** Who a waiting request alerts: the provider it waits on and their on-call unit. */
+async function alertTargets(a: Assignment): Promise<number[]> {
+  try {
+    const h = await storage().getHospitalist(a.organizationId, a.hospitalistId);
+    return h ? await storage().unitUserIds(a.organizationId, h.userId) : [];
+  } catch {
+    return [];
+  }
 }
 
 async function escalateSms(

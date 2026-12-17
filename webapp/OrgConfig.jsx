@@ -209,7 +209,7 @@ function OrgConfig({ scope, org }) {
               } />
             <div style={{ padding: "12px 16px", fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--muted-foreground)", borderTop: "1px solid var(--border)" }}>Data retention</div>
             <RuleRow icon="trash-2" title="Auto-clean old patients"
-              desc={"Every hour, patients (and their assignments and consults) older than this many hours are purged for this organization. 0 keeps them indefinitely. Empty uses the platform's " + AUTOCLEAN_PLATFORM_DEFAULT_H + " hours."}
+              desc={"Every hour, DocTurn removes requests nobody accepted once they are older than this many hours, and discharged patients this many hours after discharge — with their requests, consults, hand-off notes and care-team messages. It never removes a patient who is still admitted, still waiting for an answer, or has a consult still open. 0 keeps everyone indefinitely. Empty uses the platform's " + AUTOCLEAN_PLATFORM_DEFAULT_H + " hours."}
               note={rules.autoCleanHours == null ? "Not set — the platform's " + AUTOCLEAN_PLATFORM_DEFAULT_H + " hours apply." : rules.autoCleanHours === 0 ? "0 — patients are kept indefinitely." : null}
               control={<OCNumber label="Auto-clean after hours" value={rules.autoCleanHours} placeholder={String(AUTOCLEAN_PLATFORM_DEFAULT_H)} min={0} max={8760} disabled={!fresh} onChange={(v) => setRule("autoCleanHours", v)} suffix="hrs" />} />
           </React.Fragment>}

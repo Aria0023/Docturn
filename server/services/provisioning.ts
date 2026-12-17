@@ -131,7 +131,8 @@ export async function syncRotationAfterRoleChange(user: Pick<User, "id" | "organ
       await storage().updateHospitalist(user.organizationId, profile.id, { working: false });
       broadcastRotationChange(user.organizationId);
     }
-    await releasePendingForHospitalist(storage(), user.organizationId, profile.id);
+    // Their role changed (not a timeout): released, not "Unanswered".
+    await releasePendingForHospitalist(storage(), user.organizationId, profile.id, "rerouted");
   }
 }
 

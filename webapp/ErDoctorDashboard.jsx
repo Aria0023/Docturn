@@ -306,6 +306,18 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
     return () => { live = false; clearTimeout(t); };
   }, [specialty, rosterKey]);
   const specPending = !!specialty && !(specPreview && specPreview.specialty === specialty);
+  // Right after a send the "Next up" name is the one BEFORE that send: it is
+  // dimmed and says it is updating until the server's fresh preview lands
+  // (the rotation re-read the send causes), so a quick second send is never
+  // made against a stale name. Falls back after 4 s.
+  const [hintStale, setHintStale] = React.useState(false);
+  const sentAtRot = React.useRef(null);
+  React.useEffect(() => {
+    if (!hintStale) return undefined;
+    if (rot !== sentAtRot.current) { setHintStale(false); return undefined; }
+    const t = setTimeout(() => setHintStale(false), 4000);
+    return () => clearTimeout(t);
+  }, [hintStale, rot, specPreview]);
   const preview = (specialty && specPreview && specPreview.specialty === specialty)
     ? specPreview
     : { source: rrStatus.source, next: rrNext, capRelief: rrStatus.capRelief };
@@ -325,7 +337,11 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
     // The tab decides the mode — round-robin lets the SERVER pick; "consult"
     // sends the consult(s) with NO admission request.
     if (consultOnly) onSend(null, fields, allConsults(), "consult_only", consultTeams(), consultDetails());
-    else onSend(mode === "quick" ? nextUp : manualTarget, fields, allConsults(), mode, consultTeams(), consultDetails());
+    else {
+      sentAtRot.current = rot;
+      if (mode === "quick") setHintStale(true);
+      onSend(mode === "quick" ? nextUp : manualTarget, fields, allConsults(), mode, consultTeams(), consultDetails());
+    }
     reset();
   };
   const sendHint = !hasPatient ? "Add patient initials & room to send."
@@ -370,7 +386,7 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
             )}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
               <Field label="Patient initials" icon="user" value={fields.initials} onChange={(v) => setFields({ ...fields, initials: v.toUpperCase().slice(0, 3) })} placeholder="e.g. JS" />
-              <Field label="Room / location" icon="door-open" value={fields.room} onChange={(v) => setFields({ ...fields, room: v })} placeholder="e.g. 412, Hall, Bay A, Disaster" />
+              <Field label="Room / location" icon="door-open" value={fields.room} onChange={(v) => setFields({ ...fields, room: String(v).slice(0, 40) })} placeholder="e.g. 412, Hall, Bay A, Disaster" inputProps={{ maxLength: 40 }} />
             </div>
             {window.DT.moduleOn && window.DT.moduleOn("patients.identity") && (
               <div data-intake-identity style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
@@ -385,7 +401,7 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
                 <Field label="MRN" icon="hash" value={fields.mrn || ""} onChange={(v) => setFields({ ...fields, mrn: v.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 32) })} placeholder="From the EHR" inputProps={{ autoComplete: "off", "data-intake-mrn": true }} />
               </div>
             )}
-            <Field label="Chief complaint" icon="clipboard-list" value={fields.complaint} onChange={(v) => setFields({ ...fields, complaint: v })} placeholder="Reason for admission" />
+            <Field label="Chief complaint" icon="clipboard-list" value={fields.complaint} onChange={(v) => setFields({ ...fields, complaint: String(v).slice(0, 500) })} placeholder="Reason for admission" inputProps={{ maxLength: 500 }} />
             {/* Triage / acuity (ESI 1–5) — sets urgency so multiple admissions
                 are prioritized. AI suggests; the physician confirms. */}
             <div>
@@ -447,11 +463,12 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
           ) : mode === "quick" ? (
             <div style={{ background: "var(--primary-tint)", border: "1px solid var(--status-active-rim)", borderRadius: "var(--radius-md)", padding: 14, display: "flex", gap: 11, alignItems: "flex-start" }}>
               <Icon name="route" size={18} color="var(--primary-ink)" />
-              <div style={{ fontSize: 13, color: "var(--status-active-fg)", lineHeight: 1.5 }} data-testid="rr-hint">
+              <div style={{ fontSize: 13, color: "var(--status-active-fg)", lineHeight: 1.5, opacity: hintStale ? 0.55 : 1 }} data-testid="rr-hint" data-hint-updating={hintStale ? "1" : undefined}>
                 {rrStatus.mode === "sequential"
                   ? <React.Fragment>Routes <b>in rotation order</b> to the next hospitalist on a round‑robin shift with room under their cap{specialty ? <React.Fragment> (preferring {specialty})</React.Fragment> : null}.</React.Fragment>
                   : <React.Fragment>Routes to the <b>lowest‑census</b> hospitalist on a round‑robin shift with room under their cap{specialty ? <React.Fragment> (preferring {specialty})</React.Fragment> : null}.</React.Fragment>}{" "}
                 {routingOff ? <span>Admission routing is switched off for this organization.</span>
+                  : hintStale ? <span>Updating who's next…</span>
                   : specPending ? <span>Checking who's next for {specialty}…</span>
                   : preview.source === "loading" ? <span>Checking who's next…</span>
                   : nextUp ? <React.Fragment>Next up: <b>{nextUp.name}</b> ({nextUp.census}/{nextUp.cap}).{preview.capRelief ? " Everyone eligible is at cap — sending raises each round‑robin provider's cap by 1." : ""}</React.Fragment>
@@ -601,6 +618,8 @@ function RoutedBoardPanel({ sent, providers, onReassign, onAddConsult, onRespond
   // "+ Consult" chip and Reassign select — so the title column keeps its width
   // and the badge never leaves the viewport.
   const mobile = useIsMobile();
+  const dt = window.DT && window.DT.actions;
+  const [editing, setEditing] = React.useState(null); // { id, room, complaint, acuity }
   const dayOrder = ["Today", "Yesterday"];
   const grouped = {};
   (sent || []).forEach((s, idx) => { (grouped[s.day] = grouped[s.day] || []).push({ ...s, idx }); });
@@ -621,9 +640,20 @@ function RoutedBoardPanel({ sent, providers, onReassign, onAddConsult, onRespond
               const accent = ACCENT[s.status] || "transparent";
               const accepted = s.status === "accepted", declined = s.status === "declined";
               const consultAdd = onAddConsult && s.patientId != null && <ConsultAdd services={consultServices} onPick={(spec, d) => onAddConsult(s.patientId, spec, d)} />;
-              const reassign = <ReassignSelect providers={providers} onPick={(name) => onReassign(s.id, name)} mobile={mobile} />;
+              // Re-route only a request still in the ER's hands (waiting,
+              // declined or lapsed). An ACCEPTED patient is moved only by a
+              // hospitalist director, so it is not offered here.
+              const canMove = onReassign && (s.status === "sent" || s.status === "declined" || s.status === "expired");
+              const waiting = s.status === "sent";
+              const reassign = canMove ? (
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <ReassignSelect providers={providers} onPick={(name) => onReassign(s.id, name)} mobile={mobile} />
+                  {waiting && dt && dt.editSentPatient && <Button size="sm" variant="outline" icon="pencil" onClick={() => setEditing(editing && editing.id === s.id ? null : { id: s.id, room: s.room || "", complaint: s.complaint || "", acuity: s.acuity || "" })}>Edit</Button>}
+                  {waiting && dt && dt.withdrawSent && <Button size="sm" variant="outline" icon="undo-2" onClick={() => { if (window.confirm("Withdraw the admission request for patient " + s.initials + "? The hospitalist is told it is no longer needed, and the patient leaves the board.")) dt.withdrawSent(s.id); }}>Withdraw</Button>}
+                </span>
+              ) : null;
               return (
-              <div key={s.idx} style={{ padding: "12px 16px 12px 13px", borderTop: i ? "1px solid var(--border)" : "none", borderLeft: `3px solid ${accent}`, background: accepted ? "var(--status-accepted-bg)" : declined ? "var(--status-rejected-bg)" : "transparent" }}>
+              <div key={s.idx} data-sent-row={s.initials} data-sent-status={s.status} style={{ padding: "12px 16px 12px 13px", borderTop: i ? "1px solid var(--border)" : "none", borderLeft: `3px solid ${accent}`, background: accepted ? "var(--status-accepted-bg)" : declined ? "var(--status-rejected-bg)" : "transparent" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
                   <Avatar initials={s.initials} size={32} tint={TINT[s.status] || "blue"} />
                   <div style={{ flex: 1, minWidth: 0 }}>
@@ -644,6 +674,24 @@ function RoutedBoardPanel({ sent, providers, onReassign, onAddConsult, onRespond
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 8, marginLeft: 46 }}>
                     {consultAdd}
                     {reassign}
+                  </div>
+                )}
+                {editing && editing.id === s.id && s.status === "sent" && (
+                  <div data-sent-edit={s.id} style={{ marginTop: 10, marginLeft: mobile ? 0 : 46, padding: 12, borderRadius: "var(--radius-md)", background: "var(--muted)", display: "flex", flexDirection: "column", gap: 8, maxWidth: 520 }}>
+                    <Field label="Room / location" value={editing.room} onChange={(v) => setEditing({ ...editing, room: String(v).slice(0, 40) })} inputProps={{ maxLength: 40 }} />
+                    <Field label="Chief complaint" value={editing.complaint} onChange={(v) => setEditing({ ...editing, complaint: String(v).slice(0, 500) })} inputProps={{ maxLength: 500 }} />
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 600 }}>ESI</span>
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <button key={n} type="button" aria-pressed={Number(editing.acuity) === n} onClick={() => setEditing({ ...editing, acuity: n })}
+                          style={{ width: 40, height: 40, borderRadius: "var(--radius-md)", border: Number(editing.acuity) === n ? "1px solid var(--primary)" : "1px solid var(--border)", background: Number(editing.acuity) === n ? "var(--primary-tint)" : "var(--card)", fontWeight: 700, cursor: "pointer", fontFamily: "var(--font-sans)" }}>{n}</button>
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                      <Button size="sm" variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
+                      <Button size="sm" icon="check" onClick={() => { Promise.resolve(dt.editSentPatient(s.id, editing)).then((ok) => { if (ok) setEditing(null); }); }}>Save</Button>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: "var(--muted-foreground)" }}>You can correct these while the request waits for an answer. Once it is accepted, ask a director.</div>
                   </div>
                 )}
                 {s.consultDetails && s.consultDetails.length ? <div style={{ marginTop: 8, marginLeft: 46, maxWidth: 440 }}><ConsultRoster details={s.consultDetails} onRespond={onRespondConsult} onRemove={window.DT && window.DT.actions.removeConsult} /></div> : null}

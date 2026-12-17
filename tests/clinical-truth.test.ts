@@ -300,7 +300,10 @@ describe("#13 room and issue edits are a server PATCH", () => {
     for (const body of [{}, { status: "admitted" }, { roomNumber: "x".repeat(41) }, { issueSummary: "" }, { issueSummary: "bad\u0000" }, { roomNumber: 5 }]) {
       expect((await director.patch(`/api/patients/${sc}`).send(body)).status, JSON.stringify(body)).toBe(400);
     }
-    for (const u of ["chen", "er.doc"]) await (await as(u)).patch(`/api/patients/${sc}`).send({ roomNumber: "1" }).expect(403);
+    await (await as("chen")).patch(`/api/patients/${sc}`).send({ roomNumber: "1" }).expect(403);
+    // The sending ER physician may correct only room, complaint and ESI while
+    // the request waits (audit finding 7) — never the unit.
+    await (await as("er.doc")).patch(`/api/patients/${sc}`).send({ department: "ICU" }).expect(403);
     await ensureDemoTenants(ctx.storage);
     await (await as("director", "HOSP")).patch(`/api/patients/${sc}`).send({ roomNumber: "1" }).expect(404);
     expect((await ctx.storage.getPatient(ctx.seedResult.orgId, sc))!.roomNumber).toBe("204");

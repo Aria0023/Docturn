@@ -323,6 +323,7 @@ CREATE TABLE IF NOT EXISTS hospitalists (
 );
 -- Director's "Rotation / Off" switch (A.CON-SHO-29); additive, existing rows stay in rotation.
 ALTER TABLE hospitalists ADD COLUMN IF NOT EXISTS in_rotation BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE hospitalists ADD COLUMN IF NOT EXISTS consultant_only BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS patients (
   id SERIAL PRIMARY KEY,
@@ -348,6 +349,8 @@ ALTER TABLE patients ADD COLUMN IF NOT EXISTS bed_ready_by INTEGER;
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMP;
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS discharged_at TIMESTAMP;
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS consult_only BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS request_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS patients_org_request_key_uniq ON patients(organization_id, request_key) WHERE request_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS patients_org_mrn_idx ON patients(organization_id, mrn);
 -- EHR identifier (MRN/CSN) for "Open in EHR" deep links; additive + nullable.
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS ehr_id TEXT;
@@ -365,6 +368,13 @@ CREATE TABLE IF NOT EXISTS assignments (
   created_at TIMESTAMP NOT NULL DEFAULT NOW(),
   resolved_at TIMESTAMP
 );
+-- When a request was accepted (kept through discharge / moves), why it ended
+-- when not by the doctor's own answer, and its database-held alert chase.
+ALTER TABLE assignments ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMP;
+ALTER TABLE assignments ADD COLUMN IF NOT EXISTS end_reason TEXT;
+ALTER TABLE assignments ADD COLUMN IF NOT EXISTS repush_due_at TIMESTAMP;
+ALTER TABLE assignments ADD COLUMN IF NOT EXISTS sms_due_at TIMESTAMP;
+UPDATE assignments SET accepted_at = resolved_at WHERE accepted_at IS NULL AND status = 'accepted' AND resolved_at IS NOT NULL;
 
 -- Admissions ledger (shared/schema.ts admissionEvents): one PHI-free row per
 -- patient's FIRST routing, kept when purges delete the patient, so the
@@ -1077,6 +1087,8 @@ CREATE TABLE IF NOT EXISTS assignment_facts (
   resolved_at TIMESTAMP
 );
 CREATE UNIQUE INDEX IF NOT EXISTS assignment_facts_org_assignment_uniq ON assignment_facts(organization_id, assignment_id);
+ALTER TABLE assignment_facts ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMP;
+ALTER TABLE assignment_facts ADD COLUMN IF NOT EXISTS end_reason TEXT;
 CREATE INDEX IF NOT EXISTS assignment_facts_org_created_idx ON assignment_facts(organization_id, created_at);
 
 -- Hand-off notes: clinical free text, removed with the patient. Mirrors shared/schema.ts.

@@ -18,7 +18,7 @@
  *   11 provider rename = PATCH /api/hospitalists/:id/profile (reload, 2nd browser).
  *   12 refused provider removal (409) is said; the provider stays.
  *   13 board room edit = PATCH /api/patients/:id; status is not editable.
- *   14 Add admission = POST /api/patients + POST /api/assignments (on every board).
+ *   14 Add admission = POST /api/admissions/send (patient made and routed in one call).
  *   15 Remove admission = DELETE /api/patients/:id (gone after reload).
  *   16 no EHR/FHIR bar, no invented patients.
  *   17/18 Extract = POST /api/patients/extract; empty note → nothing.
@@ -247,7 +247,8 @@ await E1.ctx.close(); await E2.ctx.close();
   await sleep(500);
   const w = writes(D.apiLog, mark);
   const consultPost = w.find((x) => /POST \/api\/patients\/\d+\/consults 201/.test(x));
-  rec("#19 'Send assignment + 1 consult' = POST patient + POST assignment + POST consults (201)", sent && /POST \/api\/patients 201/.test(w[0] || "") && w.some((x) => /POST \/api\/assignments 201/.test(x)) && !!consultPost, w.join(", "));
+  // The patient is made and routed in ONE call (POST /api/admissions/send).
+  rec("#19 'Send assignment + 1 consult' = POST admission (patient + routing) + POST consults (201)", sent && /POST \/api\/admissions\/send 201/.test(w[0] || "") && !!consultPost, w.join(", "));
   const pid = consultPost ? Number(consultPost.match(/patients\/(\d+)/)[1]) : null;
   const consults = pid ? (await D.api("GET", `/api/patients/${pid}/consults`)).json : [];
   const wuId = ((await D.api("GET", "/api/care-team/candidates")).json || []).find((c) => /Jordan Wu/.test(c.displayName));
@@ -422,7 +423,7 @@ await E1.ctx.close(); await E2.ctx.close();
   await Dir.page.evaluate(() => { const bs = [...document.querySelectorAll("button")].filter((b) => b.textContent.trim() === "Add admission"); bs[bs.length - 1].click(); });
   await sleep(2500);
   const w14 = writes(Dir.apiLog, mark);
-  rec("#14 Add admission = POST /api/patients 201 + POST /api/assignments 201", w14.some((x) => /POST \/api\/patients 201/.test(x)) && w14.some((x) => /POST \/api\/assignments 201/.test(x)), w14.join(", ") + " | " + await lastToast(Dir.page));
+  rec("#14 Add admission = POST /api/admissions/send 201 (patient made and routed in one call)", w14.some((x) => /POST \/api\/admissions\/send 201/.test(x)), w14.join(", ") + " | " + await lastToast(Dir.page));
   const erC = await open(BASE, 430, "ISPN", "er.doc");
   const erBoard = (await erC.api("GET", "/api/patient-board")).json;
   const added = erBoard.find((r) => r.patient.initials === zz);

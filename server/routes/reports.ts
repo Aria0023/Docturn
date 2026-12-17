@@ -15,6 +15,29 @@ function median(nums: number[]): number | null {
 const toMin = (ms: number | null) =>
   ms == null ? null : Math.round((ms / 60_000) * 10) / 10;
 
+/**
+ * What became of a request, for the numbers. A request that was accepted
+ * stays "accepted" whatever happened after (the patient was discharged, a
+ * director moved them): discharge does not undo the acceptance. "Unanswered"
+ * is a real timeout only — a request handed on at shift end, moved by a
+ * director, released when the doctor went off shift or was deactivated, or
+ * withdrawn by the sender is none of the doctor's doing.
+ */
+type Outcome = "accepted" | "declined" | "unanswered" | "waiting" | "other";
+export function outcomeOf(r: { status: string; acceptedAt?: Date | string | null; acceptedByUserId?: number | null; endReason?: string | null }): Outcome {
+  if (r.status === "accepted" || r.acceptedAt != null || r.acceptedByUserId != null) return "accepted";
+  if (r.status === "rejected") return "declined";
+  if (r.status === "expired" && !r.endReason) return "unanswered";
+  if (r.status === "pending") return "waiting";
+  return "other";
+}
+/** Minutes from sent to accepted, only for a request a doctor answered. */
+function acceptMs(r: { createdAt: Date | string; acceptedAt?: Date | string | null }): number | null {
+  if (!r.acceptedAt) return null;
+  const ms = new Date(r.acceptedAt).getTime() - new Date(r.createdAt).getTime();
+  return ms >= 0 ? ms : null;
+}
+
 export function registerReportsRoutes(app: Express) {
   // Director operations report — the numbers a medical director actually asks
   // for, computed from data the workflow already records. Org-scoped; ids and
@@ -28,14 +51,7 @@ export function registerReportsRoutes(app: Express) {
       const weekAgo = new Date(Date.now() - 7 * 86_400_000);
 
       const assignments = await storage().listAssignments(me.organizationId);
-      const acceptLatencies = assignments
-        .filter((a) => a.status === "accepted" && a.resolvedAt)
-        .map(
-          (a) =>
-            new Date(a.resolvedAt as unknown as Date).getTime() -
-            new Date(a.createdAt).getTime(),
-        )
-        .filter((ms) => ms >= 0);
+      const acceptLatencies = assignments.map(acceptMs).filter((ms): ms is number => ms != null);
       const statusCounts: Record<string, number> = {};
       for (const a of assignments)
         statusCounts[a.status] = (statusCounts[a.status] ?? 0) + 1;
@@ -62,6 +78,8 @@ export function registerReportsRoutes(app: Express) {
         assignments: {
           total: assignments.length,
           byStatus: statusCounts,
+          // Ever accepted (still on census, discharged since, or moved).
+          accepted: assignments.filter((a) => outcomeOf(a) === "accepted").length,
           timeToAcceptMinAvg: toMin(avg(acceptLatencies)),
           timeToAcceptMinMedian: toMin(median(acceptLatencies)),
         },
@@ -97,10 +115,7 @@ export function registerReportsRoutes(app: Express) {
         storage().listPatients(me.organizationId),
       ]);
       const scoped = mineOnly ? all.filter((a) => a.erDoctorId === me.id) : all;
-      const acceptLatencies = scoped
-        .filter((a) => a.status === "accepted" && a.resolvedAt)
-        .map((a) => new Date(a.resolvedAt as unknown as Date).getTime() - new Date(a.createdAt).getTime())
-        .filter((ms) => ms >= 0);
+      const acceptLatencies = scoped.map(acceptMs).filter((ms): ms is number => ms != null);
       const since = Date.now() - 24 * 3_600_000;
       const admits24h = patients.filter(
         (p) => new Date(p.createdAt).getTime() >= since && (!mineOnly || p.erDoctorId === me.id),
@@ -109,7 +124,7 @@ export function registerReportsRoutes(app: Express) {
         scope: mineOnly ? "mine" : "org",
         assignments: {
           total: scoped.length,
-          accepted: scoped.filter((a) => a.status === "accepted").length,
+          accepted: scoped.filter((a) => outcomeOf(a) === "accepted").length,
           declined: scoped.filter((a) => a.status === "rejected").length,
           pending: scoped.filter((a) => a.status === "pending").length,
           timeToAcceptMinAvg: toMin(avg(acceptLatencies)),
@@ -144,17 +159,20 @@ export function registerReportsRoutes(app: Express) {
         db.listAllCodeActivations(orgId, 20000, since),
         db.countAuditByAction(orgId, "assignment.escalated", since),
       ]);
-      type Row = { id: number; hospitalistId: number; status: string; createdAt: Date; resolvedAt: Date | null };
+      type Row = { id: number; hospitalistId: number; status: string; createdAt: Date; resolvedAt: Date | null; acceptedAt: Date | null; acceptedByUserId?: number | null; endReason: string | null };
       const seen = new Set<number>();
       const rows: Row[] = [];
       for (const a of live) {
         if (new Date(a.createdAt) < since) continue;
         seen.add(a.id);
-        rows.push({ id: a.id, hospitalistId: a.hospitalistId, status: a.status, createdAt: new Date(a.createdAt), resolvedAt: a.resolvedAt ? new Date(a.resolvedAt) : null });
+        rows.push({ id: a.id, hospitalistId: a.hospitalistId, status: a.status, createdAt: new Date(a.createdAt), resolvedAt: a.resolvedAt ? new Date(a.resolvedAt) : null, acceptedAt: a.acceptedAt ? new Date(a.acceptedAt) : null, acceptedByUserId: a.acceptedByUserId, endReason: a.endReason });
       }
       for (const f of facts) {
         if (seen.has(f.assignmentId)) continue;
-        rows.push({ id: f.assignmentId, hospitalistId: f.hospitalistId, status: f.status, createdAt: new Date(f.createdAt), resolvedAt: f.resolvedAt ? new Date(f.resolvedAt) : null });
+        // A fact kept before acceptance times were recorded: an accepted one
+        // was accepted when it resolved.
+        const acceptedAt = f.acceptedAt ? new Date(f.acceptedAt) : f.status === "accepted" && f.resolvedAt ? new Date(f.resolvedAt) : null;
+        rows.push({ id: f.assignmentId, hospitalistId: f.hospitalistId, status: f.status, createdAt: new Date(f.createdAt), resolvedAt: f.resolvedAt ? new Date(f.resolvedAt) : null, acceptedAt, endReason: f.endReason });
       }
       const tz = (org?.timezone ?? "").trim() || "UTC";
       const part = (d: Date, opt: Intl.DateTimeFormatOptions) => {
@@ -168,15 +186,15 @@ export function registerReportsRoutes(app: Express) {
       const hourOf = (d: Date) => Number(part(d, { hour: "2-digit", hourCycle: "h23" }).slice(0, 2));
       // Time of day in the hospital's own clock: 07–15, 15–23, 23–07.
       const blockOf = (d: Date): string => { const h = hourOf(d); return h >= 7 && h < 15 ? "Day (07–15)" : h >= 15 && h < 23 ? "Evening (15–23)" : "Night (23–07)"; };
-      const acceptMin = (r: Row) => (r.status === "accepted" && r.resolvedAt ? (r.resolvedAt.getTime() - r.createdAt.getTime()) / 60_000 : null);
+      const acceptMin = (r: Row) => { const ms = acceptMs(r); return ms == null ? null : ms / 60_000; };
       const summarize = (set: Row[]) => {
         const mins = set.map(acceptMin).filter((m): m is number => m != null && m >= 0);
         return {
           requests: set.length,
-          accepted: set.filter((r) => r.status === "accepted").length,
-          declined: set.filter((r) => r.status === "rejected").length,
-          unanswered: set.filter((r) => r.status === "expired").length,
-          waiting: set.filter((r) => r.status === "pending").length,
+          accepted: set.filter((r) => outcomeOf(r) === "accepted").length,
+          declined: set.filter((r) => outcomeOf(r) === "declined").length,
+          unanswered: set.filter((r) => outcomeOf(r) === "unanswered").length,
+          waiting: set.filter((r) => outcomeOf(r) === "waiting").length,
           medianAcceptMin: toMin(median(mins.map((m) => m * 60_000))),
           slowestAcceptMin: mins.length ? Math.round(Math.max(...mins) * 10) / 10 : null,
         };

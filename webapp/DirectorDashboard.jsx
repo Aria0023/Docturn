@@ -203,7 +203,7 @@ function DirectorDashboard({ bare, providers, shifts, settings, onToggleWorking,
       + (admInfo.sinceResetRemoved ? " " + admInfo.sinceResetRemoved + " of these " + (admInfo.sinceResetRemoved === 1 ? "is" : "are") + " no longer in the log." : "")
       + (admInfo.autoCleanHours === 0
         ? " Auto-clean is off here: patients stay in the log until someone clears them; cleared ones still count."
-        : " The log lists only patients still on record — auto-clean removes them after " + (admInfo.autoCleanHours || 24) + " h; removed ones still count.")
+        : " The log lists only patients still on record — auto-clean removes them after " + (admInfo.autoCleanHours || 24) + " h (requests nobody accepted, and patients discharged that long ago — never a patient still admitted, still waiting or with an open consult); removed ones still count.")
       + " Reset restarts the count for everyone at your organization.";
 
   const handleDrop = (targetId) => { if (dragId && dragId !== targetId) onReorder(dragId, targetId); setDragId(null); setOverId(null); };
@@ -243,7 +243,8 @@ function DirectorDashboard({ bare, providers, shifts, settings, onToggleWorking,
   const msgs7d = rpt ? rpt.messaging.last7d : "—";
   const statAck = rpt ? fmtMin(rpt.messaging.statAckMinAvg) : "—";
   const asgTotal = rpt ? rpt.assignments.total : "—";
-  const acceptedCt = rpt && rpt.assignments.byStatus ? (rpt.assignments.byStatus.accepted || 0) : null;
+  // Ever accepted — a patient discharged since still counts (the server's number).
+  const acceptedCt = rpt ? (typeof rpt.assignments.accepted === "number" ? rpt.assignments.accepted : (rpt.assignments.byStatus && rpt.assignments.byStatus.accepted) || 0) : null;
   const acceptPct = rpt && rpt.assignments.total ? Math.round((acceptedCt / rpt.assignments.total) * 100) + "%" : "—";
 
   // Live-metric catalog the "+ New stat" builder offers on this dashboard.

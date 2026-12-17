@@ -77,9 +77,9 @@ describe("admission routing — one live request per patient, one winner per req
   it("cancelling a request that is no longer live is refused and rewrites nothing", async () => {
     const { assignment } = await routedPatient();
     const director = await as("director");
-    expect((await director.patch(`/api/assignments/${assignment.id}/cancel`)).status).toBe(200);
+    expect((await director.patch(`/api/assignments/${assignment.id}/cancel`).send({ expectedStatus: "pending" })).status).toBe(200);
     const first = (await ctx.storage.getAssignment(orgId(), assignment.id))!;
-    const again = await director.patch(`/api/assignments/${assignment.id}/cancel`);
+    const again = await director.patch(`/api/assignments/${assignment.id}/cancel`).send({ expectedStatus: "pending" });
     expect(again.status).toBe(409);
     const second = (await ctx.storage.getAssignment(orgId(), assignment.id))!;
     expect(second.resolvedAt?.getTime()).toBe(first.resolvedAt?.getTime());
@@ -106,7 +106,7 @@ describe("a deactivated account is never offered a patient", () => {
     const director = await as("director");
     expect((await director.post(`/api/accounts/${other.userId}/deactivate`)).status).toBe(200);
 
-    const re = await er.patch(`/api/assignments/${assignment.id}/reassign`).send({ hospitalistId: other.id });
+    const re = await er.patch(`/api/assignments/${assignment.id}/reassign`).send({ hospitalistId: other.id, expectedStatus: "pending" });
     expect(re.status).toBe(409);
     expect((await ctx.storage.getAssignment(orgId(), assignment.id))!.status).toBe("pending");
 

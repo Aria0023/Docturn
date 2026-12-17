@@ -364,6 +364,7 @@ await flush();
 await demoLogin("hospitalist", "ISPN"); await flush(); await flush();
 const hospName = (DT.getState().me && DT.getState().me.name) || "";
 await demoLogin("er_doctor", "ISPN"); await flush(); await flush();
+const erDocName = (DT.getState().me && DT.getState().me.name) || "";
 let provs = DT.sortedProviders();
 for (let i = 0; i < 12 && provs.length === 0; i++) { await flush(); provs = DT.sortedProviders(); }
 const target = provs.find((p) => p.name === hospName) || provs[0];
@@ -378,6 +379,8 @@ rec("ER send appends nothing to this browser's admissions log", (DT.getState().a
 await demoLogin("hospitalist", "ISPN"); await flush(); await flush();
 const got = (DT.getState().pending || []).find((p) => p.initials === "ZZ");
 rec("ER->hospitalist: sent assignment appears in pending", !!got, "pending=" + JSON.stringify((DT.getState().pending || []).map((p) => p.initials)));
+// Finding 98: the request card names the ER physician who sent it.
+rec("request card names the ER physician who sent it", !!got && !!erDocName && got.from === erDocName + " (ER)", "from=" + (got && got.from) + " er=" + erDocName);
 if (got) {
   DT.actions.accept(got.id); await flush(); await flush();
   rec("hospitalist: accept removes it from pending", !(DT.getState().pending || []).find((p) => p.initials === "ZZ"));
@@ -423,6 +426,27 @@ await demoLogin("er_doctor", "ISPN"); DT.actions.setNav("dashboard"); await flus
     detail += "sendDisabled=" + !!disabled + " latest=" + JSON.stringify(adm && { i: adm.initials, p: adm.provider, r: adm.room });
   }
   rec("ER manual send routes to the chosen provider (end-to-end)", manualOk, detail);
+}
+
+// Finding 2 / 7 on the ER's own board: an ACCEPTED patient (ZZ) offers no
+// re-route; a waiting request (QX) offers Withdraw and Edit, and Withdraw
+// really withdraws it on the server.
+{
+  for (let i = 0; i < 20 && !window.document.querySelector('[data-sent-row="QX"]'); i++) await flush();
+  const rowOf = (ini) => window.document.querySelector('[data-sent-row="' + ini + '"]');
+  const zz = rowOf("ZZ"), qx = rowOf("QX");
+  const hasMove = (row) => !!(row && row.querySelector('select[aria-label="Reassign to another hospitalist"]'));
+  const btnIn = (row, re) => row && [...row.querySelectorAll("button")].find((b) => re.test((b.textContent || "").trim()));
+  rec("ER board: an accepted patient offers no re-route", !!zz && zz.getAttribute("data-sent-status") === "accepted" && !hasMove(zz), "zz=" + (zz && zz.getAttribute("data-sent-status")) + " move=" + hasMove(zz));
+  rec("ER board: a waiting request offers Re-route, Edit and Withdraw", !!qx && hasMove(qx) && !!btnIn(qx, /^Edit$/) && !!btnIn(qx, /^Withdraw$/), "qx=" + (qx && qx.getAttribute("data-sent-status")));
+  // Re-query right before the click: the board re-renders on every re-read.
+  const withdrawn = () => (DT.getState().sent || []).some((x) => x.initials === "QX" && x.status === "withdrawn");
+  let clicks = 0;
+  for (let i = 0; i < 150 && !withdrawn(); i++) {
+    if (i % 25 === 0) { const w = btnIn(rowOf("QX"), /^Withdraw$/); if (w) { w.dispatchEvent(new window.MouseEvent("click", { bubbles: true })); clicks++; } }
+    await flush();
+  }
+  rec("ER board: Withdraw withdraws the request on the server", withdrawn(), "clicks=" + clicks + " qx=" + JSON.stringify((DT.getState().sent || []).filter((x) => x.initials === "QX").map((x) => x.status)) + " toast=" + JSON.stringify((DT.getState().__toast || {}).title || ""));
 }
 
 // Cross-user: import an Amion physician, then ER routes an admission to THEM.

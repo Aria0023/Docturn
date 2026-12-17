@@ -453,6 +453,10 @@
     return (hosps || []).filter(function (h) {
       var u = usersById[h.userId];
       if (u && u.active === false) { formerProviderNames["h" + h.id] = u.displayName || null; return false; }
+      // A consultant (specialist) is never offered an admission, so no
+      // admission picker, roster or rotation count lists them; their name
+      // still resolves on records. They are managed under People.
+      if (h.consultantOnly) { formerProviderNames["h" + h.id] = (u && u.displayName) || null; return false; }
       return true;
     }).map(function (h) {
       var u = usersById[h.userId] || {};
@@ -515,7 +519,9 @@
         fullName: p.fullName || "", dob: p.dateOfBirth || "", mrn: p.mrn || "", bedUnit: p.bedUnit || "", bedReadyAt: p.bedReadyAt ? Date.parse(p.bedReadyAt) : null,
         room: p.roomNumber || "—",
         complaint: p.issueSummary || "",
-        from: (er.displayName || "ER") + " (ER)",
+        // The ER physician who sent it, named by the server (the directory
+        // here lists hospitalists only), so the hospitalist knows whom to call.
+        from: (a.erDoctorName || er.displayName || "the ER") + " (ER)",
         specialty: p.specialty || "General Medicine",
         acuity: p.acuity || null,
         via: a.via === "manual" ? "Manual" : "Round-robin",
@@ -548,9 +554,14 @@
       return {
         id: "as" + a.id, backendId: a.id, patientId: a.patientId,
         initials: a.initials, provider: a.provider, complaint: a.complaint,
-        consultants: [], acuity: a.acuity || null,
+        consultants: [], acuity: a.acuity || null, room: a.room || "",
         time: fmt.stamp ? fmt.stamp(d.getTime()) : day + " · " + fmt.hhmm(d.getTime()), day: day,
-        status: SMAP[a.status] || "sent",
+        // What really ended it: a discharge after acceptance is still an
+        // accepted admission; a withdrawn request says so.
+        status: a.endReason === "discharged" ? "discharged"
+          : a.endReason === "withdrawn" ? "withdrawn"
+          : a.status === "expired" && a.endReason ? "rerouted"
+          : (SMAP[a.status] || "sent"),
       };
     });
   }
@@ -904,7 +915,7 @@
             var myH = (hosps || []).find(function (h) { return h.userId === meId; });
             // ...and my On shift / in-rotation flags (Settings' On shift switch
             // and the top bar read these — A.CON comms-account #1).
-            s.myProvider = myH ? { id: "h" + myH.id, census: myH.currentPatientCount, cap: myH.patientCap, working: !!myH.working, inRotation: myH.inRotation !== false } : null;
+            s.myProvider = myH ? { id: "h" + myH.id, census: myH.currentPatientCount, cap: myH.patientCap, working: !!myH.working, inRotation: myH.inRotation !== false, consultant: !!myH.consultantOnly } : null;
           }
           return s;
         });
@@ -2084,6 +2095,25 @@
           eventSound(ev.status === "accepted" ? "routine" : "urgent");
           rehydrateSoon();
         }
+        // A patient was moved onto or off my census by a director, or a
+        // request waiting on me was withdrawn. Ids only in the frame.
+        else if (ev.type === "ADMISSION_MOVED") {
+          var byM = nameForUserId(ev.byUserId) || "A director";
+          DT.set(function (s) {
+            s.__toast = ev.direction === "to" ? { tone: "accepted", title: "A patient was transferred to you", msg: byM + " moved them onto your census. Open your patients to see who." }
+              : ev.direction === "from" ? { tone: "rejected", title: "A patient was moved off your census", msg: byM + " moved a patient you accepted to another hospitalist." }
+              : { tone: "rejected", title: "An admission you accepted was cancelled", msg: byM + " cancelled it; the patient is no longer on your census." };
+            return s;
+          });
+          eventSound("urgent");
+          rehydrateSoon();
+        }
+        else if (ev.type === "ADMISSION_WITHDRAWN") {
+          var byW = nameForUserId(ev.byUserId) || "The ER";
+          DT.set(function (s) { s.__toast = { tone: "sent", title: "Admission request withdrawn", msg: byW + " withdrew it — nothing further is needed from you." }; return s; });
+          eventSound("routine");
+          rehydrateSoon();
+        }
         // Code protocols: frames carry ids, the protocol's name and the
         // location only. The board itself is always re-read from the server.
         else if (ev.type === "HANDOFF_RECEIVED") {
@@ -3233,21 +3263,66 @@
 
   // ER re-routes a patient they sent to a different hospitalist. Hits the real
   // backend so the new provider actually receives it (and the ER board updates).
+  // The ER row's shown state → the state the server must still be in for a
+  // move or withdrawal (a stale screen never undoes what happened since).
+  var SENT_SEEN = { sent: "pending", declined: "rejected", expired: "expired" };
+  // An ACCEPTED patient is not the ER's to move (a hospitalist director's
+  // decision); the row offers no control for it and the server refuses it.
   DT.actions.reassignSent = function (sentId, providerName) {
     var st = DT.getState();
     var item = (st.sent || []).find(function (x) { return x.id === sentId; });
     var prov = (st.providers || []).find(function (p) { return p.name === providerName; });
-    if (!item || item.backendId == null || !prov) {
-      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't re-route", msg: "This patient has no active assignment to move." }; return s; });
+    var seen = item ? SENT_SEEN[item.status] : null;
+    if (!item || item.backendId == null || !prov || !seen) {
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't re-route", msg: item && item.status === "accepted" ? "This patient was accepted. Only a hospitalist director can move them." : "This patient has no request to move." }; return s; });
       return;
     }
-    api("PATCH", "/api/assignments/" + item.backendId + "/reassign", { hospitalistId: bid(prov.id) })
+    api("PATCH", "/api/assignments/" + item.backendId + "/reassign", { hospitalistId: bid(prov.id), expectedStatus: seen })
       .then(rehydrate)
       .then(function () { DT.set(function (s) { s.__toast = { tone: "sent", title: "Re-routed to " + providerName, msg: "Sent to their queue." }; return s; }); })
       .catch(function (e) {
         var m = String((e && e.message) || "");
-        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't re-route", msg: /pending/.test(m) ? "That patient is no longer routing." : (m || "Try again.") }; return s; });
+        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't re-route", msg: isNetworkError(e) ? "No connection — nothing changed." : (m || "Try again.") }; return s; });
+        rehydrate();
       });
+  };
+
+  // Withdraw a request still waiting for an answer (the patient went home,
+  // left, or was entered by mistake). The ER physician's own, or any for the
+  // ER director / a director. The hospitalist is told; the patient leaves the
+  // boards (a director can undo it from Discharged).
+  DT.actions.withdrawSent = function (sentId) {
+    var item = (DT.getState().sent || []).find(function (x) { return x.id === sentId; });
+    if (!item || item.backendId == null || item.status !== "sent") return Promise.resolve(false);
+    return api("PATCH", "/api/assignments/" + item.backendId + "/withdraw").then(function () {
+      DT.set(function (s) { s.__toast = { tone: "sent", title: "Request withdrawn", msg: "The hospitalist has been told it is no longer needed." }; return s; });
+      rehydrate();
+      return true;
+    }, function (e) {
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't withdraw", msg: isNetworkError(e) ? "No connection — nothing changed." : String((e && e.message) || "Reload and try again.") }; return s; });
+      rehydrate();
+      return false;
+    });
+  };
+
+  // The sending ER physician corrects room, complaint or ESI while the
+  // request waits (PATCH /api/patients/:id; refused once it is accepted).
+  DT.actions.editSentPatient = function (sentId, patch) {
+    var item = (DT.getState().sent || []).find(function (x) { return x.id === sentId; });
+    if (!item || item.patientId == null) return Promise.resolve(false);
+    var body = {};
+    if (patch.room != null && String(patch.room).trim()) body.roomNumber = String(patch.room).trim();
+    if (patch.complaint != null && String(patch.complaint).trim()) body.issueSummary = String(patch.complaint).trim();
+    if (patch.acuity) body.acuity = Number(patch.acuity);
+    if (!Object.keys(body).length) return Promise.resolve(false);
+    return api("PATCH", "/api/patients/" + item.patientId, body).then(function () {
+      DT.set(function (s) { s.__toast = { tone: "accepted", title: "Patient details updated", msg: "The hospitalist sees the change on their request." }; return s; });
+      rehydrate();
+      return true;
+    }, function (e) {
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't save the change", msg: isNetworkError(e) ? "No connection — nothing changed." : String((e && e.body && e.body.message) || (e && e.status === 403 ? "You can change only your own patient's room, complaint and ESI." : "Reload and try again.")) }; return s; });
+      return false;
+    });
   };
 
   // Director / ER director re-routes a board patient's pending assignment.
@@ -3266,17 +3341,40 @@
           rehydrate();
         });
     }
-    if (!row || row.assignmentId == null || !prov) {
+    var seen = row ? BOARD_SEEN[row.status] : null;
+    if (!row || row.assignmentId == null || !prov || !seen) {
       DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't reassign", msg: "This patient has no active assignment to reassign." }; return s; });
       return;
     }
-    api("PATCH", "/api/assignments/" + row.assignmentId + "/reassign", { hospitalistId: bid(prov.id) })
+    // The state this screen showed goes with the move: if the request was
+    // accepted (or declined) since, the server refuses instead of undoing it.
+    api("PATCH", "/api/assignments/" + row.assignmentId + "/reassign", { hospitalistId: bid(prov.id), expectedStatus: seen })
       .then(rehydrate)
-      .then(function () { DT.set(function (s) { s.__toast = { tone: "sent", title: "Reassigned to " + providerName, msg: "They've been notified." }; return s; }); })
+      .then(function () { DT.set(function (s) { s.__toast = { tone: "sent", title: "Reassigned to " + providerName, msg: seen === "accepted" ? "Both hospitalists have been told." : "They've been notified." }; return s; }); })
       .catch(function (e) {
         var m = String((e && e.message) || "");
-        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't reassign", msg: /pending/.test(m) ? "That patient is no longer routing." : (m || "Try again.") }; return s; });
+        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't reassign", msg: isNetworkError(e) ? "No connection — nothing changed." : (m || "Try again.") }; return s; });
+        rehydrate();
       });
+  };
+
+  // A board row's derived status → the assignment state it stands for.
+  var BOARD_SEEN = { pending: "pending", assigned: "accepted", admitted: "accepted", rejected: "rejected", declined: "rejected", expired: "expired", cancelled: "cancelled" };
+  // Director's "Cancel request" on the Patient board: the request ends and the
+  // patient waits again for someone to send it. Only from the state shown.
+  DT.actions.cancelBoardRequest = function (rowId) {
+    var row = (DT.getState().board || []).find(function (b) { return b.id === rowId; });
+    var seen = row ? BOARD_SEEN[row.status] : null;
+    if (!row || row.assignmentId == null || (seen !== "pending" && seen !== "accepted")) return Promise.resolve(false);
+    return api("PATCH", "/api/assignments/" + row.assignmentId + "/cancel", { expectedStatus: seen }).then(function () {
+      DT.set(function (s) { s.__toast = { tone: "sent", title: "Request cancelled", msg: seen === "accepted" ? "The hospitalist has been told. The patient is waiting to be sent again." : "The patient is waiting to be sent again." }; return s; });
+      rehydrate();
+      return true;
+    }, function (e) {
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't cancel", msg: isNetworkError(e) ? "No connection — nothing changed." : String((e && e.message) || "Reload and try again.") }; return s; });
+      rehydrate();
+      return false;
+    });
   };
 
   // Persist the director's Settings controls to the server: auto-reassign and
@@ -3627,7 +3725,7 @@
         // GET /api/admissions), never pruned locally (A.CON schedule #7).
         if (h <= 0) s.sent = [];
         var n = r && r.removed != null ? r.removed : 0;
-        s.__toast = { tone: "accepted", title: "Cleared", msg: n + " patient record" + (n === 1 ? "" : "s") + " removed." };
+        s.__toast = { tone: "accepted", title: "Cleared", msg: n + " patient record" + (n === 1 ? "" : "s") + " removed." + (h > 0 ? " Patients still admitted, still waiting for an answer or with an open consult are kept." : "") };
         return s;
       });
       rehydrate();
@@ -4687,6 +4785,19 @@
       return null;
     });
   };
+  // One-time key per admission send (POST /api/admissions/send makes the
+  // patient and routes them in ONE call). When a send's answer is lost (no
+  // connection), the same patient sent again within 15 minutes reuses the
+  // key, so the server finds the first one instead of entering them twice.
+  var unsettledSend = null; // { sig, key, at }
+  function sendKeyFor(fields) {
+    var sig = [fields.initials, fields.room, fields.complaint, fields.acuity, fields.specialty, fields.mrn].map(function (x) { return String(x == null ? "" : x).trim().toUpperCase(); }).join("|");
+    if (unsettledSend && unsettledSend.sig === sig && Date.now() - unsettledSend.at < 15 * 60000) return unsettledSend;
+    var rnd = "";
+    try { var b = new Uint8Array(12); (window.crypto || window.msCrypto).getRandomValues(b); rnd = Array.prototype.map.call(b, function (x) { return ("0" + x.toString(16)).slice(-2); }).join(""); }
+    catch (e) { rnd = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); }
+    return { sig: sig, key: "adm-" + Date.now().toString(36) + "-" + rnd, at: Date.now() };
+  }
   DT.actions.sendAssignment = function (provider, fields, consults, routeMode, consultTeams, consultDetails) {
     if (routeMode === "consult_only") return DT.actions.sendConsultOnly(fields, consults, consultTeams, consultDetails);
     var mode = routeMode === "quick" ? "round_robin"
@@ -4710,16 +4821,29 @@
     }
     var body = { mode: mode };
     if (mode === "manual") body.hospitalistId = bid(provider.id);
-    api("POST", "/api/patients", {
-      initials: fields.initials, roomNumber: fields.room, issueSummary: fields.complaint, specialty: fields.specialty || undefined,
-      acuity: fields.acuity || undefined,
-      // Identity (module patients.identity): sent only when filled in.
-      fullName: String(fields.fullName || "").trim() || undefined,
-      dateOfBirth: fields.dob || undefined,
-      mrn: String(fields.mrn || "").trim() || undefined,
-    }).then(function (p) {
-      body.patientId = p.id;
-      return api("POST", "/api/assignments", body);
+    var sendKey = sendKeyFor(fields);
+    unsettledSend = sendKey;
+    var sendBody = {
+      mode: mode, hospitalistId: body.hospitalistId, requestKey: sendKey.key,
+      patient: {
+        initials: fields.initials, roomNumber: fields.room, issueSummary: fields.complaint, specialty: fields.specialty || undefined,
+        acuity: fields.acuity || undefined,
+        // Identity (module patients.identity): sent only when filled in.
+        fullName: String(fields.fullName || "").trim() || undefined,
+        dateOfBirth: fields.dob || undefined,
+        mrn: String(fields.mrn || "").trim() || undefined,
+      },
+    };
+    api("POST", "/api/admissions/send", sendBody).then(function (res) {
+      // The server answered (made it, found it, or refused it): settled.
+      if (unsettledSend === sendKey) unsettledSend = null;
+      body.patientId = res.patient.id;
+      return res.assignment;
+    }, function (e) {
+      // Refused by the server: settled — nothing was made. A lost answer
+      // keeps the key for an identical resend.
+      if (!isNetworkError(e) && unsettledSend === sendKey) unsettledSend = null;
+      throw e;
     }).then(function (a) {
       var who = (a && nameForHospitalist(a.hospitalistId)) || (mode === "manual" ? provider.name : "the next eligible hospitalist");
       // The admission is routed; now each ticked consult, on the server.
@@ -4762,7 +4886,9 @@
           : /forbidden|role|unauthor/i.test(why)
             ? "This tab isn't signed in as an ER physician. Two tabs in one browser share a login — use a separate browser or device per user."
             : /mrn_in_use/.test(why) ? "Another patient who is still here already has that MRN. Check the number, or find that patient on the board."
-            : (/no.?provider/i.test(why) ? "No eligible hospitalist is on shift to receive this." : "The server rejected this admission — please retry.") };
+            : (e && e.body && e.body.message) ? String(e.body.message)
+            : /consultant/i.test(why) ? "That doctor is a consultant and does not take admissions. Nothing was sent."
+            : (/no.?provider/i.test(why) ? "No eligible hospitalist can take this right now (everyone is off shift or at their cap) — nothing was sent. Use Manual to choose someone." : "The server rejected this admission — nothing was sent. Please retry.") };
         return s;
       });
     });
@@ -5768,6 +5894,7 @@
     covering_required: function (b) { var n = (b && b.pendingCount) | 0; return "You have " + n + " pending request" + (n === 1 ? "" : "s") + " — choose a covering provider to hand " + (n === 1 ? "it" : "them") + " to."; },
     covering_not_in_rotation: function () { return "Your pending requests can only go to someone in the rotation — choose a covering provider with a rotation profile."; },
     covering_off_shift: function () { return "That covering provider is off shift, so they could not answer your pending requests — choose someone on shift."; },
+    covering_is_consultant: function () { return "That doctor is a consultant and does not take admissions — choose a hospitalist on shift."; },
     covering_not_found: function () { return "That covering provider is not in your organization."; },
     covering_inactive: function () { return "That account is deactivated — choose another covering provider."; },
     covering_is_self: function () { return "Choose someone other than yourself to cover."; },
@@ -6232,18 +6359,36 @@
     validation_error: "Enter a full name and a username of at least 3 characters.",
     other: "The server didn't create the account. Try again.",
   };
+  // Consultant (specialist) or hospitalist — PATCH /api/hospitalists/:id/
+  // consultant (hospitalist director). A consultant answers consults and is
+  // never offered an admission; requests waiting on them move on at once.
+  DT.actions.setConsultantOnly = function (person, on) {
+    if (!person || person.hospitalistId == null) return Promise.resolve(false);
+    return api("PATCH", "/api/hospitalists/" + Number(person.hospitalistId) + "/consultant", { consultantOnly: !!on }).then(function () {
+      DT.set(function (s) { s.__toast = { tone: "accepted", title: on ? person.name + " is now a consultant" : person.name + " is now a hospitalist", msg: on ? "They answer consults and are never sent admissions. Patients they already have stay with them." : "They are back in the admission rotation (off shift until they start one)." }; return s; });
+      DT.actions.loadAccounts();
+      rehydrate();
+      return true;
+    }, function (e) {
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Not changed", msg: isNetworkError(e) ? "No connection — nothing changed." : e && e.status === 403 ? "Only a hospitalist director can change this." : "Try again." }; return s; });
+      return false;
+    });
+  };
   DT.actions.addPerson = function (form) {
     var name = String((form && form.name) || "").trim();
     var username = String((form && form.username) || "").trim().toLowerCase();
     var role = form && form.role;
-    var body = { username: username, displayName: name, role: role === "consultant" ? "hospitalist" : role };
+    // "specialist" = a consultant physician (the server's "consultant" role:
+    // answers consults for a service, never offered an admission).
+    var body = { username: username, displayName: name, role: role === "consultant" ? "hospitalist" : role === "specialist" ? "consultant" : role };
     if (role === "consultant") { body.credential = form.credential === "PA" ? "PA" : "NP"; body.specialty = String(form.specialty || "").trim() || "Hospital Medicine"; }
+    else if (role === "specialist") { body.specialty = String(form.specialty || "").trim().slice(0, 80) || "Consults"; }
     else if (role === "hospitalist") { body.specialty = String(form.specialty || "").trim() || "Hospital Medicine"; }
     // Staff: a job title, and RN when they are a nurse. No rotation profile.
     else if (role === "staff") { body.jobTitle = String(form.jobTitle || "").trim(); if (form.staffRn) body.credential = "RN"; }
     return api("POST", "/api/director/hospitalists", body).then(function (res) {
       DT.actions.loadAccounts();
-      if (body.role === "hospitalist") rehydrate();
+      if (body.role === "hospitalist" || body.role === "consultant") rehydrate();
       revealCredential({ title: "Person added", name: name, username: (res && res.user && res.user.username) || username, temporaryPassword: res && res.temporaryPassword });
       return true;
     }).catch(function (e) {

@@ -124,8 +124,12 @@ import {
 } from "@shared/schema";
 
 /** Insert shape for a patient — the EHR id (MRN/CSN) is optional. */
-type PatientOptional = "ehrId" | "fullName" | "dateOfBirth" | "mrn" | "source" | "bedUnit" | "bedReadyAt" | "bedReadyBy" | "escalatedAt" | "dischargedAt" | "consultOnly";
+type PatientOptional = "ehrId" | "fullName" | "dateOfBirth" | "mrn" | "source" | "bedUnit" | "bedReadyAt" | "bedReadyBy" | "escalatedAt" | "dischargedAt" | "consultOnly" | "requestKey";
 export type NewPatient = Omit<Patient, "id" | "createdAt" | PatientOptional> & Partial<Pick<Patient, PatientOptional>>;
+
+/** Insert shape for an assignment — the outcome / alert-chase columns start empty. */
+type AssignmentOptional = "acceptedAt" | "endReason" | "repushDueAt" | "smsDueAt";
+export type NewAssignment = Omit<Assignment, "id" | "createdAt" | "resolvedAt" | AssignmentOptional> & Partial<Pick<Assignment, AssignmentOptional>>;
 
 /** The executor handed to a `db.transaction()` callback. */
 type Tx = Parameters<Parameters<DbType["transaction"]>[0]>[0];
@@ -363,7 +367,7 @@ export interface IStorage {
     hospitalistId: number,
   ): Promise<boolean>;
   createAssignment(
-    a: Omit<Assignment, "id" | "createdAt" | "resolvedAt">,
+    a: NewAssignment,
   ): Promise<Assignment>;
   /** Admissions-ledger counts (PHI-free, survive purges): see admissionEvents. */
   countAdmissionEvents(
@@ -973,8 +977,28 @@ export class DatabaseStorage implements IStorage {
       .limit(1);
     return row;
   }
+  /** The organization's patient created with this one-time send key, if any. */
+  async findPatientByRequestKey(orgId: number, requestKey: string) {
+    const [row] = await this.db
+      .select()
+      .from(patients)
+      .where(and(eq(patients.organizationId, orgId), eq(patients.requestKey, requestKey)))
+      .limit(1);
+    return row;
+  }
   async purgeOldPatients(orgId: number, olderThanMs: number): Promise<PurgeResult> {
     const cutoff = olderThanMs > 0 ? new Date(Date.now() - olderThanMs) : null;
+    // The age rule NEVER removes a patient who is still being cared for:
+    //   • still admitted — an accepted request, or on a census as assigned /
+    //     admitted — whatever their age (their hand-off notes and care-team
+    //     thread go with them, so they must stay);
+    //   • a request still waiting on a doctor;
+    //   • a consult still open (requested, acknowledged, accepted, active).
+    // It removes requests nobody ever accepted once they are older than the
+    // window, and discharged patients once the window has passed since their
+    // discharge. "Clear all" (no window) is the director's explicit reset.
+    const live = sql`EXISTS (SELECT 1 FROM ${assignments} WHERE ${assignments.patientId} = ${patients.id} AND ${assignments.status} IN ('pending', 'accepted'))`;
+    const openConsult = sql`EXISTS (SELECT 1 FROM ${patientConsults} WHERE ${patientConsults.patientId} = ${patients.id} AND ${patientConsults.status} IN ('requested', 'acknowledged', 'accepted', 'active'))`;
     const rows = await this.db
       .select({ id: patients.id })
       .from(patients)
@@ -982,10 +1006,23 @@ export class DatabaseStorage implements IStorage {
         cutoff
           ? and(
               eq(patients.organizationId, orgId),
-              lt(patients.createdAt, cutoff),
-              // A patient the EHR feed added stays until the EHR discharges
-              // them; the age rule applies to them only after that.
-              or(and(ne(patients.source, "adt"), ne(patients.source, "demo")), eq(patients.status, "discharged")),
+              sql`NOT ${openConsult}`,
+              or(
+                and(
+                  eq(patients.status, "discharged"),
+                  or(lt(patients.dischargedAt, cutoff), and(sql`${patients.dischargedAt} IS NULL`, lt(patients.createdAt, cutoff))),
+                ),
+                and(
+                  ne(patients.status, "discharged"),
+                  ne(patients.status, "assigned"),
+                  ne(patients.status, "admitted"),
+                  lt(patients.createdAt, cutoff),
+                  // A patient the EHR feed added stays until the EHR discharges them.
+                  ne(patients.source, "adt"),
+                  ne(patients.source, "demo"),
+                  sql`NOT ${live}`,
+                ),
+              ),
             )
           : eq(patients.organizationId, orgId),
       );
@@ -1078,7 +1115,7 @@ export class DatabaseStorage implements IStorage {
       if (gone.length) {
         await tx
           .insert(assignmentFacts)
-          .values(gone.map((a) => ({ organizationId: orgId, assignmentId: a.id, hospitalistId: a.hospitalistId, status: a.status, via: a.via, createdAt: a.createdAt, resolvedAt: a.resolvedAt })))
+          .values(gone.map((a) => ({ organizationId: orgId, assignmentId: a.id, hospitalistId: a.hospitalistId, status: a.status, via: a.via, createdAt: a.createdAt, resolvedAt: a.resolvedAt, acceptedAt: a.acceptedAt, endReason: a.endReason })))
           .onConflictDoNothing();
       }
       const consultsGone = await tx
@@ -1183,9 +1220,7 @@ export class DatabaseStorage implements IStorage {
       .limit(1);
     return rows.length > 0;
   }
-  async createAssignment(
-    a: Omit<Assignment, "id" | "createdAt" | "resolvedAt">,
-  ) {
+  async createAssignment(a: NewAssignment) {
     const [row] = await this.db.insert(assignments).values(a).returning();
     // The patient's FIRST routing enters the admissions ledger; a re-route,
     // decline or hand-off is the same admission (first one wins).
@@ -1264,6 +1299,47 @@ export class DatabaseStorage implements IStorage {
       )
       .returning();
     return row;
+  }
+  /** Write a waiting request's alert chase (re-push / SMS due times). */
+  async scheduleAssignmentAlerts(orgId: number, id: number, repushDueAt: Date | null, smsDueAt: Date | null) {
+    await this.db
+      .update(assignments)
+      .set({ repushDueAt, smsDueAt })
+      .where(and(eq(assignments.organizationId, orgId), eq(assignments.id, id), eq(assignments.status, "pending")));
+  }
+  /**
+   * Claim the waiting requests whose re-push is due: the due time is cleared
+   * in the same statement that finds them, so each is re-pushed once, by one
+   * server. A request no longer pending has its chase cleared too.
+   */
+  async claimDueAssignmentRepush(now: Date, limit: number): Promise<Assignment[]> {
+    return this.claimDueAlert("repushDueAt", now, limit);
+  }
+  /** As claimDueAssignmentRepush, for the SMS step. */
+  async claimDueAssignmentSms(now: Date, limit: number): Promise<Assignment[]> {
+    return this.claimDueAlert("smsDueAt", now, limit);
+  }
+  private async claimDueAlert(col: "repushDueAt" | "smsDueAt", now: Date, limit: number): Promise<Assignment[]> {
+    const due = assignments[col];
+    // A request that ended carries no chase.
+    await this.db.update(assignments).set({ [col]: null }).where(and(ne(assignments.status, "pending"), isNotNull(due)));
+    const candidates = await this.db
+      .select({ id: assignments.id, organizationId: assignments.organizationId })
+      .from(assignments)
+      .where(and(eq(assignments.status, "pending"), lte(due, now)))
+      .orderBy(asc(due))
+      .limit(limit);
+    const out: Assignment[] = [];
+    for (const c of candidates) {
+      // The claim: only the one statement that clears it gets the row.
+      const [row] = await this.db
+        .update(assignments)
+        .set({ [col]: null })
+        .where(and(eq(assignments.organizationId, c.organizationId), eq(assignments.id, c.id), eq(assignments.status, "pending"), lte(due, now)))
+        .returning();
+      if (row) out.push(row);
+    }
+    return out;
   }
   /** The patient's pending or accepted assignment, if any (newest first). */
   async activeAssignmentForPatient(orgId: number, patientId: number) {
@@ -4057,7 +4133,8 @@ export class DatabaseStorage implements IStorage {
         const handedOff: Assignment[] = [];
         for (const a of pending) {
           // Still pending? A unit member may have accepted it a moment ago.
-          const moved = await tx.update(assignments).set({ status: "expired", resolvedAt: now })
+          // Handed on, not timed out: never an "Unanswered" for the doctor.
+          const moved = await tx.update(assignments).set({ status: "expired", resolvedAt: now, endReason: "handed_off", repushDueAt: null, smsDueAt: null })
             .where(and(eq(assignments.organizationId, orgId), eq(assignments.id, a.id), eq(assignments.status, "pending")))
             .returning({ id: assignments.id });
           if (!moved.length) continue;

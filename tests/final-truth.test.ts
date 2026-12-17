@@ -162,6 +162,13 @@ describe("schedule #6: the admissions counter survives the auto-clean sweep", ()
     await backdate(sc, scA.id, new Date(Date.now() - 72 * HOUR));
     const oa = await admit("OA");
     await backdate(oa.patient.id, oa.assignment.id, new Date(Date.now() - 30 * HOUR));
+    // The sweep removes only requests nobody accepted that are no longer live
+    // (and long-discharged patients) — never one still waiting for an answer
+    // or a patient still admitted (audit finding 1). OA's and SC's requests
+    // timed out long ago, as a 30 h / 72 h old request would have.
+    for (const id of [scA.id, oa.assignment.id]) await ctx.storage.updateAssignment(orgId, id, { status: "expired", resolvedAt: new Date(Date.now() - 29 * HOUR) });
+    // An open consult also keeps a patient; the seeded SC consult is done.
+    await ctx.handle.db.execute(sql`UPDATE patient_consults SET status = 'closed' WHERE patient_id = ${sc}`);
     await admit("NB");
 
     const pre = (await director.get("/api/admissions").expect(200)).body;
