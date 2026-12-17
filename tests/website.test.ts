@@ -39,6 +39,40 @@ describe("public website", () => {
     expect(p.headers.location).toBe("/home#pricing");
   });
 
+  it("serves the motion scripts as local JavaScript files and writes no script into the page", async () => {
+    const home = await supertest(ctx.app).get("/home");
+    expect(home.text).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/i);
+    expect(home.text).not.toMatch(/\son[a-z]+="/i);
+    // Every script the page asks for is one of ours, in this order, and nothing comes from another site.
+    const srcs = [...home.text.matchAll(/<script\b[^>]*\bsrc="([^"]+)"[^>]*>/gi)].map((m) => m[1] ?? "");
+    expect(srcs).toEqual([
+      "/site/motion-hold.js",
+      "/site/site.js",
+      "/site/vendor/gsap.min.js",
+      "/site/vendor/ScrollTrigger.min.js",
+      "/site/motion.js",
+      "/site/vendor/three.min.js",
+    ]);
+    expect(home.text).not.toMatch(/(?:src|href)="(?:https?:)?\/\//i);
+    for (const src of srcs) {
+      const js = await supertest(ctx.app).get(src);
+      expect(js.status, src).toBe(200);
+      expect(String(js.headers["content-type"]), src).toMatch(/javascript/);
+      expect(js.headers["set-cookie"], src).toBeUndefined();
+    }
+    // The licence notes travel with the libraries.
+    for (const txt of ["/site/vendor/LICENSE-gsap.txt", "/site/vendor/LICENSE-three.txt", "/site/vendor/README.txt"]) {
+      expect((await supertest(ctx.app).get(txt)).status, txt).toBe(200);
+    }
+    // The page's own motion code carries no preview leftovers and never builds code from text.
+    const file = await supertest(ctx.app).get("/site/motion.js").buffer(true);
+    const motion = file.text ?? String(file.body);
+    expect(motion).toContain("prefers-reduced-motion");
+    expect(motion).not.toMatch(/DT_REPLAY|\beval\(|new Function/);
+    expect(home.text).toContain('data-route aria-hidden="true"');
+    expect(home.text).not.toMatch(/data-replay|preview-strip/);
+  });
+
   it("lists only non-archived plans the operator marked for the website", async () => {
     const { agent: dev } = await devLogin();
     const hidden = await dev.post("/api/dev/billing/plans").send({ code: "internal", name: "Internal", moduleIds: [], perSeatPriceCents: 100, currency: "USD" });

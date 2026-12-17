@@ -19,12 +19,13 @@ For GSAP's API, read the official skills in this folder: `gsap-core`,
 The website is served under a policy that refuses inline scripts and anything
 from another site. So:
 
-- Never a CDN `<script>`. Install with npm (`gsap`, `three`) as a dev
-  dependency and copy the built files into `webapp/site/vendor/`
-  (`gsap.min.js`, `ScrollTrigger.min.js`, `three.module.min.js`). Keep each
-  library's licence file beside it and note the version in the commit.
-- Load with `<script src="vendor/…" defer>`; three.js as a module imported by
-  a local file. No inline `<script>`, no inline `onclick`, no `eval`.
+- Never a CDN `<script>`. The libraries live in `webapp/site/vendor/`
+  (`gsap.min.js`, `ScrollTrigger.min.js`, `three.min.js`), unmodified copies
+  from npm, with versions, checksums and licences in `vendor/README.txt`.
+  Update them by replacing the files and that note.
+- Load with `<script src="/site/vendor/…" defer>`. The page's own code is
+  `webapp/site/motion.js`; three.js loads after it so the hero never waits
+  for the heavy file. No inline `<script>`, no inline `onclick`, no `eval`.
 - Only copy what the page uses. No three.js on a page with no 3D.
 - A private preview (published as a standalone page) may inline the library
   or load it from cdnjs; the applied site may not.

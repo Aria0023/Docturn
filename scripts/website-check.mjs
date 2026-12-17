@@ -46,6 +46,45 @@ for (const [w, h, mob] of [[1440, 900, false], [390, 844, true]]) {
   rec(w + " no console errors", errs.length === 0, errs.join(" | ").slice(0, 300));
   await ctx.close();
 }
+// Motion (webapp/site/motion.js): nothing stays hidden, nothing is refused by the page's policy,
+// and with reduced motion the page is complete and still. Rules: .claude/skills/site-motion-3d.
+for (const [w, h, reduce] of [[1440, 900, false], [390, 844, false], [1440, 900, true], [390, 844, true]]) {
+  const tag = w + (reduce ? " reduced motion" : " motion");
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, reducedMotion: reduce ? "reduce" : "no-preference" });
+  const page = await ctx.newPage(); const errs = [];
+  page.on("pageerror", (e) => errs.push(String(e))); page.on("console", (m) => { if (m.type() === "error") errs.push(m.text()); });
+  page.on("requestfailed", (r) => errs.push("request failed " + r.url()));
+  page.on("response", (r) => { if (r.status() >= 400) errs.push(r.status() + " " + r.url()); });
+  await page.goto(B + "/home", { waitUntil: "networkidle" });
+  const look = () => page.evaluate(() => {
+    const op = (sel) => [...document.querySelectorAll(sel)].map((e) => { let o = 1; for (let n = e; n && n.nodeType === 1; n = n.parentElement) o *= Number(getComputedStyle(n).opacity); return Math.round(o * 100) / 100; });
+    const box = document.querySelector("[data-route]"), vis = (e) => !!e && getComputedStyle(e).visibility === "visible" && getComputedStyle(e).display !== "none" && e.getBoundingClientRect().width > 0;
+    return { hero: op(".hero h1, .hero .lede, .hero .actions, .hero .device, .hero .alert"), gains: op(".gains li"), route: !!box, hiddenFromReaders: !!box && box.getAttribute("aria-hidden") === "true",
+      live: !!box && box.classList.contains("live"), canvas: vis(box && box.querySelector("canvas")), stills: box ? [...box.querySelectorAll("svg")].filter(vis).length : 0,
+      pending: document.documentElement.classList.contains("motion-pending"), libs: [typeof window.gsap, typeof window.ScrollTrigger, typeof window.THREE].join(","),
+      inline: document.querySelectorAll("script:not([src])").length, sw: document.documentElement.scrollWidth };
+  });
+  const all1 = (a) => a.length > 0 && a.every((x) => x === 1);
+  await sleep(3500);
+  let s = await look();
+  rec(tag + " route strip is on the page, hidden from screen readers", s.route && s.hiddenFromReaders);
+  rec(tag + " libraries loaded from local files, no script written into the page", /^object,(object|function),object$/.test(s.libs) && s.inline === 0, s.libs + " inline=" + s.inline);
+  rec(tag + " hero fully visible 3.5 s after load", all1(s.hero) && !s.pending, JSON.stringify(s.hero) + (s.pending ? " still held" : ""));
+  if (reduce) {
+    rec(tag + " gains visible without scrolling", all1(s.gains), JSON.stringify(s.gains));
+    rec(tag + " canvas is not live, the still drawing shows", !s.live && !s.canvas && s.stills === 1, JSON.stringify({ live: s.live, canvas: s.canvas, stills: s.stills }));
+  }
+  // bring the strip into view: the request travels, then the three gains draw in (about 3 s in all)
+  await page.evaluate(() => document.querySelector("[data-route]").scrollIntoView({ block: "center" }));
+  await sleep(4500);
+  s = await look();
+  rec(tag + " gains fully visible once the strip has been seen", all1(s.gains), JSON.stringify(s.gains));
+  rec(tag + " exactly one of live scene / still drawing shows", (s.canvas ? 1 : 0) + s.stills === 1 && s.canvas === s.live && (!reduce || !s.live), s.live ? "live scene (WebGL)" : "still drawing");
+  rec(tag + " no horizontal scroll", s.sw <= w, String(s.sw));
+  if (OUT) await page.screenshot({ path: OUT + "/site-" + w + (reduce ? "-reduced" : "") + "-route.png" });
+  rec(tag + " no console, policy or loading errors", errs.length === 0, errs.join(" | ").slice(0, 300));
+  await ctx.close();
+}
 // operator sees it in console
 { const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } }); const page = await ctx.newPage();
   await page.goto(B + "/", { waitUntil: "networkidle" });
