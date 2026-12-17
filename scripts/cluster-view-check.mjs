@@ -49,6 +49,8 @@ async function open(width) {
   await inputs[2].fill(PW);
   await page.locator('button:has-text("Sign in")').last().click();
   await page.waitForFunction(() => { const s = window.DT && window.DT.getState(); return !!(s && s.session && s.session.role); }, null, { timeout: 20000 });
+  // The Cluster card lives on the owner's console System page.
+  await page.evaluate(() => window.DT.actions.setNav("system"));
   await sleep(1500);
   const api = (method, path, body) => page.evaluate(([m, p, b]) => fetch(p, { method: m, credentials: "include", headers: b ? { "Content-Type": "application/json" } : {}, body: b ? JSON.stringify(b) : undefined }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) })), [method, path, body]);
   return { ctx, page, apiLog, api };
@@ -120,7 +122,12 @@ for (const width of [375, 390, 430]) {
 
   // ── F. switch off while open: the next refresh is refused and the card follows ──
   await api("PATCH", "/api/dev/modules/" + platformOrgId, { id: "enterprise.multiInstance", enabled: false });
-  await page.locator("[data-cluster-card] button").filter({ hasText: /^Refresh$/ }).click();
+  // The open app now hears the switch at once (realtime notice, owner's
+  // console package), so the card may already say "switched off" with no
+  // Refresh button; press Refresh only while it is still there.
+  await sleep(1500);
+  const refresh = page.locator("[data-cluster-card] button").filter({ hasText: /^Refresh$/ });
+  if (await refresh.count()) await refresh.click().catch(() => {});
   await page.waitForFunction(() => { const el = document.querySelector("[data-cluster-card]"); return el && el.getAttribute("data-cluster-state") === "off"; }, null, { timeout: 10000 }).catch(() => {});
   c = await card(page);
   rec(`F@${width}: after the switch goes off, Refresh is refused and the card says switched off again`, c && c.state === "off" && c.instance === null, c ? c.state : "no card");

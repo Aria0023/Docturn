@@ -126,7 +126,9 @@ const inputByPlaceholder = (sub) => [...window.document.querySelectorAll("input,
 // textContent), and a text-only match let the sweep sign itself out, so every
 // later sweep ran on the sign-in screen (A.CON-SHO-5).
 const SKIP_LABELS = new Set(["hospitalist", "er physician", "er director", "hosp. director", "hospitalist director", "developer",
-  "log out", "sign out", "logout", "lock", "lock app", "return to developer",
+  "log out", "sign out", "logout", "lock", "lock app", "return to developer", "back to my console",
+  // owner's console: leave hospitals and operators as they are mid-sweep
+  "suspend…", "reactivate…", "schedule deletion…", "download data", "cancel the deletion", "decline", "i've replied",
   // destructive maintenance buttons — don't wipe data mid-sweep
   "clear all", "clear 24h+", "clear logs",
   // Platform → Security: really ends every other session on the server
@@ -170,7 +172,7 @@ async function clickEveryButton(roleLabel, screen) {
 }
 
 const NAV = {
-  developer: ["dashboard", "enterprise", "settings", "users", "compliance", "appearance"],
+  developer: ["dashboard", "hospitals", "people", "website-requests", "security", "system", "owner-settings", "enterprise", "settings", "compliance", "appearance"],
   // Includes the screens that are tabs of Directory / Settings rather than
   // menu lines (consult, roles, approvals, admissions, compliance-monitor).
   director: ["dashboard", "board", "codes", "reports", "consult", "roles", "approvals", "admissions", "broadcasts", "messages", "directory", "compliance", "compliance-monitor", "appearance", "settings"],
@@ -320,7 +322,8 @@ await demoLogin("director", "ISPN"); for (let i = 0; i < 8; i++) await flush();
 // every per-org surface — compliance, directory, board, settings — is real.
 await demoLogin("developer", "ISPN"); for (let i = 0; i < 8; i++) await flush();
 {
-  await DT.actions.manageOrg({ code: "ISPN" });
+  // View-as needs a stated reason (owner's console): the console asks for it.
+  await DT.actions.manageOrg({ code: "ISPN" }, "UI smoke check");
   for (let i = 0; i < 10; i++) await flush();
   const st = DT.getState();
   rec("manageOrg enters the org as its admin (real per-org portal)",
@@ -578,7 +581,7 @@ await demoLogin("developer", "ISPN"); await flush(); await flush();
               || (DT.getState().devUsers || []).find((u) => u.role !== "developer");
   let ok = false, detail = "no target user";
   if (target) {
-    await DT.actions.impersonate(target); await flush(); await flush();
+    await DT.actions.impersonate(target, "UI smoke check"); await flush(); await flush();
     const s1 = DT.getState();
     const into = !!s1.impersonating && s1.session && s1.session.role === target.role;
     await DT.actions.stopImpersonating(); await flush(); await flush();

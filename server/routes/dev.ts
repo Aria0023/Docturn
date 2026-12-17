@@ -30,8 +30,11 @@ import { loggableError } from "../log-safe.js";
 import { appendAudit } from "../audit.js";
 import { checkOrgCreationAllowed, checkSeatAvailability } from "../billing/entitlements.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
+import { operatorRoleOf } from "@shared/operator-roles";
+import { refusedBody } from "../operator-gate.js";
+import { activeOwnerCount } from "./owner-console.js";
 import { externalExtractorActive, getExtractor } from "../services/ai-intake.js";
-import { codeFromName, lookupHospitals } from "../services/hospital-lookup.js";
+import { codeFromName, lookupHospitals, timeZoneForState } from "../services/hospital-lookup.js";
 import { parseId } from "../params.js";
 import { broadcastRotationChange } from "../services/notifications.js";
 import {
@@ -162,6 +165,22 @@ const suspendSchema = z.object({
   // trail). Free text about the ORGANIZATION — never about a patient.
   reason: z.string().trim().max(200).regex(NO_CONTROL).optional(),
 });
+
+/**
+ * Why an operator opens a person's screens (read-only view-as): a short note
+ * about the support case, filed in that hospital's audit trail. Never patient
+ * details — the console says so where it is typed.
+ */
+const viewAsReasonSchema = z.string().trim().min(4).max(200).regex(NO_CONTROL);
+const REASON_MESSAGE = "Type a short reason (for example the support request you are helping with). It is recorded in the hospital's audit trail.";
+
+/** Does the hospital hold any patient or message? (Then deletion is scheduled, never immediate.) */
+async function hasClinicalRecords(orgId: number): Promise<boolean> {
+  const r = (await getDb().execute(
+    sql`select (exists(select 1 from patients where organization_id = ${orgId}) or exists(select 1 from messages where organization_id = ${orgId})) as has`,
+  )) as unknown as { rows: Array<{ has: boolean }> };
+  return !!r.rows?.[0]?.has;
+}
 
 /** The confirmation a tenant delete must carry: the organization's own name, typed. */
 function confirmNameMatches(given: unknown, name: string): boolean {
@@ -305,7 +324,8 @@ export function registerDevRoutes(app: Express) {
         code,
         city: b.city || null,
         state: b.state || null,
-        timezone: b.timezone ?? "America/New_York",
+        // The hospital's own time zone: as chosen, else its state's, never UTC.
+        timezone: b.timezone ?? timeZoneForState(b.state) ?? "America/New_York",
         assignmentTimeoutMin: b.assignmentTimeoutMin ?? 15,
         roundRobinShiftTypes: b.roundRobinShiftTypes ?? ["day", "night"],
         rotationMode: b.rotationMode ?? ("lowest_census" as const),
@@ -386,6 +406,18 @@ export function registerDevRoutes(app: Express) {
         });
       }
       const userCount = await storage().countOrgUsers(id);
+      // A hospital with clinical records is never erased in one step: the
+      // console offers the hand-back export and schedules the deletion with a
+      // grace period (routes/owner-console.ts, services/hospital-deletion.ts).
+      // This immediate path is only for a hospital holding no patients and no
+      // messages — one created by mistake — or one whose grace period is over.
+      const graceOver = !!org.deletionDueAt && new Date(org.deletionDueAt).getTime() <= Date.now();
+      if (!graceOver && (await hasClinicalRecords(id))) {
+        return res.status(409).json({
+          error: "schedule_deletion_instead",
+          message: "This hospital has patients or messages. Download its data, then schedule the deletion (7-day grace period).",
+        });
+      }
       if (userCount > 0 && !force) {
         return res
           .status(409)
@@ -850,6 +882,9 @@ export function registerDevRoutes(app: Express) {
       if (id === me.id) return res.status(409).json({ error: "cannot_delete_self" });
       const target = await storage().getUserById(id);
       if (!target) return res.status(404).json({ error: "not_found" });
+      if (operatorRoleOf(target) === "owner" && !target.disabledAt && (await activeOwnerCount()) <= 1) {
+        return res.status(409).json({ error: "last_owner", message: "This is the only active Owner. Make someone else an Owner first." });
+      }
       // The trail says what HAPPENED (audit finding F8): `dev.user_delete`
       // only once the account is gone; a refused delete — the person authored
       // assignments or messages, which a foreign key keeps — is filed as
@@ -904,6 +939,15 @@ export function registerDevRoutes(app: Express) {
         // platform org, never inside a tenant where it would look scoped to
         // it; and the platform org holds operators only (A.CON developer #1).
         const platform = isPlatformOrg(org);
+        // A new operator is a new console account: only an Owner may add one
+        // (shared/operator-roles.ts), and it gets the role chosen for it —
+        // Read-only when none was.
+        if (d.role === "developer" && operatorRoleOf(me) !== "owner") {
+          return res.status(403).json(refusedBody(operatorRoleOf(me) ?? "readonly"));
+        }
+        if (d.role !== "developer" && d.operatorRole) {
+          return res.status(400).json({ error: "validation_error", field: "operatorRole" });
+        }
         if (d.role === "developer" && !platform) {
           return res.status(400).json({ error: "developer_platform_org_only" });
         }
@@ -952,7 +996,7 @@ export function registerDevRoutes(app: Express) {
           action: "dev.user_create",
           resourceType: "user",
           resourceId: null,
-          details: { role: d.role, displayName: d.displayName },
+          details: { role: d.role, displayName: d.displayName, ...(d.role === "developer" ? { operatorRole: d.operatorRole ?? "readonly" } : {}) },
           riskLevel: d.role === "developer" ? "high" : "medium",
         });
 
@@ -970,6 +1014,7 @@ export function registerDevRoutes(app: Express) {
           twoFactorEnabled: false,
           mustChangePassword: true,
           jobTitle: d.jobTitle || null,
+          operatorRole: d.role === "developer" ? (d.operatorRole ?? "readonly") : null,
         });
 
         if (d.role === "hospitalist") {
@@ -1007,6 +1052,9 @@ export function registerDevRoutes(app: Express) {
       if (targetId === null) return res.status(400).json({ error: "validation_error" });
       const target = await storage().getUserById(targetId);
       if (!target) return res.status(404).json({ error: "not_found" });
+      // Read-only view-as needs a stated reason, filed in the hospital's trail.
+      const why = viewAsReasonSchema.safeParse(req.body?.reason);
+      if (!why.success) return res.status(400).json({ error: "reason_required", message: REASON_MESSAGE });
       // A deactivated account cannot be entered either: its sessions never
       // deserialise, so impersonating it would only yield a dead session.
       if (target.disabledAt) return res.status(409).json({ error: "account_disabled" });
@@ -1016,7 +1064,7 @@ export function registerDevRoutes(app: Express) {
         action: "dev.impersonate",
         resourceType: "user",
         resourceId: target.id,
-        details: { from: me.id, to: target.id, ...((await isOrgSuspended(target.organizationId)) ? { orgSuspended: true } : {}) },
+        details: { from: me.id, to: target.id, reason: why.data, readOnly: true, ...((await isOrgSuspended(target.organizationId)) ? { orgSuspended: true } : {}) },
         riskLevel: "high",
       });
       // E2.1: this tenant's own staff cannot sign in with a password, so this
@@ -1101,6 +1149,10 @@ export function registerDevRoutes(app: Express) {
       if (orgId === null) return res.status(400).json({ error: "validation_error" });
       const org = await storage().getOrganization(orgId);
       if (!org) return res.status(404).json({ error: "not_found" });
+      const why = viewAsReasonSchema.safeParse(req.body?.reason);
+      if (!why.success) return res.status(400).json({ error: "reason_required", message: REASON_MESSAGE });
+      // The platform's own people are operators: nobody views as them from here.
+      if (isPlatformOrg(org)) return res.status(409).json({ error: "cannot_view_platform_org" });
       // Only ACTIVE accounts can be entered — a deactivated one never
       // deserialises, so the portal would be a dead session.
       const users = (await storage().listUsers(orgId)).filter((u) => !u.disabledAt);
@@ -1119,7 +1171,7 @@ export function registerDevRoutes(app: Express) {
         action: "dev.manage_org",
         resourceType: "organization",
         resourceId: orgId,
-        details: { as: admin.id, role: admin.role, ...(org.suspendedAt ? { orgSuspended: true } : {}) },
+        details: { as: admin.id, role: admin.role, reason: why.data, readOnly: true, ...(org.suspendedAt ? { orgSuspended: true } : {}) },
         riskLevel: "high",
       });
       await auditSsoBreakGlass(orgId, me.id, { via: "manage-org", as: admin.id });

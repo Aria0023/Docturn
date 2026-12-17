@@ -230,7 +230,10 @@ export const GATE_TABLE: readonly GateRule[] = [
   { path: /^\/api\/account\/sessions\/revoke-all$/, module: "enterprise.sessionPolicy" },
   // The operator signing a TENANT's person out is governed by that tenant's
   // switch (orgOf), a director's by their own org's — the same thing.
-  { path: /^\/api\/accounts\/[^/]+\/sessions\/revoke-all$/, module: "enterprise.sessionPolicy", orgOf: accountTargetOrg },
+  // The DocTurn operator's "Sign out everywhere" for a person works whatever
+  // the hospital's switch says (a lost phone is an incident either way); a
+  // director's follows their own org's switch.
+  { path: /^\/api\/accounts\/[^/]+\/sessions\/revoke-all$/, module: "enterprise.sessionPolicy", orgOf: accountTargetOrg, when: (req) => (req.user as { role?: string } | undefined)?.role !== "developer" },
   // SCIM provisioning (server/routes/scim-tokens.ts): the director's bearer
   // tokens. The SCIM API itself lives at /scim/v2 — OUTSIDE /api, where this
   // middleware never runs — so the module is enforced there by the bearer

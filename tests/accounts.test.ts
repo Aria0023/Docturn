@@ -152,7 +152,7 @@ describe("account lifecycle", () => {
   it("impersonation round-trips server-side without any credentials", async () => {
     const { agent: dev } = await login(ctx.app, { orgCode: "DOCTURN", username: "dev" });
     const target = ctx.seedResult.userIds.chen!;
-    await dev.post("/api/dev/impersonate").send({ userId: target }).expect(200);
+    await dev.post("/api/dev/impersonate").send({ reason: "Support request (test)", userId: target }).expect(200);
     expect((await dev.get("/api/user").expect(200)).body.username).toBe("chen");
     const back = await dev.post("/api/dev/impersonate/stop").send({});
     expect(back.status).toBe(200);

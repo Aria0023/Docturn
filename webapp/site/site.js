@@ -105,7 +105,7 @@
         if (res.s === 201) {
           form.innerHTML = '<div class="done" data-buy-done><h3>Request received</h3><p>' +
             (res.j.reference ? "Your reference is <code>" + esc(res.j.reference) + "</code>. " : "") +
-            "We'll email " + esc(body.email) + " with the paperwork. Nothing is charged until it is signed.</p></div>";
+            "We read every request and reply to " + esc(body.email) + " ourselves. Nothing is charged until you sign.</p></div>";
           return;
         }
         btn.disabled = false; btn.textContent = "Send request";

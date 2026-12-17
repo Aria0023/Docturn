@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { INSTANCE_ID } from "../instance.js";
 import { storage } from "../storage.js";
+import { recordJobOutcome } from "./job-health.js";
 
 /**
  * Background-job leases (E1 multi-instance safety, docs/ENTERPRISE_READINESS.md).
@@ -36,6 +37,8 @@ export const JOB_NAMES = [
   "seat-snapshot",
   // Billing: monthly drafts + overdue notes (server/billing/cycle.ts).
   "billing-cycle",
+  // Hospitals whose deletion grace period has ended (owner's console).
+  "hospital-deletion",
 ] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
@@ -69,9 +72,12 @@ export async function runLeasedTick(
   if (!claimed) return "skipped";
   try {
     await tick();
+    await recordJobOutcome(name, true);
     return "ran";
   } catch (err) {
     console.error(`[jobs] ${name} tick failed`, err);
+    // Kept for the owner's "Needs attention" (time and count only).
+    await recordJobOutcome(name, false);
     return "failed";
   }
 }

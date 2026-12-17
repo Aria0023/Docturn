@@ -29,6 +29,7 @@ import { startUnreadReminderLoop } from "./services/unread-reminder.js";
 import { startRetentionLoop } from "./services/retention.js";
 import { startSeatSnapshotLoop } from "./billing/seats.js";
 import { startBillingCycleLoop } from "./billing/cycle.js";
+import { startHospitalDeletionLoop } from "./services/hospital-deletion.js";
 import { initWebPush, LivePushTransport } from "./services/push.js";
 import { configureNotifications } from "./services/notifications.js";
 import { initBus } from "./services/bus.js";
@@ -233,6 +234,8 @@ async function main() {
   // (server/billing/seats.ts).
   startSeatSnapshotLoop();
   startBillingCycleLoop();
+  // Hospitals whose 7-day deletion grace period has ended (owner's console).
+  startHospitalDeletionLoop();
   // Real push: web-push (VAPID; generated + persisted on first boot) for the
   // PWA/browsers, Expo push for the native app. Content-free payloads only.
   const vapidKey = await initWebPush();

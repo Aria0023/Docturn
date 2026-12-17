@@ -8,8 +8,9 @@ import { storage } from "./storage.js";
  * callers — appendAudit() fills it from the request's actor context — but it
  * may be set explicitly by code that runs outside a request.
  */
-export type AuditInput = Omit<AuditLog, "id" | "createdAt" | "impersonatorUserId"> & {
+export type AuditInput = Omit<AuditLog, "id" | "createdAt" | "impersonatorUserId" | "subjectUserId"> & {
   impersonatorUserId?: number | null;
+  subjectUserId?: number | null;
 };
 
 /**
@@ -50,21 +51,27 @@ export function currentActor(): ActorContext | undefined {
 }
 
 /**
- * Merge the operator identity into a row written during an impersonated
- * session: the explicit column plus `details.onBehalfOf`, so the attribution
- * survives in both the live table and the denormalized six-year archive. A
- * row the developer writes AS THEMSELVES (dev.impersonate_stop, where userId
- * is already the operator) is left alone.
+ * Attribute a row written during a read-only VIEW-AS session (an operator
+ * viewing a clinician's screens): the OPERATOR is the actor (`user_id`), the
+ * clinician whose screens were open is the subject (`subject_user_id`, and
+ * `details.viewingAs`). `impersonator_user_id` also names the operator, so
+ * every filter that looks for "done through view-as" still finds the row, and
+ * `details.onBehalfOf` keeps the attribution in the denormalized six-year
+ * archive. A row the operator writes as themselves (userId already the
+ * operator, e.g. dev.impersonate_stop) is left alone.
  */
 function attribute(row: AuditInput, ctx: ActorContext | undefined): AuditInput {
   const operator = ctx?.impersonatorId ?? null;
   if (operator == null || operator === row.userId) {
-    return { ...row, impersonatorUserId: row.impersonatorUserId ?? null };
+    return { ...row, impersonatorUserId: row.impersonatorUserId ?? null, subjectUserId: row.subjectUserId ?? null };
   }
+  const subject = row.userId ?? null;
   return {
     ...row,
+    userId: operator,
     impersonatorUserId: operator,
-    details: { ...(row.details ?? {}), onBehalfOf: operator },
+    subjectUserId: subject,
+    details: { ...(row.details ?? {}), onBehalfOf: operator, ...(subject != null ? { viewingAs: subject } : {}) },
   };
 }
 
@@ -110,10 +117,14 @@ export async function logPhiAccess(
     const user = req.user as unknown as User | undefined;
     if (!user) return;
     const { impersonatorId } = actorContext(req);
+    // A read-only view-as session: the operator read it, while viewing the
+    // clinician's screens (actor = operator, subject = clinician).
+    const viewAs = impersonatorId != null && impersonatorId !== user.id;
     await storage().logPhiAccess({
       organizationId: user.organizationId,
-      userId: user.id,
-      impersonatorUserId: impersonatorId != null && impersonatorId !== user.id ? impersonatorId : null,
+      userId: viewAs ? impersonatorId : user.id,
+      impersonatorUserId: viewAs ? impersonatorId : null,
+      subjectUserId: viewAs ? user.id : null,
       resource,
       resourceId: Number.isFinite(ids.resourceId as number)
         ? (ids.resourceId as number)

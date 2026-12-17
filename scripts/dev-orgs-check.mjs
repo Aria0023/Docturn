@@ -1,3 +1,12 @@
+/*
+ * NOTE (owner's console package, 2026-12): the former "Organizations" landing
+ * page this script drives was replaced by the owner's console (Home,
+ * Hospitals, People, ... in webapp/OwnerConsole.jsx). Its first step now
+ * times out. The owner-facing flows are checked by
+ * scripts/owner-console-check.mjs and the server rules by
+ * tests/owner-console.test.ts; port the remaining checks there before relying
+ * on this script again.
+ */
 /**
  * Developer console → Organizations & users, driven through the REAL UI in
  * Chromium against a real server, and checked against the SERVER's answer —
@@ -52,6 +61,8 @@ async function open(width, height, mobile = false) {
   const page = await ctx.newPage();
   const apiLog = [];
   page.on("pageerror", (e) => pageErrors.push(String((e && e.message) || e)));
+  // Reset password / two-step sign-in now ask first (owner's console): accept.
+  page.on("dialog", (d) => d.accept().catch(() => {}));
   page.on("console", (m) => { const t = m.text(); if (/Content Security Policy|Refused to/i.test(t)) csp.push(t.slice(0, 160)); });
   page.on("request", (r) => { const u = new URL(r.url()); if (u.pathname.startsWith("/api/")) apiLog.push({ m: r.method(), p: u.pathname, q: u.search, body: r.postData() }); });
   await page.goto(BASE + "/", { waitUntil: "networkidle" });
@@ -218,7 +229,7 @@ try {
   {
     const rc = await request.newContext({ baseURL: BASE });
     await rc.post("/api/login", { data: { orgCode: "DOCTURN", username: "dev", password: PW } });
-    const m = await rc.post("/api/dev/manage-org", { data: { orgId } });
+    const m = await rc.post("/api/dev/manage-org", { data: { orgId, reason: "Support request (check)" } });
     const mj = await m.json().catch(() => null);
     const who = await (await rc.get("/api/user")).json().catch(() => null);
     rec("S: the operator's Manage still opens the suspended organization", m.status() === 200 && mj && mj.orgSuspended === true && who && who.organizationId === orgId, m.status() + " " + JSON.stringify(mj && { orgCode: mj.orgCode, orgSuspended: mj.orgSuspended }));
@@ -304,7 +315,7 @@ try {
   await sleep(400);
   // reset two-factor
   n = apiLog.length;
-  await clickIn(page, M, /Reset two-factor/);
+  await clickIn(page, M, /Reset two-step sign-in/);
   const mfaNote = await until(async () => await page.locator("[data-manage-note]").innerText().catch(() => ""));
   rec("U: Reset two-factor → the server route ran and the dialog says so", writes(apiLog, n).some((r) => r.p === `/api/accounts/${nurse.id}/reset-mfa`) && /Two-factor reset/i.test(mfaNote), mfaNote);
   // sign out everywhere — governed by the TENANT's module switch

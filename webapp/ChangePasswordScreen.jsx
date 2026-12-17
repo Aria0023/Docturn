@@ -75,30 +75,72 @@ function ChangePasswordScreen({ me, appName, onDone, onSignOut }) {
   );
 }
 
+/* The welcome pack: everything a new person needs to sign in the first time,
+   as one block of text to send or print. The same pack for a hospital's first
+   director and for every person added later (owner's console and directors). */
+function dtSignInAddress() {
+  const st = (window.DT && window.DT.getState && window.DT.getState()) || {};
+  return st.signInAddress || (window.location && window.location.origin) || "";
+}
+function dtWelcomePack(c) {
+  const lines = [];
+  lines.push("Welcome to DocTurn" + (c.orgName ? " at " + c.orgName : "") + (c.name ? ", " + c.name : "") + ".");
+  lines.push("");
+  lines.push("Sign in at: " + (c.url || dtSignInAddress()));
+  if (c.orgCode) lines.push("Hospital code: " + c.orgCode);
+  if (c.username) lines.push("Username: " + c.username);
+  lines.push("One-time password: " + (c.temporaryPassword || ""));
+  lines.push("");
+  lines.push("What to do first:");
+  lines.push("1. Open the address above on your phone or computer and enter the hospital code, your username and the one-time password.");
+  lines.push("2. Choose your own password when asked. The one-time password then stops working.");
+  lines.push("3. On your phone, add DocTurn to your home screen and allow notifications so urgent messages reach you.");
+  if (c.firstSteps) lines.push("4. " + c.firstSteps);
+  lines.push("");
+  lines.push("If the one-time password is lost, ask for a new one. Never send a password by e-mail together with the username.");
+  return lines.join("\n");
+}
+
 function CredentialReveal() {
   const st = (typeof useStore === "function") ? useStore() : {};
   const c = st.__credentialReveal;
   const [copied, setCopied] = React.useState(false);
   if (!c) return null;
   const a = (window.DT && window.DT.actions) || {};
-  const text = (c.username ? "Username: " + c.username + "\n" : "") + "Temporary password: " + (c.temporaryPassword || "");
+  const text = dtWelcomePack(c);
   function copy() {
     try { navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); } catch (e) { /* clipboard unavailable */ }
   }
+  function print() {
+    try {
+      const w = window.open("", "_blank", "width=640,height=720");
+      if (!w) return;
+      const pre = w.document.createElement("pre");
+      pre.style.cssText = "font: 15px/1.6 system-ui, sans-serif; white-space: pre-wrap; padding: 24px;";
+      pre.textContent = text;
+      w.document.body.appendChild(pre);
+      w.document.title = "DocTurn welcome";
+      w.print();
+    } catch (e) { /* printing unavailable */ }
+  }
+  const row = (label, value, key) => value ? <div data-pack={key} style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13.5, flexWrap: "wrap" }}><span style={{ color: "var(--muted-foreground)" }}>{label}</span><b className="ds-mono" style={{ wordBreak: "break-all" }}>{value}</b></div> : null;
   return (
-    <Modal title={c.title || "One-time password"} subtitle={(c.name ? c.name + " — " : "") + "shown once; it is not stored anywhere."} icon="key-round" onClose={() => a.dismissCredentialReveal && a.dismissCredentialReveal()}
+    <Modal title={c.title || "One-time password"} subtitle={(c.name ? c.name + " · " : "") + "Shown once. It is not stored anywhere."} icon="key-round" onClose={() => a.dismissCredentialReveal && a.dismissCredentialReveal()}
       children={
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          {c.username && <div style={{ fontSize: 13 }}><span style={{ color: "var(--muted-foreground)" }}>Username</span> <code style={{ fontSize: 14, fontWeight: 700, marginLeft: 8 }}>{c.username}</code></div>}
+        <div data-welcome-pack style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {row("Sign in at", dtSignInAddress(), "url")}
+          {row("Hospital code", c.orgCode, "code")}
+          {row("Username", c.username, "username")}
           <div style={{ padding: "14px 16px", borderRadius: "var(--radius-md)", background: "var(--secondary)", border: "1px dashed var(--border)", textAlign: "center" }}>
-            <div style={{ fontSize: 11.5, color: "var(--muted-foreground)", marginBottom: 6 }}>Temporary password</div>
+            <div style={{ fontSize: 11.5, color: "var(--muted-foreground)", marginBottom: 6 }}>One-time password</div>
             <code style={{ fontSize: 22, fontWeight: 800, letterSpacing: ".06em", wordBreak: "break-all" }}>{c.temporaryPassword || "—"}</code>
           </div>
           <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", lineHeight: 1.5 }}>
-            Give this to the person <b>out of band</b> (in person or by phone — not in a chat or email). They must replace it the first time they sign in. If it's lost, use <b>Reset password</b> to issue a new one.
+            <b>Copy welcome pack</b> gives you all of this plus what to do first, ready to send. Give the password in person or by phone if you can. They choose their own the first time they sign in.
           </div>
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-            <Button variant="outline" size="sm" icon={copied ? "check" : "copy"} onClick={copy}>{copied ? "Copied" : "Copy"}</Button>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
+            <Button variant="outline" size="sm" icon="printer" onClick={print}>Print</Button>
+            <Button variant="outline" size="sm" icon={copied ? "check" : "copy"} onClick={copy}>{copied ? "Copied" : "Copy welcome pack"}</Button>
             <Button size="sm" onClick={() => a.dismissCredentialReveal && a.dismissCredentialReveal()}>Done</Button>
           </div>
         </div>
@@ -106,4 +148,4 @@ function CredentialReveal() {
   );
 }
 
-Object.assign(window, { ChangePasswordScreen, CredentialReveal });
+Object.assign(window, { ChangePasswordScreen, CredentialReveal, dtWelcomePack, dtSignInAddress });

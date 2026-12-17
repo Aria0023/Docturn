@@ -272,7 +272,7 @@ describe("developer #6: Org config → Rules re-reads the org's values when the 
     Object.assign(h.server.orgRules, { autoReassignOnDecline: false });
     await openNav(h, "settings");
     await until(() => !!q(h, '[data-rules-read="checking"]'), 4000, "checking");
-    expect(h.text()).toMatch(/Checking the server for this organization's current settings/);
+    expect(h.text()).toMatch(/Checking the server for this hospital's current settings/);
     const els = ruleEls(h);
     expect(els.toggle.disabled).toBe(true);
     expect(els.timeout.disabled).toBe(true);

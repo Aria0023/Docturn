@@ -49,6 +49,7 @@ import { registerSsoRoutes } from "./sso.js";
 import { registerWellKnownRoutes } from "./well-known.js";
 import { registerLegalRoutes } from "./legal.js";
 import { registerWebsiteRoutes } from "./website.js";
+import { registerOwnerConsoleRoutes } from "./owner-console.js";
 import { registerDemoLiveRoutes } from "./demo-live.js";
 
 /** Mount every REST route onto the app. */
@@ -60,6 +61,9 @@ export function registerRoutes(app: Express) {
   // registerAuthRoutes mounts the app-lock, MFA-enrolment and password-change
   // gates: every /api route that needs a session is registered AFTER it.
   registerAuthRoutes(app);
+  // Owner's console (before the website and billing routes: it files the
+  // audit row for their personal-data list reads).
+  registerOwnerConsoleRoutes(app);
   registerWebsiteRoutes(app);
   registerDemoLiveRoutes(app);
   registerMfaRoutes(app);

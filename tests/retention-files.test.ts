@@ -203,6 +203,9 @@ describe("retention: files, orphans, module switch, setting validation", () => {
     });
     const { agent: dev } = await login(ctx.app, { orgCode: "DOCTURN", username: "dev" });
     const confirmName = (await ctx.storage.getOrganization(orgId))!.name; // the server requires the typed name
+    // A hospital with messages is only erased once its scheduled-deletion
+    // grace period is over (owner's console package): start from there.
+    await ctx.storage.updateOrganization(orgId, { deletionScheduledAt: new Date(Date.now() - 8 * 86400_000), deletionDueAt: new Date(Date.now() - 86400_000) });
     expect((await dev.delete("/api/dev/organizations/" + orgId + "?force=true").send({ confirmName })).status).toBe(409);
     expect(await ctx.storage.getAttachment(orgId, sent.attachmentId)).toBeTruthy();
     expect(existsSync(fileOf(sent.ref))).toBe(true);

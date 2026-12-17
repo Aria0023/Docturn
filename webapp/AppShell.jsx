@@ -63,7 +63,7 @@ function Sidebar({ role, nav, active, onNav, me, onLogout, compact, appName, fil
                   (no self-rename on the server, A.CON comms-account #2). */}
               <span style={{ fontWeight: 600 }}>{who.name}</span>
             </div>
-            <div style={{ fontSize: 12, color: "var(--muted-foreground)", textTransform: "capitalize" }}>{role.replace("_", " ")}</div>
+            <div style={{ fontSize: 12, color: "var(--muted-foreground)", textTransform: role === "developer" ? "none" : "capitalize" }}>{role === "developer" ? "DocTurn · " + (((window.DT && window.DT.getState && window.DT.getState().ownerMe) || {}).label || "operator") : role.replace("_", " ")}</div>
           </div>}
         </div>
         {!compact && (

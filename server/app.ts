@@ -1,6 +1,7 @@
 // MUST be the first import: patches Express so a rejected promise from any
 // async handler reaches the JSON error middleware instead of hanging the
 // request. See server/async-errors.ts.
+import { operatorGate, viewAsGate } from "./operator-gate.js";
 import "./async-errors.js";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -233,6 +234,10 @@ export function createApp(opts: CreateAppOptions = {}): Express {
   // policy has ended must not get to do anything else first.
   app.use("/api", sessionPolicyGate());
   app.use(moduleGate());
+  // Owner's console: a borrowed (view-as) session is read-only, and every
+  // operator request is held to that operator's role (server/operator-gate.ts).
+  app.use(viewAsGate());
+  app.use(operatorGate());
 
   // Mint a demo token from valid demo credentials. Non-production only; the
   // 3-up demo console (/demo) calls this once per pane, then loads the real app

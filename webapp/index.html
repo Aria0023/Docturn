@@ -242,6 +242,7 @@
 <script type="text/babel" src="/CareTeam.jsx"></script>
 <script type="text/babel" src="/PatientBoard.jsx"></script>
 <script type="text/babel" src="/DeveloperDashboard.jsx"></script>
+<script type="text/babel" src="/OwnerConsole.jsx"></script>
 <script type="text/babel" data-lazy src="/OrgConfig.jsx"></script>
 <script type="text/babel" data-lazy src="/OrgSecurity.jsx"></script>
 <script type="text/babel" data-lazy src="/DevPermissions.jsx"></script>
@@ -302,7 +303,7 @@ const ROLE_META = {
   er_director: { title: "ER operations", subtitle: "Intake throughput, ER staffing and routing performance" },
   director:    { title: "Hospital overview", subtitle: "Hospitalist providers, rotation and reassignment" },
   staff:       { title: "Admissions tracker", subtitle: "Who has been asked to take each patient, and who has accepted" },
-  developer:   { title: "Organizations", subtitle: "Cross‑tenant platform administration" },
+  developer:   { title: "Home", subtitle: "Your hospitals, people and money at a glance" },
 };
 
 // Per-role navigation. Director & developer unlock the new admin surfaces.
@@ -443,6 +444,7 @@ const TOP = {
   settings:   ["Organization settings", "Rotation rules, retention and integrations"],
   enterprise: ["Platform", "Operations that span every organization"],
   users:      ["Users by organization", "Support directory — every user grouped by tenant"],
+  permissions: ["Roles & permissions", "What each role may do, per hospital"],
 };
 
 // Toasts are informational only (no buttons), so the fixed wrapper takes NO
@@ -494,7 +496,7 @@ function Toast({ toast }) {
 function RoleSwitcher({ role, onChange }) {
   // Demo instances only. One compact control: the five-tab strip this replaced
   // took a third of the top bar for something a tester touches occasionally.
-  const roles = [["hospitalist", "Hospitalist"], ["er_doctor", "ER physician"], ["er_director", "ER director"], ["director", "Hospitalist director"], ["staff", "Charge nurse (staff)"], ["developer", "Developer"]];
+  const roles = [["hospitalist", "Hospitalist"], ["er_doctor", "ER physician"], ["er_director", "ER director"], ["director", "Hospitalist director"], ["staff", "Charge nurse (staff)"], ["developer", "DocTurn owner"]];
   return (
     <label data-role-switcher style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "0 4px 0 10px", height: 36, background: "var(--secondary)", borderRadius: "var(--radius-md)", fontSize: 12.5, color: "var(--muted-foreground)", fontWeight: 500, whiteSpace: "nowrap" }}>
       Demo as
@@ -711,16 +713,17 @@ function LiveDemoTicker({ ld }) {
    borrowed account's password / MFA gates, so it works on every screen. */
 function ImpersonationBanner({ imp, onReturn }) {
   if (!imp) return null;
+  // Always visible (sticky), always with the way back. Read-only: the server
+  // refuses every change made from a view-as session.
+  const where = imp.orgName || imp.org;
   return (
-    <div data-testid="impersonation-banner" style={{ display: "flex", alignItems: "center", gap: 11, padding: "9px 18px", background: imp.managing ? "#1E3A5F" : "#7C2D12", color: "#fff", flexWrap: "wrap" }}>
-      <Icon name={imp.managing ? "building-2" : "eye"} size={16} color="#FDBA74" />
+    <div data-testid="impersonation-banner" role="status" style={{ position: "sticky", top: 0, zIndex: 25, display: "flex", alignItems: "center", gap: 11, padding: "9px 18px", background: "#7C2D12", color: "#fff", flexWrap: "wrap" }}>
+      <Icon name="eye" size={16} color="#FDBA74" />
       <span style={{ fontSize: 13, fontWeight: 600 }}>
-        {imp.managing
-          ? "Managing " + imp.name + " (" + imp.org + ") — full per-organization portal"
-          : "Root access — viewing " + imp.name + "'s portal (" + String(imp.role || "").replace(/_/g, " ") + " · " + imp.org + ")"}
+        {imp.managing ? "Viewing " + where + " as its director, " + imp.name : "Viewing as " + imp.name + (where ? " at " + where : "")}
       </span>
-      <span style={{ fontSize: 12, color: "#FED7AA" }}>{imp.managing ? "Every change applies to this organization only. Actions are audited." : "You're seeing exactly what this user sees. Actions are audited."}</span>
-      <button type="button" onClick={onReturn} style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 12px", borderRadius: "var(--radius-md)", border: "1px solid rgba(255,255,255,.4)", background: "transparent", color: "#fff", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "var(--font-sans)" }}><Icon name="arrow-left" size={13} />Return to developer</button>
+      <span style={{ fontSize: 12, color: "#FED7AA" }}>Read-only: nothing can be sent or changed. Recorded in the hospital's audit trail.</span>
+      <button type="button" onClick={onReturn} style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6, minHeight: 44, padding: "0 14px", borderRadius: "var(--radius-md)", border: "1px solid rgba(255,255,255,.6)", background: "transparent", color: "#fff", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "var(--font-sans)" }}><Icon name="arrow-left" size={14} />Back to my console</button>
     </div>
   );
 }
@@ -746,7 +749,7 @@ function ImpersonationGateHold({ imp, gate, me, onReturn, onSignOut }) {
           <p style={{ fontSize: 13.5, color: "var(--muted-foreground)", margin: "0 0 18px", lineHeight: 1.55 }}>
             {why} The portal opens once they do it themselves when they sign in. Nothing here is available until then.
           </p>
-          <Button full size="lg" icon="arrow-left" onClick={onReturn}>Return to developer</Button>
+          <Button full size="lg" icon="arrow-left" onClick={onReturn}>Back to my console</Button>
           <button type="button" onClick={onSignOut} style={{ marginTop: 10, border: "none", background: "transparent", color: "var(--muted-foreground)", fontSize: 12.5, cursor: "pointer", fontFamily: "var(--font-sans)", padding: 6 }}>Sign out instead</button>
         </div>
       </div>
@@ -759,6 +762,10 @@ function App() {
   const a = useActions();
   const role = st.session && st.session.role;
   const nav = st.ui.nav;
+  // Every page opens at its top, including on entering / leaving a view-as.
+  React.useEffect(() => {
+    try { window.scrollTo(0, 0); document.querySelectorAll("main").forEach((m) => { m.scrollTop = 0; }); } catch (e) { /* no DOM scroll */ }
+  }, [nav, !!st.impersonating]);
   // App lock (A.CON-SHO-7). The source of truth is the storage flag written by
   // window.__dtLock (see <head>): it survives F5 and is shared by every tab, so
   // a reload can never bypass the lock. React state mirrors it.
@@ -870,9 +877,11 @@ function App() {
 
   const sortedProviders = DT.sortedProviders();
   // compose nav: master list → apply per-role hidden + custom order, keep dashboard first
+  // ── owner's console (webapp/OwnerConsole.jsx): its own menu, titles and screens ──
+  const ownerConsole = role === "developer" && !!window.ownerScreen;
   // "Demo access" (invitation links to the demo) exists only on a synthetic
   // instance; a real-patient console never offers it (finding 97).
-  const master = NAV[role].filter(navModuleOn).filter((it) => it.id !== "demo-access" || st.syntheticData !== false);
+  const master = (ownerConsole && window.ownerNav ? window.ownerNav(st) : NAV[role]).filter(navModuleOn).filter((it) => it.id !== "demo-access" || st.syntheticData !== false);
   const hidden = st.navHidden[role] || [];
   const order = st.navOrder[role];
   let composed = master.filter((it) => it.id === "dashboard" || !hidden.includes(it.id));
@@ -963,7 +972,7 @@ function App() {
   else if (nav === "approvals") screen = <RegistrationApprovals registrations={st.registrations || []} onApprove={a.approveRegistration} onDeny={a.denyRegistration} onRefresh={a.refreshRegistrations} />;
   else if (nav === "people") screen = <PeopleManager domainRoles={dirDomain.roles} />;
   else if (nav === "access") screen = <AccessPeople domainRoles={dirDomain.roles} />;
-  else if (nav === "appearance") screen = <Appearance theme={st.theme} role={role} master={NAV[role]} navHidden={st.navHidden[role] || []} navOrder={navItems.map((n) => n.id)} onSetTheme={a.setTheme} onToggleNav={a.toggleNavItem} onMoveNav={a.moveNavItem} onReset={() => a.resetLayout(role)}
+  else if (nav === "appearance") screen = <Appearance theme={st.theme} role={role} master={ownerConsole && window.OWN_NAV ? window.OWN_NAV : NAV[role]} navHidden={st.navHidden[role] || []} navOrder={navItems.map((n) => n.id)} onSetTheme={a.setTheme} onToggleNav={a.toggleNavItem} onMoveNav={a.moveNavItem} onReset={() => a.resetLayout(role)}
     appearanceOn={!window.DT.moduleOn || window.DT.moduleOn("platform.appearance")} themeSave={st.themeSave}
     userTheme={st.userTheme} userThemesOn={!window.DT.moduleOn || window.DT.moduleOn("platform.userThemes")} onSetMyTheme={a.setMyTheme} userThemeSave={st.userThemeSave} />;
   else if (nav === "dev-billing") screen = <DevBilling />;
@@ -998,6 +1007,8 @@ function App() {
 
   // Consults addressed to me, on any patient, above my dashboard — the place a
   // consultant answers. Nothing renders when there are none.
+  if (ownerConsole) { const own = window.ownerScreen(nav); screen = own || (window.ownerWrap ? window.ownerWrap(screen) : screen); }
+  // ── end owner's console ──
   if (nav === "dashboard" && role !== "developer" && window.MyConsultRequests) {
     screen = <React.Fragment><MyConsultRequests />{window.MySentConsults ? <MySentConsults /> : null}{screen}</React.Fragment>;
   }
@@ -1008,8 +1019,9 @@ function App() {
 
   // A clinician's Compliance screen is their OWN trail (GET /api/audit/mine).
   const ownTrail = nav === "compliance" && (role === "hospitalist" || role === "er_doctor" || role === "staff");
-  const topTitle = ownTrail ? "My audit trail" : TOP[nav] ? TOP[nav][0] : meta.title;
-  const topSub   = ownTrail ? "What you did and which records you opened, from the server" : TOP[nav] ? TOP[nav][1] : meta.subtitle;
+  const TOPS = ownerConsole && window.OWN_TOP && window.OWN_TOP[nav] ? window.OWN_TOP : TOP;
+  const topTitle = ownTrail ? "My audit trail" : TOPS[nav] ? TOPS[nav][0] : meta.title;
+  const topSub   = ownTrail ? "What you did and which records you opened, from the server" : TOPS[nav] ? TOPS[nav][1] : meta.subtitle;
 
   const impersonationBanner = <ImpersonationBanner imp={st.impersonating} onReturn={() => a.stopImpersonating()} />;
 
@@ -1017,8 +1029,8 @@ function App() {
     // Bottom tab bar (TigerConnect/native style): the primary destinations as
     // icon tabs, plus "More" for everything else + the role switcher & sign-out
     // (which live in the drawer). Messages is always promoted so it's one tap.
-    const MOBILE_PRIMARY = ["dashboard", "messages", "board", "directory"];
-    const MOBILE_LABEL = { dashboard: "Home", messages: "Messages", board: "Board", directory: "Directory" };
+    const MOBILE_PRIMARY = ownerConsole ? ["dashboard", "hospitals", "people", "dev-billing"] : ["dashboard", "messages", "board", "directory"];
+    const MOBILE_LABEL = { dashboard: "Home", messages: "Messages", board: "Board", directory: "Directory", hospitals: "Hospitals", people: "People", "dev-billing": "Billing" };
     const primaryTabs = MOBILE_PRIMARY.map((id) => navItems.find((n) => n.id === id)).filter(Boolean).slice(0, 4);
     const primaryIds = primaryTabs.map((t) => t.id);
     const moreActive = !primaryIds.includes(nav);

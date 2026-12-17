@@ -44,6 +44,11 @@ function tzFor(state: string): string {
   return STATE_TZ[(state || "").toUpperCase()] ?? "America/New_York";
 }
 
+/** The time zone of a US state code ("TX" → America/Chicago), or null when unknown. */
+export function timeZoneForState(state: string | null | undefined): string | null {
+  return STATE_TZ[String(state || "").trim().toUpperCase()] ?? null;
+}
+
 /** Derive a short uppercase login code from a hospital name. */
 export function codeFromName(name: string): string {
   const stop = new Set(["the", "of", "and", "at", "for", "medical", "center", "hospital", "health", "system", "regional", "general", "memorial", "university"]);

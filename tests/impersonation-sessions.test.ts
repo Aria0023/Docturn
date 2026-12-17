@@ -107,6 +107,8 @@ async function makeDeveloper(username: string): Promise<number> {
     credential: null as never,
     phone: null,
     twoFactorEnabled: false,
+    // Operator roles (owner's console): Support may view as a person.
+    operatorRole: "support",
   });
   return row.id;
 }
@@ -121,7 +123,7 @@ async function expectBorrowedSessionDead(s: Agent) {
   // …and nothing developer-only answers either.
   await s.get("/api/dev/organizations").expect(401);
   await s.get("/api/accounts").expect(401);
-  expect((await s.post("/api/dev/impersonate").send({ userId: ctx.seedResult.userIds.chen })).status).toBe(401);
+  expect((await s.post("/api/dev/impersonate").send({ reason: "Support request (test)", userId: ctx.seedResult.userIds.chen })).status).toBe(401);
   // Still dead on a second look (nothing was re-stamped by the attempts above).
   await s.get("/api/user").expect(401);
 }
@@ -139,7 +141,7 @@ describe("a developer's borrowed session is bound to the developer's password ge
     // S1 enters wu's portal with the developer's CURRENT (soon old) password.
     const { agent: s1 } = await devLogin();
     const { agent: s2 } = await devLogin();
-    const entered = await s1.post("/api/dev/impersonate").send({ userId: wuId });
+    const entered = await s1.post("/api/dev/impersonate").send({ reason: "Support request (test)", userId: wuId });
     expect(entered.status).toBe(200);
     expect(entered.body.id).toBe(wuId);
     expect((await s1.get("/api/user").expect(200)).body.id).toBe(wuId);
@@ -183,7 +185,7 @@ describe("a developer's borrowed session is bound to the developer's password ge
     expect(res.status).toBe(200);
 
     // A portal entered UNDER the new generation still round-trips normally.
-    await fresh.post("/api/dev/impersonate").send({ userId: wuId }).expect(200);
+    await fresh.post("/api/dev/impersonate").send({ reason: "Support request (test)", userId: wuId }).expect(200);
     const freshSock = await connect(cookieOf(fresh));
     expect(await freshSock.first).toBe("CONNECTION_ESTABLISHED");
     const back = await fresh.post("/api/dev/impersonate/stop").send({});
@@ -199,7 +201,7 @@ describe("a developer's borrowed session is bound to the developer's password ge
     const devId = ctx.seedResult.userIds.dev!;
     const { agent: s1 } = await devLogin();
     const { agent: s2 } = await devLogin();
-    const entered = await s1.post("/api/dev/manage-org").send({ orgId: ctx.seedResult.orgId });
+    const entered = await s1.post("/api/dev/manage-org").send({ reason: "Support request (test)", orgId: ctx.seedResult.orgId });
     expect(entered.status).toBe(200);
     expect(entered.body.role).toBe("director");
     await s1.get("/api/patients").expect(200);
@@ -221,7 +223,7 @@ describe("a developer's borrowed session is bound to the developer's password ge
   it("an administrative reset of the developer ends the developer's borrowed sessions", async () => {
     const opId = await makeDeveloper("op.reset");
     const { agent: s1 } = await devLogin("op.reset", DEV_PASSWORD);
-    await s1.post("/api/dev/impersonate").send({ userId: ctx.seedResult.userIds.chen }).expect(200);
+    await s1.post("/api/dev/impersonate").send({ reason: "Support request (test)", userId: ctx.seedResult.userIds.chen }).expect(200);
     await s1.get("/api/patients").expect(200);
     const s1Sock = await connect(cookieOf(s1));
     expect(await s1Sock.first).toBe("CONNECTION_ESTABLISHED");
@@ -242,7 +244,7 @@ describe("a developer's borrowed session is bound to the developer's password ge
     const ownSock = await connect(cookieOf(own));
     expect(await ownSock.first).toBe("CONNECTION_ESTABLISHED");
     const { agent: s1 } = await devLogin("op.leaver", DEV_PASSWORD);
-    await s1.post("/api/dev/manage-org").send({ orgId: ctx.seedResult.orgId }).expect(200);
+    await s1.post("/api/dev/manage-org").send({ reason: "Support request (test)", orgId: ctx.seedResult.orgId }).expect(200);
     await s1.get("/api/patients").expect(200);
     const s1Sock = await connect(cookieOf(s1));
     expect(await s1Sock.first).toBe("CONNECTION_ESTABLISHED");

@@ -70,6 +70,11 @@ async function makeDoomedTenant(code = "DOOMED") {
     roundRobinShiftTypes: ["day", "night"],
     rotationMode: "lowest_census",
     rotationIndex: 0,
+    // A hospital holding clinical records is only ever erased once its
+    // scheduled-deletion grace period is over (owner's console package):
+    // these cascade tests start from that point.
+    deletionScheduledAt: new Date(Date.now() - 8 * 86400_000),
+    deletionDueAt: new Date(Date.now() - 86400_000),
   });
   const user = await ctx.storage.createUser({
     organizationId: org.id,
@@ -269,37 +274,40 @@ describe("A.CON-SHO-9 — developer cross-tenant reads are audited", () => {
 /* ───────────────────────────── SHO-38 ────────────────────────────────────── */
 
 describe("A.CON-SHO-38 — impersonated sessions keep the operator identity", () => {
-  it("attributes PHI and audit rows written while impersonating to the developer", async () => {
+  // Changed by the owner's console package (findings 14 / 118): view-as is
+  // READ-ONLY and the rows it writes name the OPERATOR as the actor and the
+  // viewed person as the subject. These two tests used to expect the borrowed
+  // identity as the actor and a successful write through the portal.
+  it("attributes PHI rows read while viewing as someone to the developer, and refuses writes", async () => {
     const { agent: dev } = await devLogin();
     const devId = ctx.seedResult.userIds.dev!;
     const orgId = ctx.seedResult.orgId;
     const directorId = ctx.seedResult.userIds.director!;
 
-    await dev.post("/api/dev/impersonate").send({ userId: directorId }).expect(200);
+    await dev.post("/api/dev/impersonate").send({ reason: "Support request (test)", userId: directorId }).expect(200);
     // The entry row itself is the developer's own act — no "on behalf of".
     const entry = (await audit(orgId)).find((a) => a.action === "dev.impersonate");
     expect(entry).toBeTruthy();
     expect(entry!.userId).toBe(devId);
     expect(entry!.impersonatorUserId).toBeNull();
 
-    // A PHI read made through the borrowed session.
+    // A PHI read made through the borrowed session: the operator read it,
+    // while viewing as the director.
     await dev.get("/api/patient-board").expect(200);
     const board = (await phi(orgId)).find((r) => r.resource === "patient-board");
     expect(board, "board read not accounted").toBeTruthy();
-    expect(board!.userId).toBe(directorId); // the identity whose rights were used…
-    expect(board!.impersonatorUserId).toBe(devId); // …and the human who really read it
+    expect(board!.userId).toBe(devId);
+    expect(board!.subjectUserId).toBe(directorId);
+    expect(board!.impersonatorUserId).toBe(devId);
 
-    // An audited mutation made through the borrowed session.
+    // A write through the borrowed session is refused and leaves no row.
     const chenH = ctx.seedResult.hospitalistIds.chen!;
-    await dev
+    const refused = await dev
       .patch("/api/hospitalists/" + chenH + "/census")
-      .send({ currentPatientCount: 3, reason: "impersonated correction" })
-      .expect(200);
-    const override = (await audit(orgId)).find((a) => a.action === "hospitalist.census_override");
-    expect(override).toBeTruthy();
-    expect(override!.userId).toBe(directorId);
-    expect(override!.impersonatorUserId).toBe(devId);
-    expect((override!.details as { onBehalfOf?: number }).onBehalfOf).toBe(devId);
+      .send({ currentPatientCount: 3, reason: "impersonated correction" });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toBe("view_only");
+    expect((await audit(orgId)).find((a) => a.action === "hospitalist.census_override")).toBeUndefined();
 
     // Leaving restores the developer; the stop row is the developer's own act.
     await dev.post("/api/dev/impersonate/stop").send({}).expect(200);
@@ -314,22 +322,21 @@ describe("A.CON-SHO-38 — impersonated sessions keep the operator identity", ()
     expect(list!.details ?? {}).not.toHaveProperty("onBehalfOf");
   });
 
-  it("attributes rows written inside a managed-org portal to the developer", async () => {
+  it("a managed-org portal is read-only too; reads name the developer", async () => {
     const { agent: dev } = await devLogin();
     const devId = ctx.seedResult.userIds.dev!;
     const orgId = ctx.seedResult.orgId;
-    const enter = await dev.post("/api/dev/manage-org").send({ orgId }).expect(200);
+    const enter = await dev.post("/api/dev/manage-org").send({ reason: "Support request (test)", orgId }).expect(200);
     expect(enter.body.role).toBe("director");
 
-    await dev
-      .patch("/api/settings/org")
-      .send({ key: "autoReassignOnDecline", value: true })
-      .expect(200);
-    const row = (await audit(orgId)).find((a) => a.action === "settings.org_update");
-    expect(row).toBeTruthy();
-    expect(row!.userId).toBe(enter.body.id);
-    expect(row!.impersonatorUserId).toBe(devId);
-    expect((row!.details as { onBehalfOf?: number }).onBehalfOf).toBe(devId);
+    const refused = await dev.patch("/api/settings/org").send({ key: "autoReassignOnDecline", value: true });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toBe("view_only");
+    await dev.get("/api/patients").expect(200);
+    const read = (await phi(orgId)).find((r) => r.resource === "patients" && r.subjectUserId === enter.body.id);
+    expect(read).toBeTruthy();
+    expect(read!.userId).toBe(devId);
+    await dev.post("/api/dev/impersonate/stop").send({}).expect(200);
 
     // A clinician's ordinary session carries no impersonator.
     const { agent: chen } = await login(ctx.app, { username: "chen" });
@@ -377,7 +384,7 @@ describe("A.CON-SHO-38 — impersonated sessions keep the operator identity", ()
       .expect(201);
     expect(made.body.mustChangePassword).toBe(true);
 
-    const enter = await dev.post("/api/dev/impersonate").send({ userId: made.body.id }).expect(200);
+    const enter = await dev.post("/api/dev/impersonate").send({ reason: "Support request (test)", userId: made.body.id }).expect(200);
     expect(enter.body.mustChangePassword).toBe(true);
     // The borrowed identity is held exactly as its owner would be…
     await dev.get("/api/hospitalists").expect(403, { error: "password_change_required" });
@@ -402,7 +409,7 @@ describe("A.CON-SHO-38 — impersonated sessions keep the operator identity", ()
       .post("/api/dev/users")
       .send({ organizationId: org.id, role: "director", displayName: "RPG Director", username: "rpg.director" })
       .expect(201);
-    const enter = await dev.post("/api/dev/manage-org").send({ orgId: org.id }).expect(200);
+    const enter = await dev.post("/api/dev/manage-org").send({ reason: "Support request (test)", orgId: org.id }).expect(200);
     expect(enter.body.id).toBe(first.body.id);
     expect(enter.body.mustChangePassword).toBe(true);
     await dev.get("/api/settings/org").expect(403, { error: "password_change_required" });
@@ -415,14 +422,14 @@ describe("A.CON-SHO-38 — impersonated sessions keep the operator identity", ()
     await setModule(orgId, MFA_MODULE, true);
     try {
       const { agent: dev } = await devLogin();
-      const enter = await dev.post("/api/dev/impersonate").send({ userId: directorId }).expect(200);
+      const enter = await dev.post("/api/dev/impersonate").send({ reason: "Support request (test)", userId: directorId }).expect(200);
       // The entry answer already says where the borrowed session stands.
       expect(enter.body.mfaEnrollmentRequired).toBe(true);
       await dev.get("/api/hospitalists").expect(403, { error: "mfa_enrollment_required" });
       await leaveAndCheck(dev, orgId, directorId);
 
       // Same through the managed-org door.
-      const managed = await dev.post("/api/dev/manage-org").send({ orgId }).expect(200);
+      const managed = await dev.post("/api/dev/manage-org").send({ reason: "Support request (test)", orgId }).expect(200);
       expect(managed.body.role).toBe("director");
       expect(managed.body.mfaEnrollmentRequired).toBe(true);
       await dev.get("/api/settings/org").expect(403, { error: "mfa_enrollment_required" });
@@ -446,7 +453,7 @@ describe("A.CON-SHO-38 — impersonated sessions keep the operator identity", ()
       // portal: leaving still works, the answer says the developer must now
       // enrol, and the developer's session is held by its OWN gate.
       const { agent: dev } = await devLogin();
-      await dev.post("/api/dev/impersonate").send({ userId: ctx.seedResult.userIds.chen! }).expect(200);
+      await dev.post("/api/dev/impersonate").send({ reason: "Support request (test)", userId: ctx.seedResult.userIds.chen! }).expect(200);
       await setModule(platformId, MFA_MODULE, true);
       const back = await dev.post("/api/dev/impersonate/stop").send({}).expect(200);
       expect(back.body.role).toBe("developer");

@@ -1,3 +1,4 @@
+import { broadcastModulesChange } from "../services/notifications.js";
 import type { Express } from "express";
 import { MODULES, MODULE_IDS } from "@shared/modules";
 import { PLATFORM_ORG_CODE, type Organization } from "@shared/schema";
@@ -144,6 +145,7 @@ async function applyModuleSwitch(
     if (!card.canEnable) return { ok: false, body: notReadyBody(card) };
   }
   const modules = await setModule(org.id, id, enabled, actorId);
+  broadcastModulesChange(org.id);
   await appendAudit({
     organizationId: org.id,
     userId: actorId,

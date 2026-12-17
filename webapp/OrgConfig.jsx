@@ -124,14 +124,14 @@ function OrgConfig({ scope, org }) {
   const fresh = !!(rules && readAt && readAt >= openedAt);
   const readAtText = readAt ? (window.dtFmt && window.dtFmt.stamp ? window.dtFmt.stamp(readAt) : new Date(readAt).toLocaleString()) : null;
   const readLine = !rules ? null
-    : cfg.readError && !fresh ? "Couldn't re-read this organization's settings from the server" + (readAtText ? " — the values below are as of " + readAtText + " and may be out of date. Changes wait until they are re-read." : ".")
-    : !fresh ? "Checking the server for this organization's current settings…" + (readAtText ? " (shown: as of " + readAtText + ")" : "")
+    : cfg.readError && !fresh ? "Couldn't re-read this hospital's settings from the server" + (readAtText ? " — the values below are as of " + readAtText + " and may be out of date. Changes wait until they are re-read." : ".")
+    : !fresh ? "Checking the server for this hospital's current settings…" + (readAtText ? " (shown: as of " + readAtText + ")" : "")
     : "Read from the server at " + readAtText + ". Re-read every minute while this page is open, and after every change.";
 
-  const title = isEnt ? "Platform" : (org ? org.name : "Organization config");
+  const title = isEnt ? "Platform" : (org ? org.name : "Hospital settings");
   const sub = isEnt
-    ? "Operations that span every organization. Each organization's own rules are set on its own page (Organization config); per-organization feature switches are under Feature modules on the Organizations page."
-    : "This organization's own settings, as the server holds them. Changes apply to this organization only.";
+    ? "Operations that span every hospital. Each hospital's own rules are set on its own page (Hospital settings); per-hospital feature switches are under the Features tab of each hospital."
+    : "This hospital's own settings, as the server holds them. Changes apply to this hospital only.";
 
   const TABS = isEnt
     ? [["security", "Security", "lock"], ["modules", "Modules", "toggle-right"], ["broadcast", "Broadcast", "megaphone"], ["integrations", "Integrations", "plug"], ["compliance", "Compliance", "shield-check"]]
@@ -139,7 +139,7 @@ function OrgConfig({ scope, org }) {
 
   const signOutAll = () => {
     if (signingOut) return;
-    if (!window.confirm("Sign every other session on every organization out now? Everyone else must sign in again; your own session stays open.")) return;
+    if (!window.confirm("Sign every other session on every hospital out now? Everyone else must sign in again; your own session stays open.")) return;
     setSigningOut(true);
     Promise.resolve(a.revokeAllSessions()).finally(() => setSigningOut(false));
   };
@@ -154,9 +154,9 @@ function OrgConfig({ scope, org }) {
         </span>
         <div style={{ flex: "1 1 180px", minWidth: 0 }}>
           <h2 style={{ fontSize: 19, fontWeight: 800, margin: 0, letterSpacing: "-.01em" }}>{title}</h2>
-          <div style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>{isEnt ? "Every organization" : <span className="ds-mono">{org ? org.code : ""}</span>}</div>
+          <div style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>{isEnt ? "Every hospital" : <span className="ds-mono">{org ? org.code : ""}</span>}</div>
         </div>
-        {!isEnt && org && <Button size="sm" icon="log-in" onClick={() => a.manageOrg(scope)}>Manage full portal</Button>}
+        {!isEnt && org && <Button size="sm" icon="eye" onClick={() => a.manageOrg(org || scope)}>View as director (read-only)</Button>}
       </div>
       <div style={{ fontSize: 13, color: "var(--muted-foreground)", lineHeight: 1.5, marginBottom: 16, maxWidth: 720 }}>{sub}</div>
 
@@ -166,7 +166,7 @@ function OrgConfig({ scope, org }) {
           <span>Organization</span>
           <select aria-label="Organization" data-org-picker value={org ? org.code : ""} onChange={(e) => a.selectOrg(e.target.value)}
             style={{ height: 44, padding: "0 10px", border: "1px solid var(--input)", borderRadius: "var(--radius-md)", fontSize: 16, fontFamily: "inherit", background: "var(--card)", color: "var(--foreground)", minWidth: 220, maxWidth: "100%" }}>
-            {!org && <option value="">Choose an organization…</option>}
+            {!org && <option value="">Choose a hospital…</option>}
             {tenants.map((o) => <option key={o.code} value={o.code}>{o.name} ({o.code})</option>)}
           </select>
           <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>{tenants.length} organization{tenants.length === 1 ? "" : "s"}</span>
@@ -189,7 +189,7 @@ function OrgConfig({ scope, org }) {
       {tab === "rules" && !isEnt && (
         <Card style={{ padding: 0, overflow: "hidden" }}>
           <div style={{ padding: "12px 16px", fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--muted-foreground)" }}>Assignment &amp; routing</div>
-          {!rules && <div style={{ padding: "14px 16px", borderTop: "1px solid var(--border)", fontSize: 13, color: "var(--muted-foreground)" }}>{cfg && cfg.readError ? "Couldn't read this organization's settings from the server." : "Loading this organization's settings…"}</div>}
+          {!rules && <div style={{ padding: "14px 16px", borderTop: "1px solid var(--border)", fontSize: 13, color: "var(--muted-foreground)" }}>{cfg && cfg.readError ? "Couldn't read this hospital's settings from the server." : "Loading this hospital's settings…"}</div>}
           {rules && <div data-rules-read={fresh ? "fresh" : cfg.readError ? "error" : "checking"} style={{ display: "flex", alignItems: "flex-start", gap: 8, flexWrap: "wrap", padding: "10px 16px", borderTop: "1px solid var(--border)", fontSize: 12, color: cfg.readError && !fresh ? "var(--status-rejected)" : "var(--muted-foreground)", lineHeight: 1.45 }}>
             <span style={{ flex: "1 1 200px", minWidth: 0 }}>{readLine}</span>
             {a.loadOrgRules && <Button size="sm" variant="outline" icon="refresh-cw" onClick={() => a.loadOrgRules(scope, { fresh: true })}>Refresh</Button>}
@@ -220,7 +220,7 @@ function OrgConfig({ scope, org }) {
         <Card style={{ padding: 0, overflow: "hidden" }}>
           <div style={{ padding: "12px 16px", fontSize: 12, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--muted-foreground)" }}>Sessions</div>
           <RuleRow icon="log-out" title="Sign out all"
-            desc="Ends every other session on every organization now: open browsers and phones must sign in again (other server instances follow within seconds). Your own session stays open. Recorded in the audit trail."
+            desc="Ends every other session on every hospital now: open browsers and phones must sign in again (other server instances follow within seconds). Your own session stays open. Recorded in the audit trail."
             control={<Button size="sm" variant="outline" icon="power" onClick={signOutAll}>{signingOut ? "Signing out…" : "Sign out all"}</Button>} />
         </Card>
       )}
@@ -229,7 +229,7 @@ function OrgConfig({ scope, org }) {
       {tab === "integrations" && !isEnt && typeof IntegrationsPanel === "function" && (
         org && org.id != null
           ? <IntegrationsPanel orgId={org.id} />
-          : <Card style={{ padding: 18, fontSize: 13, color: "var(--muted-foreground)" }}>Pick an organization first.</Card>
+          : <Card style={{ padding: 18, fontSize: 13, color: "var(--muted-foreground)" }}>Pick a hospital first.</Card>
       )}
 
       {tab === "security" && !isEnt && typeof OrgSecurityPanel === "function" && <OrgSecurityPanel org={org} />}
@@ -240,8 +240,8 @@ function OrgConfig({ scope, org }) {
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", lineHeight: 1.45 }}>
             {isEnt
-              ? "Operator actions filed in the platform organization: cross-tenant lists, sign-ins, sign-out-all, tenant deletions, platform notices. An action on one organization is filed in that organization's own trail (Organization config → Compliance)."
-              : "Everything recorded for this organization, including every developer read and change."}
+              ? "Operator actions filed in DocTurn's own trail: lists across hospitals, sign-ins, sign-out-all, hospital deletions, platform notices. An action on one hospital is filed in that hospital's own trail (Hospital settings → Compliance)."
+              : "Everything recorded for this hospital, including every DocTurn read and change."}
           </div>
           {typeof OperatorAuditPanel === "function" && (isEnt
             ? (st.platformOrg ? <OperatorAuditPanel org={st.platformOrg} own /> : <Card style={{ padding: 18, fontSize: 13, color: "var(--muted-foreground)" }}>Loading…</Card>)

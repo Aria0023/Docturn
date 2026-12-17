@@ -13,6 +13,8 @@ import { broadcastRotationChange } from "../services/notifications.js";
 import { syncRotationAfterRoleChange } from "../services/provisioning.js";
 import { signOutEverywhere } from "./session-policy.js";
 import { storage } from "../storage.js";
+import { operatorRoleOf } from "@shared/operator-roles";
+import { activeOwnerCount } from "./owner-console.js";
 
 /**
  * Workforce account lifecycle — the administrative half of HIPAA
@@ -147,6 +149,10 @@ export function registerAccountRoutes(app: Express) {
     const me = currentUser(req);
     const target = await reachableTarget(req, res);
     if (!target) return;
+    // The platform always keeps an Owner who can sign in.
+    if (!target.disabledAt && operatorRoleOf(target) === "owner" && (await activeOwnerCount()) <= 1) {
+      return res.status(409).json({ error: "last_owner", message: "This is the only active Owner. Make someone else an Owner first." });
+    }
     if (!target.disabledAt) {
       await storage().updateUser(target.id, { disabledAt: new Date() });
       // Sessions that exist now must not come back to life on reactivation

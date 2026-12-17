@@ -340,7 +340,7 @@ describe("Developer: Sign out all really ends every other session", () => {
     const { agent: dev } = await devLogin();
     await dev.post("/api/dev/sessions/revoke-all").send({}).expect(200);
     const { agent: fresh } = await devLogin();
-    await fresh.post("/api/dev/manage-org").send({ orgId: ctx.seedResult.orgId }).expect(200);
+    await fresh.post("/api/dev/manage-org").send({ reason: "Support request (test)", orgId: ctx.seedResult.orgId }).expect(200);
     const inPortal = await fresh.get("/api/user").expect(200);
     expect(inPortal.body.role).toBe("director");
     await fresh.post("/api/dev/impersonate/stop").send({}).expect(200);
@@ -349,7 +349,7 @@ describe("Developer: Sign out all really ends every other session", () => {
 
   it("a portal opened BEFORE a Sign out all is ended by it", async () => {
     const { agent: other } = await devLogin();
-    await other.post("/api/dev/manage-org").send({ orgId: ctx.seedResult.orgId }).expect(200);
+    await other.post("/api/dev/manage-org").send({ reason: "Support request (test)", orgId: ctx.seedResult.orgId }).expect(200);
     await other.get("/api/user").expect(200);
     const { agent: dev } = await devLogin();
     await dev.post("/api/dev/sessions/revoke-all").send({}).expect(200);

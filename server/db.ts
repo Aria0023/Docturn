@@ -286,6 +286,10 @@ CREATE TABLE IF NOT EXISTS organizations (
 );
 ALTER TABLE organizations ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMP;
 ALTER TABLE organizations ADD COLUMN IF NOT EXISTS suspended_reason TEXT;
+-- Scheduled deletion with a grace period (owner's console, Danger zone).
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS deletion_scheduled_at TIMESTAMP;
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS deletion_due_at TIMESTAMP;
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS deletion_requested_by INTEGER;
 
 CREATE TABLE IF NOT EXISTS users (
   id SERIAL PRIMARY KEY,
@@ -309,6 +313,11 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMP;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP;
 -- "Sign out everywhere" (E2): every session issued before this stops resolving.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS sessions_revoked_at TIMESTAMP;
+-- Operator roles (shared/operator-roles.ts). Every operator that existed
+-- before roles keeps the power it had: Owner. Accounts created since always
+-- carry a role, so this only ever touches those older rows.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS operator_role TEXT;
+UPDATE users SET operator_role = 'owner' WHERE role = 'developer' AND operator_role IS NULL;
 
 CREATE TABLE IF NOT EXISTS hospitalists (
   id SERIAL PRIMARY KEY,
@@ -501,6 +510,9 @@ ALTER TABLE phi_access_logs ADD COLUMN IF NOT EXISTS patient_id INTEGER;
 -- ordinary session; no FK so it outlives the operator account).
 ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS impersonator_user_id INTEGER;
 ALTER TABLE phi_access_logs ADD COLUMN IF NOT EXISTS impersonator_user_id INTEGER;
+-- Read-only view-as: the person whose screens the operator was viewing.
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS subject_user_id INTEGER;
+ALTER TABLE phi_access_logs ADD COLUMN IF NOT EXISTS subject_user_id INTEGER;
 
 -- Six-year compliance archive: audit / PHI-access / security rows copied out of
 -- a tenant before it is deleted, denormalized and WITHOUT foreign keys so they
@@ -931,6 +943,11 @@ CREATE TABLE IF NOT EXISTS job_leases (
   lease_until TIMESTAMP NOT NULL,
   updated_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+-- Job outcomes for the owner's "Needs attention" (server/services/job-health.ts).
+ALTER TABLE job_leases ADD COLUMN IF NOT EXISTS last_success_at TIMESTAMP;
+ALTER TABLE job_leases ADD COLUMN IF NOT EXISTS last_failure_at TIMESTAMP;
+ALTER TABLE job_leases ADD COLUMN IF NOT EXISTS failures_since_success INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE job_leases ADD COLUMN IF NOT EXISTS total_failures INTEGER NOT NULL DEFAULT 0;
 
 -- Per-org OIDC SSO connection: secrets as one AES-256-GCM ciphertext under
 -- INTEGRATION_KEY; issuer / client_id / role_mapping are non-secret.

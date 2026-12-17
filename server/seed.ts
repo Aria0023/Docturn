@@ -642,6 +642,8 @@ export async function ensurePlatform(storage: DatabaseStorage): Promise<boolean>
     credential: null as never,
     phone: null,
     twoFactorEnabled: false,
+    // The platform's first account is its Owner (shared/operator-roles.ts).
+    operatorRole: "owner",
   });
   changed = true;
   if (envPassword) {

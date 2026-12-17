@@ -336,7 +336,13 @@ describe("the hospital's own view and download", () => {
 });
 
 describe("tenant delete keeps the invoices and drops the seat history", () => {
-  it("a tenant with an issued or paid invoice cannot be deleted; once voided, the invoice is archived and the rest goes", async () => {
+  // Changed by the owner's console package (findings 123 / 73): a hospital
+  // that has been invoiced CAN be deleted — through the scheduled deletion
+  // (7-day grace period) — and its invoices, issued ones included, are kept
+  // in the archive with the hospital's code. The immediate path is refused
+  // for a hospital with clinical records. (This test used to assert that an
+  // issued invoice blocks deletion for good.)
+  it("an invoiced hospital is deleted after its grace period; the issued invoice is archived and the rest goes", async () => {
     const { dev } = await onContract(10);
     await seedSnapshots({ "2026-03-02": 12 });
     const inv = (
@@ -346,19 +352,14 @@ describe("tenant delete keeps the invoices and drops the seat history", () => {
 
     const orgId = ctx.seedResult.orgId;
     const confirmName = (await ctx.storage.getOrganization(orgId))!.name;
-    const del = () => dev.delete(`/api/dev/organizations/${orgId}?force=true`).send({ confirmName });
-
-    // A live financial record holds the tenant (server/routes/dev.ts): the
-    // operator suspends such a tenant instead of deleting it.
-    const refused = await del();
+    const refused = await dev.delete(`/api/dev/organizations/${orgId}?force=true`).send({ confirmName });
     expect(refused.status).toBe(409);
-    expect(refused.body).toEqual({ error: "org_has_invoices", invoices: 1 });
-    expect(await ctx.storage.getOrganization(orgId)).toBeTruthy();
+    expect(refused.body.error).toBe("schedule_deletion_instead");
     expect(await ctx.storage.listOrgInvoices(orgId, 10)).toHaveLength(1);
-    expect(await ctx.storage.getOrgContract(orgId)).toBeTruthy();
 
-    await dev.post(`/api/dev/billing/invoices/${inv.id}/void`).send({ reason: "raised in error" }).expect(200);
-    await del().expect(204);
+    await dev.post(`/api/dev/organizations/${orgId}/schedule-deletion`).send({ confirmCode: "ISPN" }).expect(200);
+    const { runHospitalDeletionSweep } = await import("../server/services/hospital-deletion.js");
+    expect((await runHospitalDeletionSweep(new Date(Date.now() + 8 * 86400_000))).erased).toBe(1);
 
     expect(await ctx.storage.getOrganization(orgId)).toBeUndefined();
     expect(await ctx.storage.listOrgInvoices(orgId, 10)).toEqual([]);
@@ -368,7 +369,7 @@ describe("tenant delete keeps the invoices and drops the seat history", () => {
     const retained = await ctx.storage.listRetainedInvoices(orgId);
     expect(retained, "a financial record must outlive the tenant").toHaveLength(1);
     expect(retained[0]!.number).toBe(inv.number);
-    expect(retained[0]!.status).toBe("void");
+    expect(retained[0]!.status).toBe("issued");
     expect(retained[0]!.organizationCode).toBe("ISPN");
   });
 });

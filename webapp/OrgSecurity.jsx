@@ -9,7 +9,7 @@
    - OrgSecurityPanel   Organization config → Security (the selected hospital):
        session policy, MFA requirement, password policy, network restriction,
        single sign-on, SCIM tokens, message retention, the EHR feed token and
-       "Sign everyone out of this organization". The operator's paths are
+       "Sign everyone out of this hospital". The operator's paths are
        /api/dev/org/… and /api/org/security?orgId= (server/org-target.ts):
        the hospital's own module decides, and each change is filed in the
        hospital's audit trail naming the operator.
@@ -164,7 +164,7 @@ function OsecCore({ orgId }) {
     setDays(r.data.retention.days || 0);
   }, [r.data]);
   if (r.error) return <Card style={{ padding: 16, fontSize: 13, color: "var(--destructive)" }}>{r.error}</Card>;
-  if (!r.data || !pw) return <Card style={{ padding: 16, fontSize: 13, color: "var(--muted-foreground)" }}>Reading this organization's security settings…</Card>;
+  if (!r.data || !pw) return <Card style={{ padding: 16, fontSize: 13, color: "var(--muted-foreground)" }}>Reading this hospital's security settings…</Card>;
   const d = r.data;
   const L = d.passwordLimits;
   const put = (key, body, okText) => {
@@ -177,8 +177,8 @@ function OsecCore({ orgId }) {
     (res) => "Saved. New passwords must now: " + res.passwordDescription.replace(/^Use /, "use "));
   const saveIps = () => {
     const list = ips.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
-    if (list.length && !window.confirm("Restrict this organization to " + list.length + " network" + (list.length === 1 ? "" : "s") + "? Anyone signed in from another address is refused on their next request.")) return;
-    put("network", { ipAllowList: list }, (res) => res.ipAllowList.length ? "Saved. Only " + res.ipAllowList.length + " network" + (res.ipAllowList.length === 1 ? "" : "s") + " may use this organization now." : "Saved. No network restriction.");
+    if (list.length && !window.confirm("Restrict this hospital to " + list.length + " network" + (list.length === 1 ? "" : "s") + "? Anyone signed in from another address is refused on their next request.")) return;
+    put("network", { ipAllowList: list }, (res) => res.ipAllowList.length ? "Saved. Only " + res.ipAllowList.length + " network" + (res.ipAllowList.length === 1 ? "" : "s") + " may use this hospital now." : "Saved. No network restriction.");
   };
   const saveRetention = () => {
     note("retention", null, null);
@@ -190,9 +190,9 @@ function OsecCore({ orgId }) {
     <React.Fragment>
       <OsecCard id="mfa" icon="shield-check" title="Two-factor sign-in (MFA)" note={notes.mfa}
         desc="Who must enrol a second factor before they can use the app. A person in scope who has not enrolled can sign in, but only to enrol.">
-        <OsecRow label="Required for" hint={d.mfa.value === "off" ? "Off: nobody is required to enrol." : d.mfa.value === "everyone" ? "Every account in this organization." : "Directors, ER directors and developers."}>
+        <OsecRow label="Required for" hint={d.mfa.value === "off" ? "Off: nobody is required to enrol." : d.mfa.value === "everyone" ? "Every account in this hospital." : "Directors, ER directors and developers."}>
           <select aria-label="MFA requirement" data-sec-input="mfa" value={d.mfa.value} style={OSEC_INPUT}
-            onChange={(e) => { const v = e.target.value; put("mfa", { mfa: v }, v === "off" ? "Saved. MFA is no longer required here." : v === "everyone" ? "Saved. Everyone in this organization must enrol MFA." : "Saved. Privileged roles must enrol MFA."); }}>
+            onChange={(e) => { const v = e.target.value; put("mfa", { mfa: v }, v === "off" ? "Saved. MFA is no longer required here." : v === "everyone" ? "Saved. Everyone in this hospital must enrol MFA." : "Saved. Privileged roles must enrol MFA."); }}>
             <option value="off">Nobody (off)</option>
             <option value="privileged">Privileged roles</option>
             <option value="everyone">Everyone</option>
@@ -218,7 +218,7 @@ function OsecCore({ orgId }) {
       </OsecCard>
 
       <OsecCard id="network" icon="network" title="Network restriction" note={notes.network}
-        desc="Optional. When set, this organization's accounts can sign in and work only from these networks (IPv4 or IPv6 CIDR blocks, one per line). Empty = no restriction. Your own operator portal into the organization is exempt.">
+        desc="Optional. When set, this hospital's accounts can sign in and work only from these networks (IPv4 or IPv6 CIDR blocks, one per line). Empty = no restriction. Your own operator portal into the hospital is exempt.">
         <textarea aria-label="Allowed networks" data-sec-input="ipAllowList" value={ips} onChange={(e) => setIps(e.target.value)} rows={4} placeholder={"203.0.113.0/24\n2001:db8::/32"}
           style={{ width: "100%", boxSizing: "border-box", padding: 10, border: "1px solid var(--input)", borderRadius: "var(--radius-md)", fontSize: 14, fontFamily: "var(--font-mono, monospace)", background: "var(--card)", color: "var(--foreground)" }} />
         <div style={{ fontSize: 12, color: "var(--muted-foreground)", margin: "6px 0 8px" }}>
@@ -229,7 +229,7 @@ function OsecCore({ orgId }) {
 
       <OsecCard id="retention" icon="trash-2" title="Message retention" note={notes.retention}
         desc="Messages (and their attachment files) older than this many days are permanently deleted by the hourly sweep. 0 keeps them indefinitely.">
-        {!d.retention.moduleOn && <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", marginBottom: 6 }}>The “Message retention purge” module is off for this organization: nothing is deleted, and a new window is refused until it is switched on.</div>}
+        {!d.retention.moduleOn && <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", marginBottom: 6 }}>The “Message retention purge” module is off for this hospital: nothing is deleted, and a new window is refused until it is switched on.</div>}
         <OsecRow label="Keep messages for" hint={d.retention.enforced ? "In force: " + d.retention.days + " days." : d.retention.days ? d.retention.days + " days stored, not enforced." : "In force: kept indefinitely."}>
           <OsecNum name="retentionDays" label="Message retention in days" value={days} min={0} max={3650} onChange={setDays} /><span style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>days</span>
         </OsecRow>
@@ -253,7 +253,7 @@ function OsecSso({ orgId }) {
     const body = { issuer: form.issuer, clientId: form.clientId, ssoRequired: form.ssoRequired, enabled: form.enabled };
     if (form.clientSecret) body.clientSecret = form.clientSecret;
     osecCall("PUT", "/api/dev/org/sso?orgId=" + orgId, body)
-      .then(() => { setNote({ tone: "ok", text: "Connection saved" + (form.ssoRequired ? " — passwords are now refused for this organization's staff." : ".") }); r.reload(); })
+      .then(() => { setNote({ tone: "ok", text: "Connection saved" + (form.ssoRequired ? " — passwords are now refused for this hospital's staff." : ".") }); r.reload(); })
       .catch((e) => setNote({ tone: "bad", text: osecWhy(e) }));
   };
   const test = () => {
@@ -263,7 +263,7 @@ function OsecSso({ orgId }) {
       .catch((e) => setNote({ tone: "bad", text: e && e.status === 404 ? "Save a connection first — there is nothing to test." : osecWhy(e) }));
   };
   const remove = () => {
-    if (!window.confirm("Remove this organization's single sign-on connection? People sign in with their DocTurn passwords again.")) return;
+    if (!window.confirm("Remove this hospital's single sign-on connection? People sign in with their DocTurn passwords again.")) return;
     osecCall("DELETE", "/api/dev/org/sso?orgId=" + orgId)
       .then(() => { setNote({ tone: "ok", text: "Connection removed." }); r.reload(); })
       .catch((e) => setNote({ tone: "bad", text: osecWhy(e) }));
@@ -289,7 +289,7 @@ function OsecSso({ orgId }) {
         {field("clientId", "Client ID")}
         {field("clientSecret", r.data.configured ? "Client secret (leave empty to keep the stored one)" : "Client secret", "password")}
         <OsecRow label="Connection enabled"><input type="checkbox" aria-label="Connection enabled" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} style={{ width: 22, height: 22 }} /></OsecRow>
-        <OsecRow label="Require single sign-on" hint="Password sign-in is refused for this organization's staff (the operator's portal still works, audited)."><input type="checkbox" aria-label="Require single sign-on" checked={form.ssoRequired} onChange={(e) => set("ssoRequired", e.target.checked)} style={{ width: 22, height: 22 }} /></OsecRow>
+        <OsecRow label="Require single sign-on" hint="Password sign-in is refused for this hospital's staff (the operator's portal still works, audited)."><input type="checkbox" aria-label="Require single sign-on" checked={form.ssoRequired} onChange={(e) => set("ssoRequired", e.target.checked)} style={{ width: 22, height: 22 }} /></OsecRow>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
           <Button size="sm" icon="check" onClick={save}>Save connection</Button>
           <Button size="sm" variant="outline" icon="plug-zap" onClick={test}>Test connection</Button>
@@ -377,7 +377,7 @@ function OsecAdt({ orgId }) {
   };
   return (
     <OsecCard id="adt" icon="activity" title="EHR admission feed token" note={note}
-      desc="The bearer token the hospital's interface engine uses to post HL7 ADT messages. One token per organization; generating a new one replaces it.">
+      desc="The bearer token the hospital's interface engine uses to post HL7 ADT messages. One token per hospital; generating a new one replaces it.">
       {r.loading && !r.data && !r.off && <div style={{ fontSize: 13, color: "var(--muted-foreground)" }}>Reading from the server…</div>}
       {r.error && <div style={{ fontSize: 13, color: "var(--destructive)" }}>{r.error}</div>}
       {r.off && <OsecModuleOff orgId={orgId} module={r.off} onChanged={r.reload} />}
@@ -401,23 +401,26 @@ function OsecSignOut({ org }) {
   React.useEffect(() => { setNote(null); }, [org.id]);
   const go = () => {
     if (busy) return;
-    if (!window.confirm("Sign everyone in " + org.name + " out now? Every session of every account in this organization ends; they can sign in again straight away.")) return;
+    if (!window.confirm("Sign everyone in " + org.name + " out now? Every phone and browser signed in there must sign in again; they can do so straight away.")) return;
     setBusy(true); setNote(null);
     osecCall("POST", "/api/dev/organizations/" + org.id + "/sessions/revoke-all", {})
-      .then((d) => setNote({ tone: "ok", text: "Done. " + d.accounts + " account" + (d.accounts === 1 ? "" : "s") + " signed out (" + d.sessionsEnded + " open session" + (d.sessionsEnded === 1 ? "" : "s") + " ended). Recorded in this organization's audit trail." }))
+      // Every session issued before now has ended (the server's per-account
+      // cut-off), whether or not this server kept a count of open ones — so
+      // the note says that, not a session count that can read 0 (finding 29).
+      .then((d) => setNote({ tone: "ok", text: "Done. All " + d.accounts + " account" + (d.accounts === 1 ? "" : "s") + " in " + org.name + " are signed out; every phone and browser that was signed in must sign in again. Recorded in the hospital's audit trail." }))
       .catch((e) => setNote({ tone: "bad", text: "Nobody was signed out. " + osecWhy(e) }))
       .finally(() => setBusy(false));
   };
   return (
-    <OsecCard id="signout" icon="log-out" title="Sign everyone out of this organization" note={note}
-      desc="Ends every session of every account in this organization now — open browsers and phones must sign in again. Other organizations are not affected.">
+    <OsecCard id="signout" icon="log-out" title="Sign everyone out of this hospital" note={note}
+      desc="Ends every session of every account in this hospital now. Open browsers and phones must sign in again. Other hospitals are not affected.">
       <Button size="sm" variant="outline" icon="power" disabled={busy} onClick={go}>{busy ? "Signing out…" : "Sign everyone out"}</Button>
     </OsecCard>
   );
 }
 
 function OrgSecurityPanel({ org }) {
-  if (!org || org.id == null) return <Card style={{ padding: 18, fontSize: 13, color: "var(--muted-foreground)" }}>Pick an organization first.</Card>;
+  if (!org || org.id == null) return <Card style={{ padding: 18, fontSize: 13, color: "var(--muted-foreground)" }}>Pick a hospital first.</Card>;
   return (
     <div data-org-security={org.code} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <OsecSessionPolicy orgId={org.id} />
@@ -439,11 +442,11 @@ function PlatformModulesPanel() {
   const load = () => osecCall("GET", "/api/dev/modules-all").then((d) => { setData(d); setError(null); }).catch((e) => setError(osecWhy(e)));
   React.useEffect(() => { load(); }, []);
   if (error) return <Card style={{ padding: 18, fontSize: 13, color: "var(--destructive)" }}>{error}</Card>;
-  if (!data) return <Card style={{ padding: 18, fontSize: 13, color: "var(--muted-foreground)" }}>Reading every organization's modules…</Card>;
+  if (!data) return <Card style={{ padding: 18, fontSize: 13, color: "var(--muted-foreground)" }}>Reading every hospital's modules…</Card>;
   const n = data.organizations.length;
   const apply = (m, enabled) => {
     if (busy) return;
-    if (!window.confirm((enabled ? "Switch ON “" : "Switch OFF “") + m.label + "” for all " + n + " organization" + (n === 1 ? "" : "s") + "? Each one is changed and audited separately; an organization where the rule refuses it is skipped and listed.")) return;
+    if (!window.confirm((enabled ? "Switch ON “" : "Switch OFF “") + m.label + "” for all " + n + " hospital" + (n === 1 ? "" : "s") + "? Each one is changed and audited separately; a hospital where the rule refuses it is skipped and listed.")) return;
     setBusy(m.id); setResult(null);
     osecCall("POST", "/api/dev/modules-all", { id: m.id, enabled: enabled })
       .then((d) => { setResult(Object.assign({ label: m.label }, d)); return load(); })
@@ -478,8 +481,8 @@ function PlatformModulesPanel() {
                   <div data-module-all-count style={{ fontSize: 12, color: "var(--muted-foreground)" }}>On in {on} of {n} organization{n === 1 ? "" : "s"}</div>
                 </div>
                 <div style={{ display: "flex", gap: 6, flex: "none" }}>
-                  <Button size="sm" variant="outline" disabled={busy === m.id || n === 0} aria-label={"Switch " + m.label + " on for all organizations"} onClick={() => apply(m, true)}>On for all</Button>
-                  <Button size="sm" variant="outline" disabled={busy === m.id || n === 0} aria-label={"Switch " + m.label + " off for all organizations"} onClick={() => apply(m, false)}>Off for all</Button>
+                  <Button size="sm" variant="outline" disabled={busy === m.id || n === 0} aria-label={"Switch " + m.label + " on for all hospitals"} onClick={() => apply(m, true)}>On for all</Button>
+                  <Button size="sm" variant="outline" disabled={busy === m.id || n === 0} aria-label={"Switch " + m.label + " off for all hospitals"} onClick={() => apply(m, false)}>Off for all</Button>
                 </div>
               </div>
             );
@@ -503,7 +506,7 @@ function PlatformBroadcastPanel() {
   const chosen = all ? orgs : orgs.filter((o) => picked[o.id]);
   const send = () => {
     if (busy || !message.trim() || chosen.length === 0) return;
-    if (!window.confirm("Send this notice to " + (all ? "all " : "") + chosen.length + " organization" + (chosen.length === 1 ? "" : "s") + "? Every signed-in person there sees it" + (severity === "info" ? "." : " and must acknowledge it.") + " It cannot be recalled.")) return;
+    if (!window.confirm("Send this notice to " + (all ? "all " : "") + chosen.length + " hospital" + (chosen.length === 1 ? "" : "s") + "? Every signed-in person there sees it" + (severity === "info" ? "." : " and must acknowledge it.") + " It cannot be recalled.")) return;
     setBusy(true); setResult(null);
     osecCall("POST", "/api/dev/broadcasts", { message: message.trim(), severity: severity, orgIds: all ? "all" : chosen.map((o) => o.id) })
       .then((d) => { setResult(d); setMessage(""); })
@@ -528,8 +531,8 @@ function PlatformBroadcastPanel() {
         </OsecRow>
         <OsecRow label="Send to" hint={all ? "Every hospital (" + orgs.length + ")." : chosen.length + " of " + orgs.length + " chosen."}>
           <select aria-label="Send to" data-broadcast-input="scope" value={all ? "all" : "some"} onChange={(e) => setAll(e.target.value === "all")} style={OSEC_INPUT}>
-            <option value="all">All organizations</option>
-            <option value="some">Chosen organizations</option>
+            <option value="all">All hospitals</option>
+            <option value="some">Chosen hospitals</option>
           </select>
         </OsecRow>
         {!all && <div style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "4px 0 8px" }}>
@@ -539,12 +542,12 @@ function PlatformBroadcastPanel() {
             </label>
           ))}
         </div>}
-        <Button size="sm" icon="megaphone" disabled={busy || !message.trim() || chosen.length === 0} onClick={send}>{busy ? "Sending…" : "Send to " + chosen.length + " organization" + (chosen.length === 1 ? "" : "s")}</Button>
+        <Button size="sm" icon="megaphone" disabled={busy || !message.trim() || chosen.length === 0} onClick={send}>{busy ? "Sending…" : "Send to " + chosen.length + " hospital" + (chosen.length === 1 ? "" : "s")}</Button>
       </Card>
       {result && <Card style={{ padding: 14 }}>
         <div data-broadcast-result role="status" style={{ fontSize: 13, lineHeight: 1.5 }}>
           {result.error ? <span style={{ color: "var(--destructive)", fontWeight: 600 }}>Nothing was sent. {result.error}</span> : <React.Fragment>
-            <strong>Sent to {result.sent.length} organization{result.sent.length === 1 ? "" : "s"} ({result.recipients} recipient{result.recipients === 1 ? "" : "s"}).</strong>
+            <strong>Sent to {result.sent.length} hospital{result.sent.length === 1 ? "" : "s"} ({result.recipients} recipient{result.recipients === 1 ? "" : "s"}).</strong>
             {result.sent.length > 0 && <div style={{ color: "var(--muted-foreground)" }}>{result.sent.map((s) => s.code + " · " + s.recipients).join(", ")}</div>}
             {result.skipped.length > 0 && <div data-broadcast-skipped style={{ marginTop: 6, color: "var(--destructive)" }}>Not sent to: {result.skipped.map((s) => s.code + " (" + (s.reason === "module_disabled" ? "broadcasts switched off" : s.reason) + ")").join(", ")}.</div>}
           </React.Fragment>}
@@ -580,7 +583,7 @@ function OperatorAuditPanel({ org, own }) {
     return () => { alive = false; };
   }, [orgId, trail, applied]);
   React.useEffect(() => { setExportNote(null); }, [orgId, trail]);
-  if (orgId == null) return <Card style={{ padding: 18, fontSize: 13, color: "var(--muted-foreground)" }}>Pick an organization first.</Card>;
+  if (orgId == null) return <Card style={{ padding: 18, fontSize: 13, color: "var(--muted-foreground)" }}>Pick a hospital first.</Card>;
   const more = () => {
     if (!state.next || state.loading) return;
     setState((s) => Object.assign({}, s, { loading: true }));
@@ -599,7 +602,7 @@ function OperatorAuditPanel({ org, own }) {
     if (ranged && applied.to) path += "&to=" + encodeURIComponent(applied.to);
     window.DT.actions.secDownload(path, "docturn-" + trail + "-" + org.code + ".csv")
       .then((d) => setExportNote({ tone: "ok", text: "Exported " + d.rows + " row" + (d.rows === 1 ? "" : "s") + " to " + d.name + (ranged ? " (the date range above; the other filters do not apply to the file)." : " (the whole trail; times in UTC).") }))
-      .catch((e) => setExportNote({ tone: "bad", text: osecModuleOff(e) || (e && e.message === "module_disabled") ? "The “Audit export” module is switched off for this organization. Switch it on (Organizations → Feature modules) to export its trail." : "Nothing was downloaded. " + osecWhy(e) }));
+      .catch((e) => setExportNote({ tone: "bad", text: osecModuleOff(e) || (e && e.message === "module_disabled") ? "The “Audit export” module is switched off for this hospital. Switch it on (Hospitals → Feature modules) to export its trail." : "Nothing was downloaded. " + osecWhy(e) }));
   };
   const users = (st.devUsers || []).filter((u) => u.org === org.code || u.role === "developer");
   const setF = (k, v) => setFilters((f) => Object.assign({}, f, { [k]: v }));

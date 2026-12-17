@@ -19,7 +19,7 @@ function DemoAccess() {
     if (!label.trim()) { setError("Say who the link is for."); return; }
     setBusy(true); setError("");
     act.create(label.trim(), Number(days)).then((r) => { setMade({ label: r.invite.label, link: window.location.origin + r.path, expiresAt: r.invite.expiresAt }); setLabel(""); load(); })
-      .catch((e) => setError(String(e && e.message) === "demo_gate_off" ? "The gate is off, so there is nothing for a link to open. Set DEMO_ACCESS_KEY on the server first." : "The server did not create the link.")).then(() => setBusy(false));
+      .catch((e) => setError(String(e && e.message) === "demo_gate_off" ? "The gate is off, so there is nothing for a link to open. Set the demo access key first (Settings, Hosting settings)." : "The server did not create the link.")).then(() => setBusy(false));
   };
   const revoke = (i) => { if (window.confirm("Revoke the link for " + i.label + "? It stops working within 20 seconds.")) act.revoke(i.id).then(load).catch(() => setError("The server did not revoke that link.")); };
   const copy = () => { try { navigator.clipboard.writeText(made.link); window.DT.set((s) => { s.__toast = { tone: "accepted", title: "Link copied", msg: made.label }; return s; }); } catch (e) {} };
@@ -40,7 +40,7 @@ function DemoAccess() {
           {data.gateOn
             ? "Nobody can open the app or download its code without a link from this page. The public website stays open. Your own way in is the link made from the access key set on the server."
             : !data.synthetic ? "This instance holds real accounts, so the invitation gate does not apply: people sign in with their own accounts."
-            : "Anyone with the demo sign-in can open the app. To close it, set DEMO_ACCESS_KEY (24 characters or more) on the server; links made here start working as the only way in."}
+            : "Anyone with the demo sign-in can open the app. To close it, set the demo access key where DocTurn is hosted (Settings, Hosting settings, shows where); links made here then become the only way in."}
         </div>
       </Card>
 

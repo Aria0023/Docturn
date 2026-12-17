@@ -400,6 +400,12 @@
   function api(method, path, body, meta) {
     var epoch = authEpoch; // which session identity this request belongs to
     return rawApi(method, path, body, meta).catch(function (e) {
+      // Read-only view-as (owner's console): the server refused a write. Say
+      // so plainly, after whatever the caller shows, so it is the last word.
+      if (e && e.status === 403 && e.body && (e.body.error === "view_only" || e.body.error === "operator_forbidden")) {
+        setTimeout(function () { DT.set(function (s) { s.__toast = { tone: "rejected", title: e.body.error === "view_only" ? "Read-only view" : "Not allowed for your role", msg: e.body.message || "Nothing can be changed from here." }; return s; }); }, 0);
+        throw e;
+      }
       // The org requires MFA for privileged roles and this session hasn't
       // enrolled: the server answers everything but the enrolment routes this
       // way. Route the UI to the enrolment screen; never self-heal (a re-login
@@ -2038,6 +2044,9 @@
         // this one): every "Next up" surface re-reads the planner
         // (A.CON-SHO-29) — never keeps naming the pre-change provider.
         else if (ev.type === "ROTATION_UPDATED") rehydrateRotationSoon();
+        // A feature was switched on or off for this hospital: re-read the
+        // module map now, so the menu matches what the server allows.
+        else if (ev.type === "MODULES_UPDATED") { if (DT.actions.loadModules) DT.actions.loadModules(); }
         // Another director reset the org's admissions count / renamed or
         // re-timed a shift: re-read the server's (content-free frames).
         else if (ev.type === "ADMISSIONS_UPDATED") { var rl = DT.getState().session; if (rl && rl.role === "director") DT.actions.loadAdmissions(); }
@@ -6207,7 +6216,16 @@
   // Show a freshly minted one-time password to the administrator — in a modal
   // they must dismiss (never a toast that vanishes), and only in memory.
   function revealCredential(c) {
-    DT.set(function (s) { s.__credentialReveal = c; return s; });
+    DT.set(function (s) {
+      // The hospital code goes into the welcome pack (ChangePasswordScreen.jsx):
+      // a director's own hospital, or the person's hospital for the operator.
+      if (c && !c.orgCode) {
+        var du = (s.devUsers || []).find(function (x) { return x.username === c.username && c.username; });
+        c.orgCode = (du && du.org) || ((s.session || {}).role !== "developer" ? (s.session || {}).org : null) || null;
+      }
+      s.__credentialReveal = c;
+      return s;
+    });
   }
   DT.actions.dismissCredentialReveal = function () {
     DT.set(function (s) { s.__credentialReveal = null; return s; });
@@ -6548,7 +6566,8 @@
   DT.actions.resetUserPassword = function (id, name) {
     return api("POST", "/api/accounts/" + id + "/reset-password").then(function (r) {
       refreshPeople();
-      revealCredential({ title: "Password reset", name: name || (r && r.username), username: r && r.username, temporaryPassword: r && r.temporaryPassword });
+      var who = (DT.getState().devUsers || []).find(function (x) { return Number(x.id) === Number(id); });
+      revealCredential({ title: "Password reset", name: name || (r && r.username), username: r && r.username, temporaryPassword: r && r.temporaryPassword, orgCode: (who && who.org) || null });
     }).catch(function (e) { accountError(e, "reset the password"); });
   };
   DT.actions.removeUser = function (id) {
@@ -6581,10 +6600,15 @@
 
   // developer ROOT access — open any user's portal (audited session swap) to
   // see exactly what they see and fix things in place.
-  DT.actions.impersonate = function (user) {
+  // Read-only "View as" (owner's console): the server refuses every write in
+  // the borrowed session and needs a typed reason, filed in the hospital's
+  // trail. Without a reason the console's reason dialog opens first
+  // (OwnerConsole.jsx ViewAsReasonDialog).
+  DT.actions.impersonate = function (user, reason) {
     if (!user || user.id == null) return;
-    if (user.role === "developer") { DT.set(function (s) { s.__toast = { tone: "rejected", title: "Can't impersonate", msg: "Pick a non-developer account." }; return s; }); return; }
-    return api("POST", "/api/dev/impersonate", { userId: Number(user.id) })
+    if (user.role === "developer") { DT.set(function (s) { s.__toast = { tone: "rejected", title: "Not available", msg: "DocTurn staff accounts can't be viewed as." }; return s; }); return; }
+    if (!reason) { DT.set(function (s) { s.__viewAsAsk = { kind: "user", target: user }; return s; }); return Promise.resolve(false); }
+    return api("POST", "/api/dev/impersonate", { userId: Number(user.id), reason: String(reason) })
       .then(function () { return get("/api/user"); })
       .then(function (u) {
         newAuthEpoch();
@@ -6596,7 +6620,8 @@
           dropPreviousThreads(s, switched);
           s.session = { role: u.role, org: user.org || s.selectedOrg, user: u.username, name: u.displayName };
           s.me = { name: u.displayName, avatar: initials(u.displayName), role: u.credential || (u.role === "staff" ? "" : "MD"), id: u.id, jobTitle: u.jobTitle || "" };
-          s.impersonating = { name: u.displayName, role: u.role, org: user.org || s.selectedOrg };
+          s.impersonating = { name: u.displayName, role: u.role, org: user.org || s.selectedOrg, orgName: user.orgName || null, readOnly: true };
+          s.__viewAsAsk = null;
           s.mfaEnrollmentRequired = g.mfa; s.passwordChangeRequired = g.pw;
           s.ui.nav = "dashboard"; s.ui.notifOpen = false;
           return s;
@@ -6607,7 +6632,7 @@
         connectWs();
         return hydrate(u.role).then(function (r) { hydrateConversations(); return r; });
       })
-      .catch(function () { DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't open portal", msg: "Impersonation failed." }; return s; }); });
+      .catch(function (e) { var b = (e && e.body) || {}; DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't open their screens", msg: b.message || "Nothing was opened." }; return s; }); });
   };
   // Leave the impersonated / managed-org portal. The SERVER swaps the session
   // back to the developer it recorded at entry (POST /api/dev/impersonate/stop)
@@ -6641,11 +6666,12 @@
   // developer enters an ORGANIZATION's context (as its senior admin) to manage
   // that tenant's full portal — compliance, directory, approvals, board,
   // settings — every surface individualized to that org. Audited session swap.
-  DT.actions.manageOrg = function (org) {
+  DT.actions.manageOrg = function (org, reason) {
     var code = (org && org.code) || org;
     var id = (org && org.id != null) ? org.id : orgIdForCode(code);
-    if (id == null) { DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't open org", msg: "Unknown organization." }; return s; }); return; }
-    return api("POST", "/api/dev/manage-org", { orgId: Number(id) })
+    if (id == null) { DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't open the hospital", msg: "Unknown hospital." }; return s; }); return; }
+    if (!reason) { DT.set(function (s) { s.__viewAsAsk = { kind: "org", target: { id: id, code: code, name: (org && org.name) || code } }; return s; }); return Promise.resolve(false); }
+    return api("POST", "/api/dev/manage-org", { orgId: Number(id), reason: String(reason) })
       .then(function (u) {
         newAuthEpoch();
         var switched = adoptIdentity(u.id);
@@ -6657,7 +6683,8 @@
           s.session = { role: u.role, org: u.orgCode || code, user: u.username, name: u.displayName };
           s.me = { name: u.displayName, avatar: initials(u.displayName), role: u.credential || (u.role === "staff" ? "" : "MD"), id: u.id, jobTitle: u.jobTitle || "" };
           s.selectedOrg = u.orgCode || code;
-          s.impersonating = { name: u.orgName || code, role: u.role, org: u.orgCode || code, managing: true };
+          s.impersonating = { name: u.displayName, orgName: u.orgName || code, role: u.role, org: u.orgCode || code, managing: true, readOnly: true };
+          s.__viewAsAsk = null;
           s.mfaEnrollmentRequired = g.mfa; s.passwordChangeRequired = g.pw;
           s.ui.nav = "dashboard"; s.ui.notifOpen = false;
           return s;
@@ -6670,7 +6697,8 @@
       })
       .catch(function (e) {
         var m = String((e && e.message) || "");
-        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't open org", msg: /no_admin/.test(m) ? "This org has no users yet — add one first." : "Try again." }; return s; });
+        var b = (e && e.body) || {};
+        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't open the hospital", msg: /no_admin/.test(m) ? "This hospital has no people yet. Add one first." : (b.message || "Try again.") }; return s; });
       });
   };
 

@@ -163,8 +163,11 @@ function toDate(v: unknown): Date | null {
 }
 
 /** Insert shape for an organization: a new tenant is never born suspended. */
-export type NewOrganization = Omit<Organization, "id" | "suspendedAt" | "suspendedReason"> &
-  Partial<Pick<Organization, "suspendedAt" | "suspendedReason">>;
+export type NewOrganization = Omit<
+  Organization,
+  "id" | "suspendedAt" | "suspendedReason" | "deletionScheduledAt" | "deletionDueAt" | "deletionRequestedBy"
+> &
+  Partial<Pick<Organization, "suspendedAt" | "suspendedReason" | "deletionScheduledAt" | "deletionDueAt" | "deletionRequestedBy">>;
 
 /**
  * The audit actions that record a COMPLETED sign-in (password, second factor,
@@ -346,7 +349,7 @@ export interface IStorage {
   getUserById(id: number): Promise<User | undefined>;
   getUserByUsername(orgId: number, username: string): Promise<User | undefined>;
   listUsers(orgId: number): Promise<User[]>;
-  createUser(user: Omit<User, "id" | "createdAt" | "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "jobTitle" | "firstSignedInAt"> & Partial<Pick<User, "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "jobTitle" | "firstSignedInAt">>): Promise<User>;
+  createUser(user: Omit<User, "id" | "createdAt" | "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "jobTitle" | "firstSignedInAt" | "operatorRole"> & Partial<Pick<User, "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "jobTitle" | "firstSignedInAt" | "operatorRole">>): Promise<User>;
 
   // hospitalists
   getHospitalist(orgId: number, id: number): Promise<Hospitalist | undefined>;
@@ -631,6 +634,8 @@ export interface IStorage {
     userId: number;
     /** The real operator when `userId` is an impersonated identity. */
     impersonatorUserId?: number | null;
+    /** The person whose screens an operator was viewing (read-only view-as). */
+    subjectUserId?: number | null;
     resource: string;
     /** Id of the specific record read (conversation id, patient id, …). */
     resourceId?: number | null;
@@ -870,7 +875,7 @@ export class DatabaseStorage implements IStorage {
       .where(eq(users.organizationId, orgId))
       .orderBy(asc(users.id));
   }
-  async createUser(user: Omit<User, "id" | "createdAt" | "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "sessionsRevokedAt" | "jobTitle" | "firstSignedInAt"> & Partial<Pick<User, "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "sessionsRevokedAt" | "jobTitle" | "firstSignedInAt">>) {
+  async createUser(user: Omit<User, "id" | "createdAt" | "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "sessionsRevokedAt" | "jobTitle" | "firstSignedInAt" | "operatorRole"> & Partial<Pick<User, "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "sessionsRevokedAt" | "jobTitle" | "firstSignedInAt" | "operatorRole">>) {
     // Stored trimmed; uniqueness is on lower(username) (server/db.ts).
     const [row] = await this.db.insert(users).values({ ...user, username: normalizeUsername(user.username) }).returning();
     return row!;
@@ -2584,6 +2589,7 @@ export class DatabaseStorage implements IStorage {
     organizationId: number;
     userId: number;
     impersonatorUserId?: number | null;
+    subjectUserId?: number | null;
     resource: string;
     resourceId?: number | null;
     patientId?: number | null;
@@ -2594,6 +2600,7 @@ export class DatabaseStorage implements IStorage {
     await this.db.insert(phiAccessLogs).values({
       ...row,
       impersonatorUserId: row.impersonatorUserId ?? null,
+      subjectUserId: row.subjectUserId ?? null,
       resourceId: row.resourceId ?? null,
       patientId: row.patientId ?? null,
     });

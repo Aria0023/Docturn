@@ -1362,7 +1362,7 @@
       var d = org && org.director;
       DT.set(function (s) {
         s.__toast = { tone: "accepted", title: "Organization created", msg: body.name + " provisioned" + (d ? " with its first director." : ".") };
-        if (d) s.__credentialReveal = { title: "First director of " + org.code, name: d.displayName || dName, username: d.username, temporaryPassword: d.temporaryPassword };
+        if (d) s.__credentialReveal = { title: "First director of " + org.name, name: d.displayName || dName, username: d.username, temporaryPassword: d.temporaryPassword, orgCode: org.code, orgName: org.name };
         return s;
       });
       return reloadOrgsAndUsers().then(function () { return true; });
@@ -1421,7 +1421,9 @@
   DT.actions.devSignOutUser = function (u) {
     return api("POST", "/api/accounts/" + Number(u.id) + "/sessions/revoke-all", {}).then(function (v) {
       var n = (v && v.sessionsEnded) || 0;
-      devToast("accepted", "Signed out everywhere", u.name + (n ? " was signed out of " + n + " session" + (n === 1 ? "" : "s") + "." : " had no session open.") + " The account still works.");
+      // A count only when the server kept one; 0 does not mean "nothing was open"
+      // (the cut-off ends every session either way — finding 29/30).
+      devToast("accepted", "Signed out everywhere", u.name + (n ? " was signed out of " + n + " session" + (n === 1 ? "" : "s") + "." : " is signed out on every phone and browser.") + " The account still works.");
       return true;
     }, function (e) { throw new Error(userWhy(e, "sign out")); });
   };
@@ -1443,6 +1445,8 @@
     if (!org) return Promise.resolve(refuse(isDev ? "Platform not loaded" : "Pick an organization", isDev ? "The organization list hasn't loaded yet — try again in a moment." : "Choose a tenant first."));
     if (!name || !/^\S{3,}$/.test(username)) return Promise.resolve(refuse("Check the form", "Enter a full name and a username of at least 3 characters, without spaces."));
     var body = { organizationId: org.id, role: role, displayName: name, username: username };
+    // A new operator's role (owner's console Settings → Operators).
+    if (isDev && form.operatorRole) body.operatorRole = form.operatorRole;
     if (role === "hospitalist") {
       var cap = String(form.cap == null ? "" : form.cap).trim();
       if (cap) {
@@ -1461,7 +1465,7 @@
     var where = isDev ? "the platform" : org.code;
     return api("POST", "/api/dev/users", body).then(function (u) {
       DT.set(function (s) {
-        s.__credentialReveal = { title: isDev ? "Developer created (all organizations)" : "User created in " + org.code, name: name, username: (u && u.username) || username, temporaryPassword: u && u.temporaryPassword };
+        s.__credentialReveal = { title: isDev ? "Operator added" : "Person added to " + (org.name || org.code), name: name, username: (u && u.username) || username, temporaryPassword: u && u.temporaryPassword, orgCode: org.code, orgName: org.name || null };
         return s;
       });
       reloadOrgsAndUsers();

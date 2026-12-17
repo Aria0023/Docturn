@@ -444,6 +444,9 @@ describe("F3 — org delete cascades attachments and preserves compliance histor
 
     // Previously 409 org_has_linked_records — message_attachments was never in
     // the cascade, so any tenant that had uploaded a file was undeletable.
+    // A hospital with clinical records is erased only once its scheduled-
+    // deletion grace period is over (owner's console package).
+    await ctx.storage.updateOrganization(doomed.id, { deletionScheduledAt: new Date(Date.now() - 8 * 86400_000), deletionDueAt: new Date(Date.now() - 86400_000) }); // grace period over (owner's console package)
     const del = await dev
       .delete("/api/dev/organizations/" + doomed.id + "?force=true")
       .send({ confirmName: (await ctx.storage.getOrganization(doomed.id))!.name });

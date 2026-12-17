@@ -143,8 +143,11 @@ describe("broadcasts", () => {
 describe("developer provisioning & cross-tenant", () => {
   it("creates an org and a clinical user (audited), with a paired profile", async () => {
     // Promote the seeded director to developer for this test by direct write.
+    // (An operator written straight to the database gets the least power;
+    // these tests act as an Owner — owner's console package.)
     await ctx.storage.updateUser(ctx.seedResult.userIds.director!, {
       role: "developer",
+      operatorRole: "owner",
     });
     const { agent } = await login(ctx.app, { username: "director" });
 
@@ -174,7 +177,7 @@ describe("developer provisioning & cross-tenant", () => {
 
 describe("developer org management", () => {
   async function asDeveloper() {
-    await ctx.storage.updateUser(ctx.seedResult.userIds.director!, { role: "developer" });
+    await ctx.storage.updateUser(ctx.seedResult.userIds.director!, { role: "developer", operatorRole: "owner" });
     return login(ctx.app, { username: "director" });
   }
 
