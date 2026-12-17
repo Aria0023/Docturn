@@ -33,6 +33,7 @@ import { configureNotifications } from "./services/notifications.js";
 import { initBus } from "./services/bus.js";
 import { releaseDeadHolderLeases, releaseInstanceLeases, stopAllLeasedTimers } from "./services/job-leases.js";
 import { startupProblemSentence, StartupRefusal, operatorAccountExists } from "./startup.js";
+import { sealPlainMfaSecrets } from "./services/mfa-secret-crypto.js";
 import { installGracefulShutdown } from "./shutdown.js";
 import { attachWebSocket } from "./ws/index.js";
 import { installLogScrubber, loggableError } from "./log-safe.js";
@@ -141,6 +142,14 @@ async function main() {
     });
   } catch (e) {
     console.error("[db] seed/ensure failed:", e);
+  }
+
+  // Two-step secrets written before they were sealed at rest (finding 95).
+  try {
+    const sealed = await sealPlainMfaSecrets();
+    if (sealed) console.log(`[mfa] sealed ${sealed} two-step secret(s) that were stored unencrypted.`);
+  } catch (e) {
+    console.error("[mfa] could not seal stored two-step secrets:", (e as Error)?.message ?? e);
   }
 
   // A real-patient server with no operator account answers "ok" on every

@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte, ne, or, sql } from "drizzle-orm";
+import { openMfaSecret, sealMfaSecret } from "./services/mfa-secret-crypto.js";
 import type { AuditInput } from "./audit.js";
 import type { DbType } from "./db.js";
 import { attachmentStoreFor, FS_REF_PREFIX } from "./services/attachment-store.js";
@@ -3216,12 +3217,18 @@ export class DatabaseStorage implements IStorage {
   }
 
   // ── MFA ──────────────────────────────────────────────────────────────────────
+  /** The credential with its secrets OPENED (sealed at rest — services/mfa-secret-crypto.ts). */
   async getMfaCredential(userId: number) {
     const [row] = await this.db
       .select()
       .from(mfaCredentials)
       .where(eq(mfaCredentials.userId, userId));
-    return row;
+    if (!row) return row;
+    return {
+      ...row,
+      secret: openMfaSecret(userId, row.secret),
+      pendingSecret: row.pendingSecret == null ? null : openMfaSecret(userId, row.pendingSecret),
+    };
   }
   /**
    * Start (or restart) TOTP enrolment. An ACTIVE credential is never replaced
@@ -3229,8 +3236,9 @@ export class DatabaseStorage implements IStorage {
    * promotePendingMfaSecret() once its first code verifies — so a re-enrolment
    * that is abandoned halfway leaves the user's existing authenticator working.
    */
-  async upsertMfaCredential(userId: number, secret: string) {
-    const existing = await this.getMfaCredential(userId);
+  async upsertMfaCredential(userId: number, plainSecret: string) {
+    const secret = sealMfaSecret(userId, plainSecret);
+    const [existing] = await this.db.select().from(mfaCredentials).where(eq(mfaCredentials.userId, userId));
     if (existing?.activated) {
       const [row] = await this.db
         .update(mfaCredentials)
@@ -3254,7 +3262,8 @@ export class DatabaseStorage implements IStorage {
   }
   /** Re-enrolment verified: the pending secret becomes the live one. */
   async promotePendingMfaSecret(userId: number) {
-    const cred = await this.getMfaCredential(userId);
+    // The stored (sealed) value moves as it is: it is bound to the same user.
+    const [cred] = await this.db.select().from(mfaCredentials).where(eq(mfaCredentials.userId, userId));
     if (!cred?.pendingSecret) return false;
     await this.db
       .update(mfaCredentials)
