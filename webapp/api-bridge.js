@@ -3127,8 +3127,12 @@
   DT.actions.passwordChangeDone = function () {
     pwChangeFlagged = false;
     return get("/api/user").then(function (u) {
-      DT.set(function (s) { s.passwordChangeRequired = !!u.mustChangePassword; return s; });
+      DT.set(function (s) { s.passwordChangeRequired = !!u.mustChangePassword; s.mfaEnrollmentRequired = !!u.mfaEnrollmentRequired; return s; });
       if (u.mustChangePassword) return u; // server still says no — stay parked
+      // Real-patient mode: a new director next sets up two-step sign-in
+      // (finding 82) — park on that screen; mfaEnrollmentDone() boots the rest.
+      mfaFlagged = !!u.mfaEnrollmentRequired;
+      if (u.mfaEnrollmentRequired) return u;
       return bootSession(u);
     });
   };
@@ -3649,6 +3653,11 @@
     return rawApi("GET", "/api/user").then(function (u) {
       if (!u || u.mfaEnrollmentRequired) throw new Error("mfa_enrollment_required");
       mfaFlagged = false;
+      if (u.mustChangePassword) {
+        pwChangeFlagged = true;
+        DT.set(function (s) { s.mfaEnrollmentRequired = false; s.passwordChangeRequired = true; return s; });
+        return u; // the one-time password is replaced next; passwordChangeDone() boots the rest
+      }
       DT.set(function (s) {
         s.mfaEnrollmentRequired = false;
         s.__toast = { tone: "accepted", title: "Two-factor authentication on", msg: "You'll be asked for a code at each sign-in." };

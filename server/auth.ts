@@ -77,6 +77,12 @@ const MFA_GATE_EXEMPT: readonly RegExp[] = [
   /^\/session\/?$/,
   /^\/logout\/?$/,
   /^\/mfa(\/|$)/,
+  // A provisioned account holds a one-time password AND, in real-patient mode,
+  // must enrol a second factor. The password is replaced first (the password
+  // gate refuses /mfa until then), so the MFA gate must let that one route
+  // through or each gate deadlocks the other (finding 82). The route itself
+  // requires the current password and is audited.
+  /^\/account\/password\/?$/,
   /^\/modules\/?$/,
   /^\/config\/?$/,
   IMPERSONATION_EXIT,
