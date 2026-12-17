@@ -22,7 +22,7 @@ async function createPatient(initials = "AB", specialty?: string) {
 }
 
 describe("assignments — round robin & lifecycle", () => {
-  it("round-robin picks the lowest-census provider (Chen 0, not George 5)", async () => {
+  it("round-robin picks the lowest-census provider (Chen 0, not Grant 5)", async () => {
     const { agent, patient } = await createPatient();
     const res = await agent
       .post("/api/assignments")
@@ -187,7 +187,7 @@ describe("assignments — round robin & lifecycle", () => {
     const { agent: director } = await login(ctx.app, { username: "director" });
     const cancel = await director.patch(
       `/api/assignments/${created.body.id}/cancel`,
-    );
+    ).send({ expectedStatus: "accepted" });
     expect(cancel.status).toBe(200);
     expect(cancel.body.status).toBe("cancelled");
     const afterCancel = await ctx.storage.getHospitalist(
