@@ -56,7 +56,7 @@ export function closeAll() {
   while (open.length) open.pop()!.close();
 }
 
-export async function boot(opts: { modules?: Record<string, boolean>; convos?: any[]; user?: any } = {}): Promise<Harness> {
+export async function boot(opts: { modules?: Record<string, boolean>; convos?: any[]; user?: any; before?: (w: any, h: Harness) => void } = {}): Promise<Harness> {
   const dom = new JSDOM("<!doctype html><html><head><title>DocTurn</title></head><body></body></html>", { url: "https://app.test/", runScripts: "outside-only", pretendToBeVisual: true });
   const w = dom.window;
   const h: Harness = {
@@ -118,6 +118,7 @@ export async function boot(opts: { modules?: Record<string, boolean>; convos?: a
   w.console.log = () => {};
   w.console.warn = () => {};
   w.console.error = () => {};
+  opts.before?.(w, h);
   w.eval(STORE_SRC);
   w.eval(BRIDGE_SRC);
   await until(() => h.sockets.length >= 1 && !!w.DT.getState().session);

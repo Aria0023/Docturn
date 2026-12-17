@@ -870,7 +870,9 @@ function App() {
 
   const sortedProviders = DT.sortedProviders();
   // compose nav: master list → apply per-role hidden + custom order, keep dashboard first
-  const master = NAV[role].filter(navModuleOn);
+  // "Demo access" (invitation links to the demo) exists only on a synthetic
+  // instance; a real-patient console never offers it (finding 97).
+  const master = NAV[role].filter(navModuleOn).filter((it) => it.id !== "demo-access" || st.syntheticData !== false);
   const hidden = st.navHidden[role] || [];
   const order = st.navOrder[role];
   let composed = master.filter((it) => it.id === "dashboard" || !hidden.includes(it.id));
@@ -880,7 +882,10 @@ function App() {
       return (ix < 0 ? 999 : ix) - (iy < 0 ? 999 : iy);
     });
   }
-  const navItems = composed.map((it) => it.id === "messages" ? { ...it, badge: DT.unreadMessages() || undefined } : it);
+  // Messages carries the unread count; Dashboard the admission requests
+  // waiting for this person's answer (findings 0 / 56).
+  const navItems = composed.map((it) => it.id === "messages" ? { ...it, badge: DT.unreadMessages() || undefined }
+    : it.id === "dashboard" && DT.pendingOffers ? { ...it, badge: DT.pendingOffers() || undefined } : it);
   const meta = ROLE_META[role];
 
   const message = (person) => { a.startConversation(person); a.setNav("messages"); };
@@ -1039,6 +1044,7 @@ function App() {
           <button type="button" onClick={lockByHand} title="Lock" aria-label="Lock app" style={{ width: 44, height: 44, borderRadius: "var(--radius-md)", border: "1px solid var(--border)", background: "var(--card)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", flex: "none" }}><Icon name="lock" size={19} /></button>
         </header>
         {impersonationBanner}
+        <ConnectionBanner />
         <StatBanner />
         <CodeBanner nav={nav} onOpen={() => a.setNav("codes")} />
         <LiveDemoTicker ld={st.liveDemo} />
@@ -1056,6 +1062,7 @@ function App() {
                 <div style={{ position: "relative" }}>
                   <Icon name={t.icon} size={22} />
                   {t.id === "messages" && msgUnread && <span style={{ position: "absolute", top: -2, right: -6, width: 9, height: 9, borderRadius: 99, background: "var(--destructive)", border: "2px solid var(--card)" }} />}
+                  {t.id === "dashboard" && t.badge ? <span data-tab-badge="dashboard" style={{ position: "absolute", top: -6, right: -12, minWidth: 18, height: 18, padding: "0 4px", borderRadius: 99, background: "var(--destructive)", color: "var(--destructive-foreground)", fontSize: 11, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", border: "2px solid var(--card)" }}>{t.badge}</span> : null}
                 </div>
                 <span style={{ fontSize: 12, fontWeight: 600, lineHeight: 1.2 }}>{MOBILE_LABEL[t.id] || t.label}</span>
               </button>
@@ -1119,6 +1126,7 @@ function App() {
             <div style={{ overflowX: "auto", minWidth: 0, maxWidth: "100%" }}><RoleSwitcher role={role} onChange={a.setRole} /></div>
           </React.Fragment> : null} />
         {impersonationBanner}
+        <ConnectionBanner />
         <StatBanner />
         <CodeBanner nav={nav} onOpen={() => a.setNav("codes")} />
         <LiveDemoTicker ld={st.liveDemo} />

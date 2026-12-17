@@ -570,7 +570,9 @@ describe("#17-#22 the ER intake extracts and sends on the server", () => {
   });
 
   it("no PA/NP accounts → no picker, no demo pool (syntheticData=false)", async () => {
-    const h = await boot({ role: "er_doctor", server: { synthetic: false, candidates: [{ userId: 6, displayName: "Dr. Sara Grant", credential: "MD", role: "hospitalist", active: true }] } });
+    // A real-patient hospital offers only the consult services it set up
+    // (finding 97) — this one has Cardiology.
+    const h = await boot({ role: "er_doctor", server: { synthetic: false, consultServices: [{ id: "cs1", name: "Cardiology", onCall: null, members: [] }], candidates: [{ userId: 6, displayName: "Dr. Sara Grant", credential: "MD", role: "hospitalist", active: true }] } });
     await until(() => !!buttonByText(h, /^Extract fields$/), 6000, "intake");
     click(h, buttons(h, /Cardiology$/)[0]);
     await until(() => !!h.w.document.querySelector('[data-consult-panel="Cardiology"]'), 4000, "panel");

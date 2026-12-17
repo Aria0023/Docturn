@@ -556,8 +556,8 @@ function consultDur(ms) {
 }
 // Re-render every 30s so waiting times move without a reload.
 function useConsultClock() {
-  const [now, setNow] = React.useState(Date.now());
-  React.useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
+  const [now, setNow] = React.useState(() => (window.DT && window.DT.now ? window.DT.now() : Date.now())); // server time (finding 142)
+  React.useEffect(() => { const t = setInterval(() => setNow(window.DT && window.DT.now ? window.DT.now() : Date.now()), 30000); return () => clearInterval(t); }, []);
   return now;
 }
 function ConsultUrgency({ level }) {

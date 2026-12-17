@@ -182,6 +182,10 @@ function ErMyMetricsPanel({ sent, meName, report, reportError }) {
 // dashboard widget.
 function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, services, hiddenServices, onToggleService, onAddService }) {
   const mobile = useIsMobile();
+  // Demo wording and the built-in specialty list belong to the synthetic demo
+  // only; a real-patient deployment shows its own hospital's set-up (findings
+  // 86 / 97).
+  const synthetic = useStore().syntheticData !== false;
   const [mgmt, setMgmt] = React.useState(false);
   const [newSvc, setNewSvc] = React.useState("");
   const hidden = hiddenServices || [];
@@ -196,8 +200,10 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
   // accounts (each with its userId, so the server can alert them). No demo
   // fallback: an org without such accounts offers no picker (A.CON clinical #20).
   const pool = midlevels || [];
-  // Service menu is director-curated when provided; else the built-in list.
-  const allServices = (services && services.length) ? services : CONSULT_OPTIONS;
+  // Service menu is director-curated when provided; else the built-in list on
+  // the demo, and nothing on a real deployment (no consult choices a hospital
+  // has not set up).
+  const allServices = (services && services.length) ? services : synthetic ? CONSULT_OPTIONS : [];
   // The picker shows everything except specialties hidden for this view.
   const serviceList = allServices.filter((s) => hidden.indexOf(s) < 0);
   const [note, setNote] = React.useState("");
@@ -349,7 +355,7 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
         <Card style={{ padding: 18, minWidth: 0 }}>
           <SectionTitle>New patient intake</SectionTitle>
           <Field textarea rows={4} label="Intake note" placeholder="Paste or type the intake note, then Extract to fill the fields below…"
-            value={note} onChange={setNote} help="No real PHI — synthetic examples only (e.g. initials)." />
+            value={note} onChange={setNote} help={synthetic ? "No real PHI — synthetic examples only (e.g. initials)." : "Keep to the minimum needed to route the patient."} />
           <div style={{ display: "flex", gap: 8, margin: "12px 0 4px", flexWrap: "wrap" }}>
             <Button variant="secondary" size="sm" icon="sparkles" onClick={runExtract} style={extracting ? { opacity: .6, pointerEvents: "none" } : null}>{extracting ? "Extracting…" : "Extract fields"}</Button>
             {(extracted || fields.initials || fields.room || fields.complaint) && <Button variant="ghost" size="sm" icon="rotate-ccw" onClick={reset}>Clear</Button>}
@@ -503,6 +509,9 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
                   </div>
                 )}
               </div>
+            )}
+            {!synthetic && !allServices.length && (
+              <div data-no-consult-services style={{ fontSize: 12.5, color: "var(--muted-foreground)", marginBottom: 6 }}>No consult services are set up for this hospital yet. A director adds them in Directory → Consult services.</div>
             )}
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               {serviceList.map((s) => {

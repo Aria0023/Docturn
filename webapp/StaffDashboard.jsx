@@ -42,8 +42,8 @@ function StaffBed({ r }) {
 }
 
 function StaffDashboard({ board, boardLoaded, boardError, onMessage, myUserId }) {
-  const [now, setNow] = React.useState(Date.now());
-  React.useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
+  const [now, setNow] = React.useState(() => (window.DT && window.DT.now ? window.DT.now() : Date.now())); // server time (finding 142)
+  React.useEffect(() => { const t = setInterval(() => setNow(window.DT && window.DT.now ? window.DT.now() : Date.now()), 30000); return () => clearInterval(t); }, []);
   const rows = (board || []).filter((r) => r.status !== "discharged");
   const accepted = rows.filter((r) => r.status === "assigned");
   const open = rows.filter((r) => r.status !== "assigned")

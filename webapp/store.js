@@ -18,7 +18,9 @@
   "use strict";
 
   var KEY = "docturn:store:v6";
-  var now = function () { return Date.now(); };
+  // The server's clock when api-bridge.js has measured it (DT.clockOffsetMs —
+  // finding 142); the device clock otherwise.
+  var now = function () { return Date.now() + ((typeof window !== "undefined" && window.DT && window.DT.clockOffsetMs) || 0); };
   // A live deployment: api-bridge.js (loaded right after this file) sets
   // window.DT_LIVE and every slice below that the server owns comes from the
   // server. The kit's demo tenants, demo staff and demo notifications are

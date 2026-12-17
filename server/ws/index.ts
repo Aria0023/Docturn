@@ -70,6 +70,8 @@ const REVOCATION_CLOSE_REASON: Record<string, string> = {
   session_expired: "session_expired",
   sign_out_everywhere: "signed_out_everywhere",
   organization_suspended: "organization_suspended",
+  // The account was deactivated / removed — not a password change (finding 97).
+  account_deactivated: "account_removed",
   // This one browser session signed out (another tab of it is told so).
   signed_out: "signed_out",
 };
@@ -267,6 +269,9 @@ export class WsHub implements WsFanout {
         type: "CONNECTION_ESTABLISHED",
         userId,
         connectionId: `${userId}-${Date.now()}`,
+        // The server clock, so screens time STAT countdowns and "x min ago"
+        // against it rather than a device clock that may be off (finding 142).
+        serverTime: Date.now(),
       }),
     );
 

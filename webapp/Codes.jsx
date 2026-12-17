@@ -33,10 +33,10 @@ function useCodes() {
 
 // One shared one-second tick for every running clock on screen.
 function useNow(running) {
-  const [now, setNow] = React.useState(Date.now());
+  const [now, setNow] = React.useState(() => (window.DT && window.DT.now ? window.DT.now() : Date.now())); // server time (finding 142)
   React.useEffect(() => {
     if (!running) return undefined;
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    const t = setInterval(() => setNow(window.DT && window.DT.now ? window.DT.now() : Date.now()), 1000);
     return () => clearInterval(t);
   }, [running]);
   return now;

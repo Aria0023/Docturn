@@ -81,6 +81,21 @@
   // that nothing reached the server.
   var localDemoSession = false;
   var meId = null;   // current user's backend id (for messaging "me" / participants)
+  // The server's clock minus this device's (finding 142). STAT countdowns,
+  // offer expiries and "x min ago" are measured against server timestamps, so
+  // they use DT.now() — a workstation whose clock is ten minutes off must not
+  // show a fresh STAT as already escalating. Set from the socket greeting
+  // (millisecond serverTime) and, coarsely, from any response's Date header.
+  var clockOffset = 0;
+  DT.now = function () { return Date.now() + clockOffset; };
+  function setClockOffset(serverMs, slackMs) {
+    var off = serverMs - Date.now();
+    if (!isFinite(off)) return;
+    // The Date header has one-second resolution: only a real skew counts.
+    if (slackMs && Math.abs(off - clockOffset) < slackMs) return;
+    clockOffset = Math.abs(off) < 1000 ? 0 : off;
+    DT.clockOffsetMs = clockOffset;
+  }
   // A message window is mapped FOR one identity: mapMessage() derives "me",
   // "unread by me" and the receipt from meId, and hydrateConversations() keeps
   // a known conversation's loaded window. So when a DIFFERENT person takes over
@@ -302,6 +317,7 @@
           body: body ? JSON.stringify(body) : undefined,
         });
     return sent.then(function (r) {
+      try { var dh = r.headers && r.headers.get && r.headers.get("date"); if (dh) { var dm = Date.parse(dh); if (isFinite(dm)) setClockOffset(dm + 500, 5000); } } catch (e) {}
       if (meta) { try { meta.hasMore = !!(r.headers && r.headers.get && r.headers.get("X-Has-More") === "1"); } catch (e) {} }
       if (r.status === 204) return null;
       return r.text().then(function (t) {
@@ -354,6 +370,8 @@
     signed_out_everywhere: "You were signed out everywhere. Sign in again.",
     // This browser signed out in another tab (server closes the session's sockets).
     signed_out: "You signed out in another tab. Sign in again to continue.",
+    // The account was deactivated — never "your password was changed" (finding 97).
+    account_removed: "You were signed out because your access was removed. If you think this is a mistake, contact your director.",
   };
   var sessionExpiring = false;
   function expireSession(why) {
@@ -1835,6 +1853,19 @@
   //     immediate retry on `online` / the app returning to the foreground.
   //   - a re-established socket resyncs what was missed while it was down.
   var typingExpiry = {}; // convoId -> timeout clearing a lost typing_stop
+  var announcedOffers = {}; // assignment id -> already alerted (a re-sent frame alerts once)
+  // One app-wide answer to "can anything new reach this screen right now?"
+  // (findings 61 / 93): the live connection is down, or the device says it is
+  // offline. Every screen's banner and every countdown read this.
+  DT.connectionDown = function () {
+    var st = DT.getState();
+    if (!st.session) return false;
+    if (st.realtimeDown) return true;
+    try { return typeof navigator !== "undefined" && navigator.onLine === false; } catch (e) { return false; }
+  };
+  try {
+    window.addEventListener("offline", function () { if (DT.getState().session && !DT.getState().realtimeDown) DT.set(function (s) { s.realtimeDown = true; return s; }); });
+  } catch (e) {}
   var WS_BACKOFF_CAP_MS = 30000;
   var WS_REFUSALS_BEFORE_PAUSE = 3;
   var wsEpoch = -1;            // authEpoch the counters below belong to
@@ -1914,6 +1945,7 @@
         if (!ev || !ev.type) return;
         if (ev.type === "CONNECTION_ESTABLISHED") {
           wsAttempt = 0; wsRefusals = 0; wsPaused = false;
+          if (typeof ev.serverTime === "number") setClockOffset(ev.serverTime, 0);
           if (DT.getState().realtimeDown) DT.set(function (s) { s.realtimeDown = false; return s; });
           // Whatever was sent/read/recalled while no socket was listening is
           // not replayed by the server: ask for it once (A.CON-SHO-65) — one
@@ -1972,7 +2004,22 @@
         }
         // Server-emitted event names (see server/services + routes): consult and
         // care-team changes also re-hydrate so boards/rosters stay live.
-        else if (ev.type === "ASSIGNMENT_CREATED" || ev.type === "ASSIGNMENT_UPDATED" || ev.type === "CONSULT_UPDATED" || ev.type === "CARE_TEAM_UPDATED") rehydrateSoon();
+        // A new admission request addressed to ME (the server sends this frame
+        // only to the hospitalist(s) it targets): alert on whatever screen is
+        // open, like a consult request — a toast, a sound, and the count on
+        // the Dashboard item and in the tab title once the list is re-read
+        // (findings 0 / 56). Never moves the user off their screen.
+        else if (ev.type === "ASSIGNMENT_CREATED") {
+          var aid = ev.assignment && ev.assignment.id;
+          if (aid == null || !announcedOffers[aid]) {
+            if (aid != null) announcedOffers[aid] = true;
+            var onDash = DT.getState().ui && DT.getState().ui.nav === "dashboard";
+            DT.set(function (s) { s.__toast = { tone: "rejected", title: "New admission request", msg: onDash ? "An ER physician is asking you to admit a patient. Accept or decline it below." : "An ER physician is asking you to admit a patient. Open Dashboard to accept or decline." }; return s; });
+            eventSound("urgent");
+          }
+          rehydrateSoon();
+        }
+        else if (ev.type === "ASSIGNMENT_UPDATED" || ev.type === "CONSULT_UPDATED" || ev.type === "CARE_TEAM_UPDATED") rehydrateSoon();
         // Something round-robin depends on changed in another session (or
         // this one): every "Next up" surface re-reads the planner
         // (A.CON-SHO-29) — never keeps naming the pre-change provider.
@@ -2954,6 +3001,11 @@
   //   - When permission was already granted, sign-in silently (re)registers
   //     this device's subscription with the account that is signed in now.
   //   - Sign-out removes it from the server and unsubscribes the device.
+  function sameBytes(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
   function urlB64ToUint8Array(b64) {
     var pad = "=".repeat((4 - (b64.length % 4)) % 4);
     var base = (b64 + pad).replace(/-/g, "+").replace(/_/g, "/");
@@ -3005,8 +3057,18 @@
     return Promise.all([swRegistration(10000, true), api("GET", "/api/push/vapid-key")]).then(function (r) {
       var reg = r[0], key = r[1] && r[1].key;
       if (!reg || !reg.pushManager || !key) throw new Error("push_unavailable");
+      var want = urlB64ToUint8Array(key);
+      var subscribe = function () { return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want }); };
       return reg.pushManager.getSubscription().then(function (existing) {
-        return existing || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(key) });
+        if (!existing) return subscribe();
+        // A subscription made under a key this server no longer signs with
+        // (keys changed, or a demo database was reset) can never be delivered
+        // to: the push service refuses it. Replace it with one for the
+        // current key (findings 58 / 94). Unknown key (an older browser that
+        // does not expose it) → keep it; the server drops it if refused.
+        var have = existing.options && existing.options.applicationServerKey;
+        if (!have || sameBytes(new Uint8Array(have), want)) return existing;
+        return Promise.resolve(existing.unsubscribe()).catch(function () {}).then(subscribe);
       });
     }).then(function (sub) {
       if (!sub) throw new Error("push_unavailable");
@@ -4415,10 +4477,17 @@
     if (!st.session || convosLiveEpoch !== authEpoch) return 0;
     return DT.unreadMessages ? DT.unreadMessages() : 0;
   }
+  // Admission requests waiting for MY answer, from the server's list (server
+  // ids are numbers; the offline kit's demo rows are not counted).
+  DT.pendingOffers = function () {
+    var st = DT.getState();
+    if (!st.session || (st.session.role !== "hospitalist" && st.session.role !== "director")) return 0;
+    return (st.pending || []).filter(function (p) { return typeof p.id === "number"; }).length;
+  };
   function syncUnreadIndicators(force) {
     try {
       var st = DT.getState();
-      var n = liveUnread();
+      var n = liveUnread() + DT.pendingOffers();
       var app = (st.theme && st.theme.appName) || "DocTurn";
       var key = n + "|" + app;
       if (key === lastIndicator && !force) return;
@@ -6677,7 +6746,10 @@
     if (cfg) {
       batchOn = cfg.batch === true;
       serverSaidSynthetic = cfg.syntheticData === true;
-      DT.set(function (s) { s.syntheticData = cfg.syntheticData !== false; return s; });
+      // demoConfirmed: the server itself said "synthetic" in this page load —
+      // the only thing that may pre-fill demo credentials (finding 84). Never
+      // persisted.
+      DT.set(function (s) { s.syntheticData = cfg.syntheticData !== false; s.demoConfirmed = cfg.syntheticData === true; return s; });
     }
   }).catch(function () { /* keep the banner default (synthetic on); serverSaidSynthetic stays false */ });
 

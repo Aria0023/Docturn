@@ -27,7 +27,11 @@ function LoginScreen({ onLogin, appName }) {
   const loginError = _st.loginError || null;
   // Demo affordances (role picker, "any password" hint) exist ONLY in
   // synthetic-data mode — a real deployment shows a plain username/password form.
-  const demoMode = _st.syntheticData !== false;
+  // Live: only once the server has said "synthetic" in THIS page load — the
+  // store's default (synthetic on, for the banner) is not evidence, and a
+  // real-patient sign-in screen must never arrive pre-filled with the demo
+  // account (finding 84). The offline design kit has no server to ask.
+  const demoMode = window.DT_LIVE ? _st.demoConfirmed === true : _st.syntheticData !== false;
   // The form submits EXACTLY what is in these fields. In synthetic-data mode the
   // role picker pre-fills a seeded demo account as a convenience; on a real
   // deployment the fields start empty and there is no picker.
@@ -69,7 +73,10 @@ function LoginScreen({ onLogin, appName }) {
   const USER_PROPS = { name: "username", autoComplete: "username", autoCapitalize: "none", autoCorrect: "off", spellCheck: false, inputMode: "text", enterKeyHint: "next" };
 
   // Registration mode: request an account with the org code → pending approval.
-  const [reg, setReg] = React.useState({ org: "ISPN", name: "", user: "", pass: "", role: "hospitalist" });
+  // The demo code only on the demo: on a real deployment the code starts
+  // empty, so nobody sends a request to a code that reaches no one (finding 85).
+  const [reg, setReg] = React.useState({ org: demoMode ? "ISPN" : "", name: "", user: "", pass: "", role: "hospitalist" });
+  React.useEffect(() => { if (demoMode) setReg((r) => (r.org ? r : Object.assign({}, r, { org: "ISPN" }))); }, [demoMode]);
   const [regBusy, setRegBusy] = React.useState(false);
   const [regMsg, setRegMsg] = React.useState(null);
   const [regErr, setRegErr] = React.useState(null);
@@ -185,7 +192,7 @@ function LoginScreen({ onLogin, appName }) {
 
           {mode === "signin" ? (
           <form onSubmit={onSubmitSignin} noValidate autoComplete="on" style={{ display: "flex", flexDirection: "column", gap: short ? 10 : mobile ? 13 : 16 }}>
-            <Field label="Organization code" icon="building-2" value={org} onChange={typed(setOrg)} help={mobile ? undefined : "Your hospital's short code."} placeholder="e.g. ISPN" {...ORG_PROPS} />
+            <Field label="Organization code" icon="building-2" value={org} onChange={typed(setOrg)} help={mobile ? undefined : "Your hospital's short code."} placeholder={demoMode ? "e.g. ISPN" : "Your hospital's code"} {...ORG_PROPS} />
             <Field label="Username" icon="user" value={user} onChange={typed(setUser)} {...USER_PROPS} />
             <Field label="Password" icon="lock" type="password" value={pass} onChange={typed(setPass)} name="password" autoComplete="current-password" enterKeyHint="go" />
 
@@ -236,7 +243,7 @@ function LoginScreen({ onLogin, appName }) {
           </form>
           ) : (
           <form onSubmit={onSubmitRegister} noValidate autoComplete="on" style={{ display: "flex", flexDirection: "column", gap: mobile ? 13 : 16 }}>
-            <Field label="Organization code" icon="building-2" value={reg.org} onChange={(v) => setReg(Object.assign({}, reg, { org: v }))} help="The code your hospital gave you (e.g. ISPN)." {...ORG_PROPS} />
+            <Field label="Organization code" icon="building-2" value={reg.org} onChange={(v) => setReg(Object.assign({}, reg, { org: v }))} help={demoMode ? "The code your hospital gave you (e.g. ISPN)." : "The code your hospital gave you. Ask your director if you don't have it."} placeholder={demoMode ? "e.g. ISPN" : "Your hospital's code"} {...ORG_PROPS} />
             <Field label="Full name" icon="user" value={reg.name} onChange={(v) => setReg(Object.assign({}, reg, { name: v }))} placeholder="Dr. Jane Smith" name="name" autoComplete="name" autoCapitalize="words" autoCorrect="off" spellCheck={false} enterKeyHint="next" />
             <Field label="Username" icon="at-sign" value={reg.user} onChange={(v) => setReg(Object.assign({}, reg, { user: v }))} placeholder="jsmith" {...USER_PROPS} />
             <Field label="Password" icon="lock" type="password" value={reg.pass} onChange={(v) => setReg(Object.assign({}, reg, { pass: v }))} help={"At least " + REG_MIN_PASSWORD + " characters, not a demo or default password."} name="new-password" autoComplete="new-password" enterKeyHint="done" />

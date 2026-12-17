@@ -225,6 +225,28 @@ function SyntheticBanner({ on }) {
   );
 }
 
+// One app-wide "not connected" warning (findings 61 / 93), on every screen
+// and both layouts: while the live connection is down nothing new — a
+// message, an admission request, a code page — can arrive, and the screen may
+// be out of date. Clears itself when the connection comes back.
+function ConnectionBanner() {
+  const st = useStore();
+  const [, tick] = React.useState(0);
+  React.useEffect(() => {
+    const on = () => tick((n) => n + 1);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", on);
+    return () => { window.removeEventListener("online", on); window.removeEventListener("offline", on); };
+  }, []);
+  if (!st.session || !(window.DT && window.DT.connectionDown && window.DT.connectionDown())) return null;
+  return (
+    <div data-connection-banner role="alert" aria-live="assertive" style={{ flex: "none", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "7px 14px", fontSize: 13, fontWeight: 700, textAlign: "center", color: "#fff", background: "#475569", borderBottom: "1px solid rgba(255,255,255,.25)" }}>
+      <Icon name="wifi-off" size={15} color="#fff" />
+      Not connected — new messages, admission requests and alerts cannot arrive, and this screen may be out of date. Reconnecting…
+    </div>
+  );
+}
+
 function Topbar({ title, subtitle, working, onToggleWorking, right, onBell, notifCount = 0, onLock }) {
   return (
     // minHeight (not a fixed height) + wrap: a long title or the demo-mode
@@ -755,4 +777,4 @@ function SettingsTabs() {
   );
 }
 
-Object.assign(window, { Sidebar, Topbar, PageWrap, SectionTitle, SettingsTabs, applyTheme, ThemeStyle, hexToHsl, useIsMobile, PALETTES, effectivePreset, accentTokens, contrastRatio, readableInk });
+Object.assign(window, { ConnectionBanner, Sidebar, Topbar, PageWrap, SectionTitle, SettingsTabs, applyTheme, ThemeStyle, hexToHsl, useIsMobile, PALETTES, effectivePreset, accentTokens, contrastRatio, readableInk });

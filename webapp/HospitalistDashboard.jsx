@@ -4,7 +4,17 @@
 
 function ExpiryBadge({ expiresAt }) {
   useClock();
-  const remain = expiresAt - Date.now();
+  // Not connected: the offer cannot be answered and its clock cannot be
+  // trusted — say so instead of counting down (finding 93).
+  if (window.DT && window.DT.connectionDown && window.DT.connectionDown()) {
+    return (
+      <span data-expiry-paused style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 9px", borderRadius: "var(--radius-full)", fontSize: 12, fontWeight: 600, lineHeight: 1.6, background: "var(--secondary)", color: "var(--muted-foreground)" }}>
+        <Icon name="wifi-off" size={11} />Not connected
+      </span>
+    );
+  }
+  // Server time, not the device clock (finding 142).
+  const remain = expiresAt - (window.DT && window.DT.now ? window.DT.now() : Date.now());
   const urgent = remain <= 60000;
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 9px", borderRadius: "var(--radius-full)", fontSize: 12, fontWeight: 600, lineHeight: 1.6, fontVariantNumeric: "tabular-nums",

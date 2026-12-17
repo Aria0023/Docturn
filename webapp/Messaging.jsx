@@ -73,13 +73,20 @@ function statClockText(at, rows, t, now) {
 function StatClock({ m, rows, timings }) {
   const on = !(window.DT && window.DT.moduleOn) || window.DT.moduleOn("messaging.escalation");
   const live = !!(timings && on && m.priority === "stat" && m.id != null && rows.length);
-  const [now, setNow] = React.useState(() => Date.now());
+  // Server time, not the device clock (finding 142).
+  const serverNow = () => (window.DT && window.DT.now ? window.DT.now() : Date.now());
+  const [now, setNow] = React.useState(serverNow);
   React.useEffect(() => {
     if (!live) return undefined;
-    const id = setInterval(() => setNow(Date.now()), 1000);
+    const id = setInterval(() => setNow(serverNow()), 1000);
     return () => clearInterval(id);
   }, [live]);
   if (!live) return null;
+  // Not connected: nothing here is current — never a countdown or an
+  // "escalating…" that may not be happening (finding 93).
+  if (window.DT && window.DT.connectionDown && window.DT.connectionDown()) {
+    return <span data-stat-clock data-escalation="unknown" style={{ color: "var(--muted-foreground)", fontWeight: 600 }}>Not connected — re-alert and escalation status unknown until reconnected</span>;
+  }
   const text = statClockText(m.at, rows, timings, now);
   const outcome = rows.every((d) => d.escalatedAt) ? (rows.some((d) => d.escalatedTo) ? "escalated" : "none") : rows.every((d) => !d.escalatedAt && d.covering === null) ? "no-covering" : "waiting";
   return text ? <span data-stat-clock data-escalation={outcome} title="Unacknowledged STATs are re-alerted, then escalated to the recipient's covering provider — only if one is set" style={{ color: "var(--status-rejected)", fontWeight: 600 }}>{text}</span> : null;
