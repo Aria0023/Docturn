@@ -205,6 +205,9 @@ function EnableAlertsCard() {
   const iosTab = status === "ios-home-screen" && lsGet("dt_install_dismissed") === "1";
   if (unreachable) {
     if (snoozed) return null;
+    // An iPhone Safari tab: the install banner says "Add to Home Screen"
+    // first; this card explains alerts once that banner is out of the way.
+    if (status === "ios-home-screen" && !iosTab) return null;
   } else {
     if (done) return null;
     if (status !== "default" && status !== "error" && !iosTab) return null;
