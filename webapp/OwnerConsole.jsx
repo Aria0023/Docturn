@@ -435,8 +435,33 @@ function HospitalList() {
         </div>
       </Card>
       {d && <OcPager page={d.page} size={d.size} total={d.total} onPage={setPage} />}
+      {ocCan("billing.read") && <DeletedHospitalInvoices />}
       {wizard && <NewHospitalWizard onClose={() => { setWizard(false); r.reload(); }} />}
     </PageWrap>
+  );
+}
+
+// Invoices of hospitals that were deleted: kept, with the hospital's name and
+// code as they were, so the invoice numbers have no gaps.
+function DeletedHospitalInvoices() {
+  const r = useOcFetch("/api/dev/billing/retained-invoices");
+  const list = (r.data && r.data.invoices) || [];
+  if (!list.length) return null;
+  return (
+    <div style={{ marginTop: 20 }}>
+      <SectionTitle>Invoices of deleted hospitals</SectionTitle>
+      <Card style={{ padding: 0, overflow: "hidden" }}>
+        <div data-retained-invoices>
+          {list.map((i, k) => (
+            <div key={i.id} data-retained-invoice={i.number} style={{ display: "flex", gap: 10, flexWrap: "wrap", padding: "10px 16px", borderTop: k ? "1px solid var(--border)" : "none", fontSize: 13, color: "var(--muted-foreground)" }}>
+              <b style={{ color: "var(--foreground)" }}>{i.number}</b>
+              <span style={{ flex: "1 1 160px" }}>{i.hospital} (code {i.hospitalCode}) · hospital deleted</span>
+              <span>{ocMoney(i.totalCents, i.currency)} · {i.status === "paid" ? "paid " + ocDay(i.paidAt) : i.status === "issued" ? "issued, unpaid" : i.status}</span>
+            </div>
+          ))}
+        </div>
+      </Card>
+    </div>
   );
 }
 

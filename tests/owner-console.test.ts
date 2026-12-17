@@ -335,3 +335,43 @@ describe("home page, lists, job health and the smaller truths", () => {
     delete process.env.STRIPE_SECRET_KEY;
   });
 });
+
+describe("the console stays quick at 50 hospitals and 2,000 people (20, 38)", () => {
+  it("server-side search, paging and sorting answer in under a second", async () => {
+    const db = getDb();
+    const made: number[] = [];
+    for (let i = 0; i < 50; i++) {
+      const org = await ctx.storage.createOrganization({
+        name: `Scale ${["Regional", "Community", "Memorial", "General"][i % 4]} Hospital ${String(i).padStart(2, "0")}`,
+        code: "SC" + String(i).padStart(3, "0"), city: "Austin", state: "TX", timezone: "America/Chicago",
+        assignmentTimeoutMin: 10, roundRobinShiftTypes: ["day", "night"], rotationMode: "lowest_census", rotationIndex: 0,
+      });
+      made.push(org.id);
+    }
+    const rows = [];
+    for (let k = 0; k < 2000; k++) {
+      rows.push({ organizationId: made[k % 50]!, username: `scale.user${k}`, passwordHash: "x", role: (["hospitalist", "er_doctor", "staff", "director"] as const)[k % 4], displayName: `Dr. Scale Person ${k}` });
+    }
+    for (let i = 0; i < rows.length; i += 500) await db.insert(users).values(rows.slice(i, i + 500));
+    const { agent } = await devLogin();
+    const timed = async (path: string) => {
+      const t0 = Date.now();
+      const r = await agent.get(path).expect(200);
+      return { ms: Date.now() - t0, body: r.body };
+    };
+    const search = await timed("/api/dev/people?q=person%201999&size=25");
+    expect(search.body.people.map((p: { username: string }) => p.username)).toContain("scale.user1999");
+    expect(search.ms).toBeLessThan(1000);
+    const page = await timed("/api/dev/people?size=25&page=40&sort=hospital");
+    expect(page.body.people.length).toBe(25);
+    expect(page.body.total).toBeGreaterThanOrEqual(2000);
+    expect(page.ms).toBeLessThan(1000);
+    const hosp = await timed("/api/dev/hospitals?q=memorial&size=25&sort=people");
+    expect(hosp.body.total).toBeGreaterThanOrEqual(12);
+    expect(hosp.body.hospitals.length).toBeLessThanOrEqual(25);
+    expect(hosp.ms).toBeLessThan(1000);
+    const home = await timed("/api/dev/overview");
+    expect(home.body.hospitals.total).toBeGreaterThanOrEqual(50);
+    expect(home.ms).toBeLessThan(3000);
+  });
+});

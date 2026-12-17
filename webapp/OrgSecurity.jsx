@@ -547,7 +547,7 @@ function PlatformBroadcastPanel() {
       {result && <Card style={{ padding: 14 }}>
         <div data-broadcast-result role="status" style={{ fontSize: 13, lineHeight: 1.5 }}>
           {result.error ? <span style={{ color: "var(--destructive)", fontWeight: 600 }}>Nothing was sent. {result.error}</span> : <React.Fragment>
-            <strong>Sent to {result.sent.length} organization{result.sent.length === 1 ? "" : "s"} ({result.recipients} recipient{result.recipients === 1 ? "" : "s"}).</strong>
+            <strong>Sent to {result.sent.length} hospital{result.sent.length === 1 ? "" : "s"} ({result.recipients} recipient{result.recipients === 1 ? "" : "s"}).</strong>
             {result.sent.length > 0 && <div style={{ color: "var(--muted-foreground)" }}>{result.sent.map((s) => s.code + " · " + s.recipients).join(", ")}</div>}
             {result.skipped.length > 0 && <div data-broadcast-skipped style={{ marginTop: 6, color: "var(--destructive)" }}>Not sent to: {result.skipped.map((s) => s.code + " (" + (s.reason === "module_disabled" ? "broadcasts switched off" : s.reason) + ")").join(", ")}.</div>}
           </React.Fragment>}

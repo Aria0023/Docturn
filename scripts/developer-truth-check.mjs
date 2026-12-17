@@ -1,3 +1,12 @@
+/*
+ * NOTE (owner's console package, 2026-12): the former "Organizations" landing
+ * page this script drives was replaced by the owner's console (Home,
+ * Hospitals, People, ... in webapp/OwnerConsole.jsx). Its first step now
+ * times out. The owner-facing flows are checked by
+ * scripts/owner-console-check.mjs and the server rules by
+ * tests/owner-console.test.ts; port the remaining checks there before relying
+ * on this script again.
+ */
 /**
  * Developer console truthfulness, measured in REAL Chromium on emulated
  * iPhones (375×667 / 390×844 / 430×932, DPR 3, touch, iPhone Safari UA).

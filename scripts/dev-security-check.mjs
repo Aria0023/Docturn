@@ -315,7 +315,7 @@ try {
   const mText = await page.locator("[data-modules-result]").textContent();
   const maps = [];
   for (const t of tenants) maps.push((await api("GET", "/api/dev/modules/" + t.id)).json.modules[MOD]);
-  rec("M: the confirm dialog says how many organizations", dialogs.some((d) => d.includes("all " + tenants.length + " organization")), dialogs[0]);
+  rec("M: the confirm dialog says how many hospitals", dialogs.some((d) => d.includes("all " + tenants.length + " hospital")), dialogs[0]);
   rec("M: switched off in every hospital on the server", maps.every((v) => v === false) && new RegExp("OFF in " + tenants.length + " of " + tenants.length).test(mText), mText);
   rec("M: the platform organization was not changed", (await api("GET", "/api/modules")).json.modules[MOD] !== false);
   const mAudit = (await api("GET", `/api/dev/audit${Q}&action=module.toggle&limit=1`)).json;
@@ -341,7 +341,7 @@ try {
   await page.locator('[data-platform-broadcast] button:has-text("Send to")').click();
   await page.waitForSelector("[data-broadcast-result]", { timeout: 15000 });
   const bText = await page.locator("[data-broadcast-result]").textContent();
-  rec("B: the confirm dialog says how many organizations; the result says where it went", dialogs.some((d) => d.includes(tenants.length + " organization")) && new RegExp("Sent to " + tenants.length + " organization").test(bText), bText);
+  rec("B: the confirm dialog says how many hospitals; the result says where it went", dialogs.some((d) => d.includes(tenants.length + " hospital")) && new RegExp("Sent to " + tenants.length + " hospital").test(bText), bText);
   let arrived = false;
   for (let i = 0; i < 40 && !arrived; i++) { arrived = await hospital.page.evaluate((t) => (window.DT.getState().broadcasts || []).some((b) => JSON.stringify(b).includes(t)), NOTICE); if (!arrived) await sleep(250); }
   rec("B: the notice arrives on a signed-in hospital user's screen without a reload", arrived);
