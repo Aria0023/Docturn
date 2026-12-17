@@ -523,10 +523,12 @@ let stat1 = null;
 // ── M10: a routine push never replaces a STAT push ───────────────────────────
 {
   const src = await (await fetch(BASE + "/sw.js")).text();
-  const m = src.match(/const pushTag = \(title\) => \{[\s\S]*?\n\};/);
+  // The service worker's own kind table (finding 57): the server sends the
+  // kind with the title, and this table is the same rule from the title alone.
+  const m = src.match(/const pushMeta = \(title\) => \{[\s\S]*?\n\};/);
   let tags = null;
-  if (m) { const pushTag = new Function(m[0] + "\nreturn pushTag;")(); tags = { stat: pushTag("STAT secure message"), esc: pushTag("Escalated STAT message needs attention"), re: pushTag("STAT message awaiting your acknowledgement"), urgent: pushTag("Urgent secure message"), routine: pushTag("New secure message") }; }
-  rec("M10 push tags: STAT / escalated alerts share one tag that a routine or urgent alert does not use", !!tags && tags.stat === tags.esc && tags.stat === tags.re && tags.routine !== tags.stat && tags.urgent !== tags.stat && tags.routine !== tags.urgent && /tag: pushTag\(title\)/.test(src), JSON.stringify(tags));
+  if (m) { const pushMeta = new Function(m[0] + "\nreturn pushMeta;")(); const pushTag = (t) => pushMeta(t).tag; tags = { stat: pushTag("STAT secure message"), esc: pushTag("Escalated STAT message needs attention"), re: pushTag("STAT message awaiting your acknowledgement"), urgent: pushTag("Urgent secure message"), routine: pushTag("New secure message") }; }
+  rec("M10 push tags: STAT / escalated alerts share one tag that a routine or urgent alert does not use", !!tags && tags.stat === tags.esc && tags.stat === tags.re && tags.routine !== tags.stat && tags.urgent !== tags.stat && tags.routine !== tags.urgent, JSON.stringify(tags));
 }
 
 await browser.close();

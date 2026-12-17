@@ -350,8 +350,12 @@ const receiptOf = (text) => page.evaluate((t) => { const el = [...document.query
 }
 // E. Module switches hide the composer controls; a refused STAT is not "sent".
 {
-  // Server switch goes off while this page still believes STAT is available.
+  // A switch change reaches open apps at once (MODULES_UPDATED): the chips go.
   await setModule("messaging.priority", false);
+  const liveGone = await page.waitForFunction(() => ![...document.querySelectorAll("button")].some((b) => /^(STAT|Urgent)$/.test((b.textContent || "").trim()) && b.offsetParent !== null), null, { timeout: 6000 }).then(() => true).catch(() => false);
+  rec("switching priority off removes the STAT/Urgent chips from an open app at once", liveGone);
+  // A page that missed that notice (stale) still offers STAT: the server refuses it.
+  await page.evaluate(() => window.DT.set((s) => { s.modules = Object.assign({}, s.modules, { "messaging.priority": true }); return s; }));
   await page.locator("button", { hasText: /^STAT$/ }).first().click();
   const t = "STAT refused probe " + Date.now();
   await typeAndSend(t);
@@ -369,6 +373,10 @@ const receiptOf = (text) => page.evaluate((t) => { const el = [...document.query
   // Attachments switched off while this page still shows the paperclip.
   await page.evaluate(() => window.DT.set((s) => { s.__toast = null; return s; }));
   await setModule("messaging.attachments", false);
+  const clipLive = await page.waitForFunction(() => !document.querySelector('button[title="Attach a file"]') && !document.querySelector('input[type="file"]'), null, { timeout: 6000 }).then(() => true).catch(() => false);
+  rec("switching attachments off removes the paperclip from an open app at once", clipLive);
+  await page.evaluate(() => window.DT.set((s) => { s.modules = Object.assign({}, s.modules, { "messaging.attachments": true }); return s; }));
+  await page.waitForSelector('input[type="file"]', { state: "attached", timeout: 4000 }).catch(() => {});
   await page.locator('input[type="file"]').setInputFiles({ name: "stale-upload.png", mimeType: "image/png", buffer: png(4, 4) }).catch(() => {});
   const upToast = await page.waitForFunction(() => { const t = document.querySelector("[data-toast]"); return t && /Upload failed/.test(t.textContent || "") ? t.textContent : null; }, null, { timeout: 6000 }).then((h) => h.jsonValue()).catch(() => null);
   rec("a stale upload refused by the switch names it (and the file), not just \"Upload failed\"", /file attachments are switched off/i.test(upToast || "") && /stale-upload\.png/.test(upToast || ""), JSON.stringify(upToast));
@@ -542,7 +550,13 @@ await pctx.close();
   await uiLogin(pb, "er_doctor", "ISPN", "er.doc");
   await toBoard(pb);
   const before = await teamBtns(pb);
-  await setModule("messaging.patientThreads", false); // this page is now stale
+  await setModule("messaging.patientThreads", false);
+  // The switch reaches the open app at once (MODULES_UPDATED): the control goes.
+  const liveGone = await pb.waitForFunction(() => ![...document.querySelectorAll("button")].some((b) => /Message team/.test(b.textContent || "")), null, { timeout: 6000 }).then(() => true).catch(() => false);
+  rec("switching patient threads off removes \"Message team\" from an open app at once", liveGone);
+  // A page that missed that notice (stale) still shows it: the server refuses the tap.
+  await pb.evaluate(() => window.DT.set((s) => { s.modules = Object.assign({}, s.modules, { "messaging.patientThreads": true }); return s; }));
+  await pb.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => /Message team/.test(b.textContent || "")), null, { timeout: 4000 }).catch(() => {});
   await pb.locator("button", { hasText: "Message team" }).first().click().catch(() => {});
   const t = await pb.waitForFunction(() => { const x = document.querySelector("[data-toast]"); return x ? x.textContent : null; }, null, { timeout: 6000 }).then((h) => h.jsonValue()).catch(() => null);
   rec("a stale tap says patient threads are switched off (not \"Try again\")", before > 0 && /Patient-linked threads are switched off/.test(t || "") && !/Try again/.test(t || ""), JSON.stringify({ before, toast: t }));

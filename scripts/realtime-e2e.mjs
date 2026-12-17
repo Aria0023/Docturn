@@ -145,8 +145,10 @@ const tag = Date.now().toString(36);
   const m = await findMsg(page, "rt-A stat " + tag);
   rec("A SHO-65: the frame's attachment metadata is rendered data (id + url, no bytes)", m && m.attachments.length === 1 && m.attachments[0].id === up.body.id && /\/api\/messaging\/attachments\/\d+$/.test(m.attachments[0].url), JSON.stringify(m && m.attachments));
   const unread = await page.evaluate(() => window.DT.unreadMessages());
+  // The title adds admission requests waiting for this person (findings 0 / 56).
+  const offers = await page.evaluate(() => (window.DT.pendingOffers ? window.DT.pendingOffers() : 0));
   const title = await page.title();
-  rec("A MIN-17: document.title carries the unread count", unread >= 2 && title === "(" + unread + ") DocTurn", `title="${title}" unread=${unread}`);
+  rec("A MIN-17: document.title carries the unread count", unread >= 2 && title === "(" + (unread + offers) + ") DocTurn", `title="${title}" unread=${unread} offers=${offers}`);
   const dot = await page.evaluate(() => { const b = [...document.querySelectorAll('nav[aria-label="Primary"] button')].find((x) => /Messages/.test(x.textContent || "")); const s = b && [...b.querySelectorAll("span")].find((x) => getComputedStyle(x).backgroundColor !== "rgba(0, 0, 0, 0)" && x.getBoundingClientRect().width <= 12); return !!s; });
   rec("A MIN-17: the Messages tab shows the unread dot", dot);
   // Read it: open Messages → the thread; its count leaves the title.
@@ -158,7 +160,8 @@ const tag = Date.now().toString(36);
   await sleep(300);
   const left = await page.evaluate(() => window.DT.unreadMessages());
   const t2 = await page.title();
-  rec("A MIN-17: reading the thread takes its count out of the title (cleared when nothing else is unread)", left === unread - threadUnread && t2 === (left > 0 ? "(" + left + ") DocTurn" : "DocTurn"), `title="${t2}" (was ${unread}, thread ${threadUnread})`);
+  const offers2 = await page.evaluate(() => (window.DT.pendingOffers ? window.DT.pendingOffers() : 0));
+  rec("A MIN-17: reading the thread takes its count out of the title (cleared when nothing else is unread)", left === unread - threadUnread && t2 === (left + offers2 > 0 ? "(" + (left + offers2) + ") DocTurn" : "DocTurn"), `title="${t2}" (was ${unread}, thread ${threadUnread}, offers ${offers2})`);
   rec("A: no page errors", log.errors.filter((e) => !/Failed to load resource/.test(e)).length === 0, log.errors.join(" | "));
   await ctx.close();
 }

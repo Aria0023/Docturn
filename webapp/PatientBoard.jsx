@@ -426,7 +426,7 @@ function PatientBoard({ patients, role, providers = [], modules, canCustomize, o
             const on = dept === d;
             return (
               <button key={d} onClick={() => setDept(d)}
-                style={{ padding: "6px 13px", borderRadius: 5, border: "none", cursor: "pointer", fontSize: 12.5, fontWeight: 600,
+                style={{ flexShrink: 0, whiteSpace: "nowrap", padding: "6px 13px", borderRadius: 5, border: "none", cursor: "pointer", fontSize: 12.5, fontWeight: 600,
                   background: on ? "var(--card)" : "transparent", color: on ? "var(--primary-ink)" : "var(--muted-foreground)", boxShadow: on ? "var(--shadow-sm)" : "none" }}>
                 {d === "ALL" ? "All units" : d}
               </button>

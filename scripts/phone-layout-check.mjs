@@ -488,21 +488,13 @@ async function checkErDirectorHome(page) {
 }
 
 async function checkDeveloper(page) {
-  await nav(page, "dashboard");
-  await noOverflow(page, "developer organizations");
-  const m = await page.evaluate(() => {
-    const M = window.__m;
-    const cfg = M.byText("button", /^Config$/), man = M.byText("button", /^Manage$/), open = M.byText("button", /^Open portal$/);
-    const tiles = [...document.querySelectorAll("div")].filter((d) => getComputedStyle(d).fontSize === "28px" && getComputedStyle(d).fontWeight === "700").map((v) => v.parentElement);
-    const tops = [...new Set(tiles.map((t) => Math.round(M.rect(t).top)))];
-    const tileOverflow = tiles.some((t) => t.scrollWidth > t.clientWidth + 1 || [...t.querySelectorAll("div")].some((d) => d.scrollWidth > d.clientWidth + 1));
-    const g = (els) => ({ n: els.length, allVisible: els.every((e) => M.fullyVisible(e)), first: els[0] ? M.rect(els[0]) : null });
-    return { cfg: g(cfg), man: g(man), open: g(open), tiles: tiles.length, rows: tops.length, tileOverflow };
-  });
-  rec("developer organizations: Config buttons fully visible", m.cfg.n > 0 && m.cfg.allVisible, m.cfg.first ? rectStr(m.cfg.first) : "none");
-  rec("developer organizations: Manage buttons fully visible", m.man.n > 0 && m.man.allVisible, m.man.first ? rectStr(m.man.first) : "none");
-  rec("developer organizations: 'Open portal' buttons fully visible", m.open.n === 0 || m.open.allVisible, m.open.first ? rectStr(m.open.first) : "none");
-  rec("developer organizations: KPI tiles 2-up and values not clipped", m.tiles > 0 && m.tiles / m.rows >= 2 && !m.tileOverflow, `${m.tiles} tiles / ${m.rows} rows overflow=${m.tileOverflow}`);
+  // The owner's console (webapp/OwnerConsole.jsx) replaced the old
+  // Organizations landing page; its tiles, lists and phone tab bar are
+  // measured by scripts/owner-console-check.mjs. Here: no sideways scroll.
+  for (const id of ["dashboard", "hospitals", "people", "system", "owner-settings"]) {
+    await nav(page, id);
+    await noOverflow(page, `developer ${id}`);
+  }
   for (const [id, label] of [["enterprise", "enterprise defaults"], ["settings", "organization config"]]) {
     await nav(page, id);
     await noOverflow(page, `developer ${label}`);
@@ -748,7 +740,7 @@ async function checkSettingsTabs(page, label) {
     await nav(page, id);
     const t = await page.evaluate(() => {
       const M = window.__m;
-      const mon = M.byText("button", /^Compliance monitor$/).find((b) => b.parentElement && b.parentElement.querySelectorAll(":scope > button").length === 4);
+      const mon = M.byText("button", /^Compliance monitor$/).find((b) => b.parentElement && b.parentElement.querySelectorAll(":scope > button").length >= 4);
       if (!mon) return null;
       const strip = mon.parentElement;
       const tabs = [...strip.querySelectorAll(":scope > button")];
@@ -757,14 +749,15 @@ async function checkSettingsTabs(page, label) {
       const info = tabs.map((b) => ({ text: b.textContent.trim(), w: M.rect(b).width, spill: M.labelSpill(b), h: M.rect(b).height }));
       // how far each tab's label is drawn into the NEXT tab's box
       const into = tabs.slice(0, -1).map((b, i) => { const c = M.contentBox(b); return c ? Math.max(0, c.right - M.rect(tabs[i + 1]).left) : 0; });
-      strip.scrollLeft = strip.scrollWidth;
+      // Scroll the strip until the tab is in view (it is no longer the last).
+      strip.scrollLeft = Math.max(0, mon.offsetLeft - strip.offsetLeft - 4);
       const after = M.rect(mon);
       const reach = after.left >= stripR.left - 0.5 && after.right <= stripR.right + 0.5 && M.inViewportX(after) && M.labelSpill(mon) <= 1;
       strip.scrollLeft = 0;
       return { info, into, reach, after, stripRight: stripR.right, sw: strip.scrollWidth, cw: strip.clientWidth, vw: window.innerWidth };
     });
     const l = `${label} ${id}`;
-    if (!t) { rec(`${l}: Settings tab strip present (4 tabs)`, false); continue; }
+    if (!t) { rec(`${l}: Settings tab strip present (4+ tabs)`, false); continue; }
     rec(`${l}: every Settings tab label inside its own tab`, t.info.every((b) => b.spill <= 1), t.info.map((b) => `${b.text}=${fmt(b.w)}px${b.spill > 1 ? `(+${fmt(b.spill)} outside)` : ""}`).join(" "));
     rec(`${l}: no Settings tab label drawn over the next tab`, t.into.every((d) => d <= 0.5), `overlap into next=${t.into.map(fmt).join("/")}px`);
     rec(`${l}: Settings tab strip inside the viewport`, t.stripRight <= t.vw + 0.5, `strip.right=${fmt(t.stripRight)} scrollWidth=${t.sw} clientWidth=${t.cw}`);
@@ -803,7 +796,8 @@ const OPENERS = {
   // (The ER roster's local "Add" form is gone — ER physician accounts are
   // added in People, A.CON clinical #2 — so the dashboard opens nothing.)
   er_director: { access: ["Add person"] },
-  developer: { dashboard: ["Add user / provider"] },
+  // (The owner's console adds hospitals and people in its own guided flows:
+  // scripts/owner-console-check.mjs.)
 };
 async function sweepLabels(page, role, label) {
   for (const id of SCREENS[role]) {
