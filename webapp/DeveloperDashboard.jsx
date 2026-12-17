@@ -267,9 +267,9 @@ function DeleteUserModal({ user, orgName, onClose, onDeleted }) {
     setBusy(true); setErr(null);
     window.DT.actions.deleteUserConfirmed(user).then(() => { if (onDeleted) onDeleted(); onClose(); }, (e) => { setBusy(false); setErr((e && e.message) || "Not deleted."); });
   };
-  const where = user.role === "developer" ? "the platform (all organizations)" : (orgName || user.org) + " (" + user.org + ")";
+  const where = user.role === "developer" ? "DocTurn staff" : (orgName || user.org);
   return (
-    <Modal title="Delete user" subtitle="This cannot be undone." icon="alert-triangle" width={460} onClose={onClose}
+    <Modal title="Delete person" subtitle="This cannot be undone." icon="alert-triangle" width={460} onClose={onClose}
       children={
         <div data-delete-user={user.username || user.name} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div data-delete-user-text style={{ background: "var(--status-rejected-bg)", border: "1px solid var(--destructive)", borderRadius: "var(--radius-md)", padding: 13, fontSize: 13, lineHeight: 1.55 }}>
@@ -328,13 +328,13 @@ function UserManageModal({ userId, organizations = [], onClose }) {
   const h = { fontSize: 11.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--muted-foreground)" };
   if (confirmDelete) return <DeleteUserModal user={user} orgName={orgName} onClose={() => setConfirmDelete(false)} onDeleted={onClose} />;
   return (
-    <Modal title="Manage user" subtitle={user.name + " · " + (isDev ? "Developer (all organizations)" : orgName + " (" + user.org + ")")} icon="user-cog" width={540} onClose={onClose}
+    <Modal title="Manage person" subtitle={user.name + " · " + (isDev ? "DocTurn operator" : orgName)} icon="user-cog" width={540} onClose={onClose}
       children={
         <div data-manage-user={user.username || user.name} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div data-manage-state style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            {user.disabled ? <Badge status="rejected">Deactivated</Badge> : <Badge status="accepted">Active</Badge>}
+            {user.disabled ? <Badge status="rejected">Deactivated</Badge> : <Badge status="accepted">Can sign in</Badge>}
             {user.mustChangePassword && <Badge status="pending">One-time password not yet used</Badge>}
-            {user.twoFactorEnabled && <Badge variant="outline">Two-factor on</Badge>}
+            {user.twoFactorEnabled && <Badge variant="outline">Two-step sign-in on</Badge>}
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -372,8 +372,8 @@ function UserManageModal({ userId, organizations = [], onClose }) {
               {user.disabled
                 ? <Button size="sm" variant="outline" icon="user-check" disabled={!!busy} onClick={() => run("reactivate", () => a.reactivateUser(user.id))}>{busy === "reactivate" ? "Restoring…" : "Reactivate"}</Button>
                 : <Button size="sm" variant="outline" icon="user-x" disabled={!!busy} onClick={() => run("deactivate", () => a.deactivateUser(user.id))}>{busy === "deactivate" ? "Removing…" : "Deactivate"}</Button>}
-              <Button size="sm" variant="outline" icon="key-round" disabled={!!busy} onClick={() => run("reset", () => a.resetUserPassword(user.id, user.name))}>{busy === "reset" ? "Resetting…" : "Reset password"}</Button>
-              <Button size="sm" variant="outline" icon="smartphone" disabled={!!busy} onClick={() => run("mfa", () => a.resetUserMfa(user.id, user.name))}>{busy === "mfa" ? "Resetting…" : "Reset two-factor"}</Button>
+              <Button size="sm" variant="outline" icon="key-round" disabled={!!busy} onClick={() => { if (window.confirm("Reset " + user.name + "'s password? Their current password stops working at once and they are signed out everywhere.")) run("reset", () => a.resetUserPassword(user.id, user.name)); }}>{busy === "reset" ? "Resetting…" : "Reset password"}</Button>
+              <Button size="sm" variant="outline" icon="smartphone" disabled={!!busy} onClick={() => { if (window.confirm("Reset " + user.name + "'s two-step sign-in? They can then sign in with their password alone until they set it up again.")) run("mfa", () => a.resetUserMfa(user.id, user.name)); }}>{busy === "mfa" ? "Resetting…" : "Reset two-step sign-in"}</Button>
               <Button size="sm" variant="outline" icon="log-out" disabled={!!busy} onClick={() => run("signout", () => a.devSignOutUser(user))}>{busy === "signout" ? "Signing out…" : "Sign out everywhere"}</Button>
             </div>
             <div style={{ fontSize: 12, color: "var(--muted-foreground)", lineHeight: 1.45 }}>Reset password shows a one-time password once. Deactivate removes access at once and keeps the record.</div>
@@ -386,7 +386,7 @@ function UserManageModal({ userId, organizations = [], onClose }) {
             </div>
           )}
           <div style={{ display: "flex", justifyContent: "space-between", gap: 8, borderTop: "1px solid var(--border)", paddingTop: 14, flexWrap: "wrap" }}>
-            <Button size="sm" variant="ghost" icon="trash-2" style={{ color: "var(--destructive)" }} disabled={!!busy} onClick={() => setConfirmDelete(true)}>Delete user…</Button>
+            <Button size="sm" variant="ghost" icon="trash-2" style={{ color: "var(--destructive)" }} disabled={!!busy} onClick={() => setConfirmDelete(true)}>Delete person…</Button>
             <Button size="sm" variant="outline" onClick={onClose}>Done</Button>
           </div>
         </div>
@@ -1229,4 +1229,5 @@ function DeveloperDashboard({ organizations, devUsers, roleColors, diagnostics, 
   );
 }
 
-Object.assign(window, { DeveloperDashboard, UserManageModal, DeleteUserModal });
+// The owner's console (OwnerConsole.jsx) reuses these pieces on its own pages.
+Object.assign(window, { DeveloperDashboard, UserManageModal, DeleteUserModal, EditOrgModal, SuspendOrgModal, OrgAutocomplete, SystemHealthCard, ClusterCard, ModToggle, DSelect, DialogError, tzSelectOptions, tzOffset, fmtWhen, devClock });

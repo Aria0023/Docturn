@@ -28,8 +28,8 @@ function ComplianceOverview({ onOpenOrg }) {
     <PageWrap>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", padding: "10px 14px", marginBottom: 16, borderRadius: "var(--radius-md)", background: "var(--inverse)", color: "var(--inverse-foreground)" }}>
         <Icon name="shield-check" size={16} color="var(--inverse-accent)" />
-        <span style={{ fontSize: 13, fontWeight: 600 }}>Compliance by organization</span>
-        <span style={{ fontSize: 12, color: "var(--inverse-muted)" }}>Each tenant's audit trail is isolated — open one for the full HIPAA log.</span>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>Compliance by hospital</span>
+        <span style={{ fontSize: 12, color: "var(--inverse-muted)" }}>Each hospital's audit trail is isolated — open one for the full HIPAA log.</span>
       </div>
 
       <div style={{ display: "flex", gap: 14, marginBottom: 18 }}>
@@ -40,7 +40,7 @@ function ComplianceOverview({ onOpenOrg }) {
       </div>
 
       <div style={{ marginBottom: 12, maxWidth: 360 }}>
-        <Field icon="search" value={q} onChange={setQ} placeholder="Search organizations…" />
+        <Field icon="search" value={q} onChange={setQ} placeholder="Search hospitals…" />
       </div>
 
       {rows === null && <Card style={{ padding: 28, textAlign: "center", fontSize: 13, color: "var(--muted-foreground)" }}>Loading compliance…</Card>}
@@ -74,7 +74,7 @@ function ComplianceOverview({ onOpenOrg }) {
           </Card>
         ))}
         {rows !== null && list.length === 0 && (
-          <Card style={{ padding: 28, textAlign: "center", fontSize: 13, color: "var(--muted-foreground)" }}>No organizations match.</Card>
+          <Card style={{ padding: 28, textAlign: "center", fontSize: 13, color: "var(--muted-foreground)" }}>No hospitals match.</Card>
         )}
       </div>
     </PageWrap>
