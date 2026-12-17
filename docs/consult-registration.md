@@ -10,8 +10,18 @@ driven by the server, never hardcoded lists (A.CON clinical #19-#23):
 - The "Add PA / NP" pool is the org's **real, active** PA/NP/RN accounts (any
   role — a PA without a rotation profile is included), each with its account
   id. An org with none offers no picker.
-- Each ticked consult is sent with the admission: after `POST /api/patients` +
-  `POST /api/assignments`, one `POST /api/patients/:id/consults` per service
+- **Consultant (specialist) accounts.** A cardiologist, GI or other
+  physician who only answers consults is added in People as **Consultant
+  (specialist)** (`POST /api/director/hospitalists` with `role: "consultant"`;
+  a director can also switch an existing hospitalist with
+  `PATCH /api/hospitalists/:id/consultant`). It is a hospitalist account whose
+  rotation profile is `consultant_only`: it can be picked as a service's
+  on-call or backup and answers consults, and the server NEVER offers it an
+  admission — not round-robin, not by name, not as "Next hospitalist", not as
+  the covering doctor at shift end. The demo hospital's existing consultants
+  stay hospitalists who also answer consults.
+- Each ticked consult is sent with the admission: after
+  `POST /api/admissions/send` (the patient made and routed in one call), one `POST /api/patients/:id/consults` per service
   naming the team (on-call + PA/NPs, `{ name, userId? }`). The server refuses
   a `userId` that is not an active account of the org (`400
   unknown_consultant`).

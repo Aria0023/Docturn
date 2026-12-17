@@ -14,9 +14,10 @@ row per run; every CSV export and every change to a saved report is audited.
 | Provider load | Each hospitalist's census counter, cap, open slots, waiting requests |
 | Code history | Every code called: answers, duration, steps against target |
 
-These read DocTurn's own records. DocTurn removes a patient after the
-organization's auto-clean window (24 hours by default), so Team census is the
-patients DocTurn still has on record, not the hospital's full census. When the
+These read DocTurn's own records. The hourly auto-clean (24 hours by default)
+removes requests nobody accepted and patients discharged that long ago; it
+never removes a patient still admitted, still waiting for an answer or with a
+consult still open, so Team census keeps every admitted patient. When the
 hospitalists' census counters and the rows differ, the report says so.
 
 Anyone with access can build a custom report: pick the data, the columns, up
@@ -36,6 +37,15 @@ waiting), the median and slowest time to accept, a table by hospitalist and by
 time of day (07–15, 15–23, 23–07 in the hospital's time zone), how many
 stuck-admission alerts fired and the codes called. Staff names and numbers
 only; no patient appears. Both print.
+
+How a request is counted:
+- **Accepted** — a doctor accepted it, whatever happened after: a patient
+  discharged since, or moved to another hospitalist by a director, still
+  counts as accepted, and the time to accept is the time they took.
+- **Unanswered** — the request really timed out in front of the doctor. A
+  request handed on at the end of a shift, moved by a director, released when
+  the doctor was taken off shift or deactivated, or withdrawn by the ER is
+  not counted against them.
 
 DocTurn removes a patient and its requests after the auto-clean window. From
 this version on, the outcome of each request (ids and times only) is kept when
