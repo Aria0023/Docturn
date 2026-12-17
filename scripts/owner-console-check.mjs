@@ -128,6 +128,8 @@ rec("P: the list is paged (at most 25 rows)", (await page.locator("[data-person-
 await page.locator("[data-person-row='chen'] button", { hasText: "View as" }).click();
 await until(() => page.locator("[data-view-as-dialog]").count());
 rec("V: view-as asks for a reason first", await page.locator("dialog[open] button", { hasText: "View read-only" }).isDisabled());
+const viewWrites = [];
+page.on("response", (r) => { const u = new URL(r.url()); if (u.pathname.startsWith("/api/") && r.request().method() !== "GET") viewWrites.push(r.request().method() + " " + u.pathname + " " + r.status()); });
 await page.locator("[data-view-as-reason] input").fill("Support request: cannot see census");
 await page.locator("dialog[open] button", { hasText: "View read-only" }).click();
 await until(() => page.locator("[data-testid='impersonation-banner']").count(), 15000);
@@ -141,6 +143,9 @@ await page.evaluate(() => window.scrollTo(0, 2000));
 await sleep(200);
 const box2 = await banner.boundingBox();
 rec("V: the banner stays visible after scrolling", box2 && box2.y >= -1 && box2.y < 200, JSON.stringify(box2));
+await nav(page, "messages");
+await sleep(1500);
+rec("V: the person's screens load while viewing (no refused background request)", !viewWrites.some((w) => / 403$/.test(w)), viewWrites.join(" | "));
 const send = await api("POST", "/api/messaging/send", { conversationId: 1, content: "should not send" });
 rec("V: a send from the view is refused by the server", send.status === 403 && send.json && send.json.error === "view_only", JSON.stringify(send));
 await page.locator("[data-testid='impersonation-banner'] button", { hasText: "Back to my console" }).click();

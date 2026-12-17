@@ -94,6 +94,12 @@ describe("operator roles are enforced by the server (13, 32, 66, 121, 133)", () 
     const full = (await owner.get("/api/dev/purchase-requests").expect(200)).body.requests.find((r: { organizationName: string }) => r.organizationName === "Contact Test Hospital");
     expect(full.email).toBe("pat@example.org");
     expect((await agent.patch(`/api/dev/purchase-requests/${row.id}`).send({ status: "contacted" })).status).toBe(403);
+    // Batched reads are reads for every operator role, and stay redacted inside.
+    const batch = await agent.post("/api/batch").send({ paths: ["/api/dev/purchase-requests", "/api/dev/hospitals"] });
+    expect(batch.status).toBe(200);
+    expect(batch.body.results.map((r: { status: number }) => r.status)).toEqual([200, 200]);
+    const inner = batch.body.results[0].body.requests.find((r: { organizationName: string }) => r.organizationName === "Contact Test Hospital");
+    expect(inner.email).toBeNull();
     expect((await agent.post("/api/dev/organizations").send({ name: "Nope Hospital" })).status).toBe(403);
   });
 
@@ -163,6 +169,10 @@ describe("view-as is read-only, needs a reason, and records the operator as the 
     expect(ack.body.message).toMatch(/read-only/);
     const send = await agent.post("/api/messaging/send").send({ conversationId: convo.body.id, content: "sent as patel" });
     expect(send.status).toBe(403);
+    // Batched reads (how the app loads its screens) still work while viewing.
+    const batch = await agent.post("/api/batch").send({ paths: ["/api/patients", "/api/messaging/conversations"] });
+    expect(batch.status).toBe(200);
+    expect(batch.body.results.map((r: { status: number }) => r.status)).toEqual([200, 200]);
     // The way back still works.
     const back = await agent.post("/api/dev/impersonate/stop").send({});
     expect(back.status).toBe(200);
@@ -350,7 +360,7 @@ describe("the console stays quick at 50 hospitals and 2,000 people (20, 38)", ()
     }
     const rows = [];
     for (let k = 0; k < 2000; k++) {
-      rows.push({ organizationId: made[k % 50]!, username: `scale.user${k}`, passwordHash: "x", role: (["hospitalist", "er_doctor", "staff", "director"] as const)[k % 4], displayName: `Dr. Scale Person ${k}` });
+      rows.push({ organizationId: made[k % 50]!, username: `scale.user${k}`, passwordHash: "x", role: (["hospitalist", "er_doctor", "staff", "director"] as const)[k % 4]!, displayName: `Dr. Scale Person ${k}` });
     }
     for (let i = 0; i < rows.length; i += 500) await db.insert(users).values(rows.slice(i, i + 500));
     const { agent } = await devLogin();

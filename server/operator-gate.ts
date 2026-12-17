@@ -79,8 +79,22 @@ const SELF_SERVICE = [
   /^\/api\/dev\/impersonate\/stop$/,
   /^\/api\/(2fa|mfa|account|me|session)(\/|$)/,
   /^\/api\/settings\/me$/,
+  // Messages between DocTurn staff, inside the platform's own organization
+  // (every messaging route is scoped to the caller's organization).
+  /^\/api\/messaging\//,
   /^\/api\/mobile\/device-tokens(\/|$)/,
 ];
+
+/**
+ * POST /api/batch carries several READS (server/routes/batch.ts): GET only,
+ * each replayed through the whole app — and so through these gates — on its
+ * own. It is a read here too.
+ */
+const READ_ONLY_POSTS = [/^\/api\/batch$/];
+export function isReadRequest(method: string, path: string): boolean {
+  const m = method.toUpperCase();
+  return m === "GET" || m === "HEAD" || m === "OPTIONS" || (m === "POST" && READ_ONLY_POSTS.some((re) => re.test(path)));
+}
 
 export function capabilityFor(method: string, path: string): OperatorCapability | "self" | null {
   const m = method.toUpperCase();
@@ -147,8 +161,8 @@ export function operatorGate(): RequestHandler {
       const role = operatorRoleOf(me);
       if (!role) return next();
       const method = req.method.toUpperCase();
-      const cap = capabilityFor(method, path);
-      const isRead = method === "GET" || method === "HEAD" || method === "OPTIONS";
+      const isRead = isReadRequest(method, path);
+      const cap = isRead && method === "POST" ? "self" : capabilityFor(method, path);
       let allowed: boolean;
       if (cap === "self") allowed = true;
       else if (cap) allowed = operatorCan(role, cap);
@@ -197,9 +211,8 @@ const VIEW_AS_EXITS = [/^\/api\/dev\/impersonate\/stop$/, /^\/api\/logout$/, /^\
 
 export function viewAsGate(): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
-    const method = req.method.toUpperCase();
-    if (method === "GET" || method === "HEAD" || method === "OPTIONS") return next();
     const path = gatePath(req);
+    if (isReadRequest(req.method, path)) return next();
     if (!path.startsWith("/api/")) return next();
     if (!sessionIsBorrowed(req.session)) return next();
     if (VIEW_AS_EXITS.some((re) => re.test(path))) return next();

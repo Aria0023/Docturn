@@ -156,7 +156,7 @@ function OrgConfig({ scope, org }) {
           <h2 style={{ fontSize: 19, fontWeight: 800, margin: 0, letterSpacing: "-.01em" }}>{title}</h2>
           <div style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>{isEnt ? "Every hospital" : <span className="ds-mono">{org ? org.code : ""}</span>}</div>
         </div>
-        {!isEnt && org && <Button size="sm" icon="log-in" onClick={() => a.manageOrg(scope)}>Manage full portal</Button>}
+        {!isEnt && org && <Button size="sm" icon="eye" onClick={() => a.manageOrg(org || scope)}>View as director (read-only)</Button>}
       </div>
       <div style={{ fontSize: 13, color: "var(--muted-foreground)", lineHeight: 1.5, marginBottom: 16, maxWidth: 720 }}>{sub}</div>
 

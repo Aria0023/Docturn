@@ -49,6 +49,8 @@ async function open(width) {
   await inputs[2].fill(PW);
   await page.locator('button:has-text("Sign in")').last().click();
   await page.waitForFunction(() => { const s = window.DT && window.DT.getState(); return !!(s && s.session && s.session.role); }, null, { timeout: 20000 });
+  // The Cluster card lives on the owner's console System page.
+  await page.evaluate(() => window.DT.actions.setNav("system"));
   await sleep(1500);
   const api = (method, path, body) => page.evaluate(([m, p, b]) => fetch(p, { method: m, credentials: "include", headers: b ? { "Content-Type": "application/json" } : {}, body: b ? JSON.stringify(b) : undefined }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) })), [method, path, body]);
   return { ctx, page, apiLog, api };
