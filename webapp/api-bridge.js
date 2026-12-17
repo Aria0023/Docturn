@@ -321,12 +321,22 @@
         // bodies, so the client's own idle auto-lock matches the server's
         // expiry instead of a hard-coded 15 minutes. Absent = the platform
         // default, which is what the timer falls back to.
-        if (d && (path === "/api/user" || path === "/api/session")) noteIdleMinutes(d.idleMinutes != null ? d : (d.user || {}));
+        if (d && (path === "/api/user" || path === "/api/session")) { noteIdleMinutes(d.idleMinutes != null ? d : (d.user || {})); noteDemoOrg(d.user || d); }
+        // A newer client was deployed while this page stayed open (finding 64).
+        try { if (DT._noteServerBuild && r.headers && r.headers.get) DT._noteServerBuild(r.headers.get("X-DocTurn-Build")); } catch (e) { /* no header */ }
         return d;
       });
     });
   }
 
+  // One of the seeded demonstration hospitals (finding 53): only there do the
+  // demo controls show. The server decides (GET /api/user `demoOrg`).
+  function noteDemoOrg(body) {
+    if (!body || body.authenticated === false || body.id == null) return;
+    var v = body.demoOrg === true;
+    if (DT.getState().demoOrg === v) return;
+    DT.set(function (s) { s.demoOrg = v; return s; });
+  }
   // The server's idle window for this org, in minutes (null = the platform
   // default). Never a client decision: it is only what the server sent.
   function noteIdleMinutes(body) {
@@ -1810,6 +1820,9 @@
     } catch (e) { hex = Date.now().toString(16) + Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2); }
     return "c-" + hex.slice(0, 40);
   }
+  // A message on this page that the server has not stored yet (sending, or
+  // "Not sent"): kept only in memory, so a reload would lose it (finding 64).
+  DT.hasUnsentMessages = function () { return outbox.some(function (o) { return o.owner === meId; }); };
   function findOutbox(localId) { return outbox.find(function (o) { return o.localId === localId; }) || null; }
   // Retry a failed message as-is, or (when only its priority was refused) as routine.
   DT.actions.retryMessage = function (localId, opts) {
@@ -2012,6 +2025,8 @@
         // re-timed a shift: re-read the server's (content-free frames).
         else if (ev.type === "ADMISSIONS_UPDATED") { var rl = DT.getState().session; if (rl && rl.role === "director") DT.actions.loadAdmissions(); }
         else if (ev.type === "SHIFTS_UPDATED") DT.actions.loadShifts();
+        // Someone asked to join and is waiting for a director (findings 47 / 99).
+        else if (ev.type === "REGISTRATION_PENDING") { if (DT.onRegistrationPending) DT.onRegistrationPending(); }
         // ER diversion declared / lifted, or the ER roster changed, in another
         // session: re-read the server's (content-free frames).
         else if (ev.type === "DIVERSION_UPDATED") { var rd = DT.getState().session; if (rd && rd.role === "er_director") DT.actions.loadErDiversion(); }
@@ -6143,7 +6158,7 @@
         var myId = s.me && s.me.id != null ? s.me.id : meId;
         s.accounts = (users || []).map(function (u) {
           return { id: u.id, name: u.name, username: u.username || "", role: u.role, org: u.org, specialty: u.specialty || "", credential: u.credential || "",
-            jobTitle: u.jobTitle || "", disabled: !!u.disabled, mustChangePassword: !!u.mustChangePassword, self: u.id === myId };
+            jobTitle: u.jobTitle || "", phone: u.phone || null, disabled: !!u.disabled, mustChangePassword: !!u.mustChangePassword, self: u.id === myId };
         });
         s.accountsOrg = org;
         s.accountsError = null;
@@ -6286,10 +6301,33 @@
     DT.set(function (s) { s.__toast = { tone: "rejected", title: "Could not " + what, msg: msg }; return s; });
   }
   DT.actions.deactivateUser = function (id) {
-    return api("POST", "/api/accounts/" + id + "/deactivate").then(function () {
+    return api("POST", "/api/accounts/" + id + "/deactivate").then(function (r) {
       refreshPeople();
-      DT.set(function (s) { s.__toast = { tone: "accepted", title: "Access removed", msg: "The account can no longer sign in; any open sessions end on their next request." }; return s; });
+      // The consult services that now have nobody on call (finding 51): say
+      // so, and offer to pick someone straight away.
+      var gone = (r && r.uncoveredServices) || [];
+      var names = gone.map(function (x) { return x.name; }).join(", ");
+      DT.set(function (s) { s.__toast = gone.length
+        ? { tone: "rejected", title: "Access removed: " + names + " now has nobody on call", msg: "Consult requests to " + (gone.length === 1 ? "it" : "them") + " alert nobody until you pick someone." }
+        : { tone: "accepted", title: "Access removed", msg: "The account can no longer sign in; any open sessions end on their next request." }; return s; });
+      if (gone.length && typeof window.confirm === "function" && window.confirm(names + (gone.length === 1 ? " has" : " have") + " nobody on call now. Pick a replacement now?")) DT.actions.setNav("consult");
+      return r;
     }).catch(function (e) { accountError(e, "deactivate"); });
+  };
+  // The confirmation names the consult services this person is on call or
+  // backup for (finding 51), read from the server first.
+  DT.actions.confirmDeactivate = function (id, name) {
+    var pins = DT.actions.loadOnCallPins ? DT.actions.loadOnCallPins(id) : Promise.resolve([]);
+    return Promise.resolve(pins).then(function (list) {
+      list = list || [];
+      var on = list.filter(function (p) { return p.as === "on_call"; }).map(function (p) { return p.name; });
+      var back = list.filter(function (p) { return p.as === "backup"; }).map(function (p) { return p.name; });
+      var text = "Remove " + name + "'s access? They are signed out now and cannot sign in until restored.";
+      if (on.length) text += "\n\n" + name + " is on call for " + on.join(", ") + ". " + (on.length === 1 ? "That service" : "Those services") + " will have nobody on call, and consult requests will alert nobody until you pick someone.";
+      if (back.length) text += "\n\n" + name + " is the backup for " + back.join(", ") + ".";
+      if (!window.confirm(text)) return false;
+      return DT.actions.deactivateUser(id);
+    });
   };
   DT.actions.reactivateUser = function (id) {
     return api("POST", "/api/accounts/" + id + "/reactivate").then(function () {

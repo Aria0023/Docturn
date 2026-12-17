@@ -301,6 +301,10 @@ function PeopleManager({ domainRoles }) {
                           <PeopleAction title={"Change job title for " + u.name} icon="id-card" label="Job title"
                             onClick={() => { const v = window.prompt("Job title for " + u.name + " (shown beside their name; leave empty to clear):", u.jobTitle || ""); if (v !== null) a.setUserJobTitle(u.id, u.name, v); }} />
                         )}
+                        {canChangeRoles && !u.disabled && a.setUserPhone && (
+                          <PeopleAction title={"Mobile number for " + u.name + " (for text alerts)"} icon="smartphone" label={u.phone ? "Mobile: " + u.phone : "Mobile number"}
+                            onClick={() => { const v = window.prompt("Mobile number for " + u.name + ", for text alerts when texting is set up (leave empty to remove):", u.phone || ""); if (v !== null) a.setUserPhone(u.id, u.name, v); }} />
+                        )}
                         <PeopleAction title={"Reset two-factor for " + u.name} icon="shield-off" label="Reset two-factor"
                           onClick={() => { if (window.confirm("Clear " + u.name + "'s two-factor authentication? They will sign in with their password and set it up again.")) a.resetUserMfa(u.id, u.name); }} />
                         {/* Sign out everywhere (E2, module enterprise.sessionPolicy):
@@ -313,7 +317,7 @@ function PeopleManager({ domainRoles }) {
                         {u.disabled
                           ? <PeopleAction title={"Restore access for " + u.name} icon="user-check" label="Restore access" tone="good" onClick={() => a.reactivateUser(u.id)} />
                           : <PeopleAction title={"Remove access for " + u.name} icon="user-x" label="Remove access" tone="danger"
-                              onClick={() => { if (window.confirm("Remove " + u.name + "'s access? They are signed out now and cannot sign in until restored.")) a.deactivateUser(u.id); }} />}
+                              onClick={() => { if (a.confirmDeactivate) { a.confirmDeactivate(u.id, u.name); return; } if (window.confirm("Remove " + u.name + "'s access? They are signed out now and cannot sign in until restored.")) a.deactivateUser(u.id); }} />}
                       </div>
                     )}
                     {/* Change role — inline, so the consequence is read before it is

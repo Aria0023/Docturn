@@ -180,7 +180,7 @@ function ConsultServices() {
     <PageWrap>
       <div style={{ marginBottom: 6 }}>
         <div style={{ fontSize: 15, fontWeight: 700 }}>Consult services</div>
-        <div style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>Curate the services ER physicians can request — saved for your whole organization. Specialist call lists are maintained by hand; leave the on-call on "Auto" to follow the registered roster.</div>
+        <div style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>Curate the services ER physicians can request — saved for your whole organization. Choose who is on call for each service; DocTurn does not fill it in for you, so update it when the call changes.</div>
       </div>
 
       <Card style={{ padding: 14, margin: "14px 0" }}>
@@ -200,7 +200,7 @@ function ConsultServices() {
 
       <div style={{ display: "flex", alignItems: "flex-start", gap: 7, marginTop: 12, fontSize: 11.5, color: "var(--muted-foreground)", lineHeight: 1.45 }}>
         <Icon name="info" size={13} style={{ marginTop: 1, flex: "none" }} />
-        These services appear in the ER physician's intake "Consult services" picker. Pin a consultant (registered or typed in manually), or leave "Auto" to track the imported on-call schedule. PA/NPs can be picked from registered people or typed in by hand.
+        These services appear in the ER physician's intake "Consult services" picker. Pick the on-call from the people in DocTurn (they are alerted), or type a name by hand (shown, but nobody is alerted in DocTurn). With "Nobody on call", a request alerts nobody and shows as uncovered. PA/NPs can be picked from registered people or typed in by hand.
       </div>
     </PageWrap>
   );

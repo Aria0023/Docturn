@@ -734,7 +734,11 @@ function SettingsTabs() {
   var tabs = [["settings", "Organization", "sliders-horizontal"]]
     .concat(appearanceOn ? [["appearance", "Appearance", "palette"]] : [])
     .concat(billingOn ? [["billing", "Billing", "receipt"]] : [])
-    .concat([["compliance", "Compliance", "shield-check"], ["compliance-monitor", "Compliance monitor", "activity"]]);
+    .concat([["compliance", "Compliance", "shield-check"], ["compliance-monitor", "Compliance monitor", "activity"]])
+    // Sign-in security (director) and who gets alerts with the app closed
+    // (directors and ER directors) — webapp/DirectorSetup.jsx.
+    .concat(role === "director" ? [["security", "Security", "lock"]] : [])
+    .concat([["alerts", "Alerts", "bell-ring"]]);
   return (
     <div style={{ display: "inline-flex", gap: 4, padding: 4, background: "var(--secondary)", borderRadius: "var(--radius-md)", marginBottom: 18, maxWidth: "100%", overflowX: "auto" }}>
       {tabs.map(function (t) {

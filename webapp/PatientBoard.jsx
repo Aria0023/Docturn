@@ -71,14 +71,22 @@ function BoardReassign({ providers, onPick, label }) {
   );
 }
 
+// The hospital's own units (finding 49): the list its director keeps
+// (Settings → Organization), from GET /api/org/config. DocTurn's original five
+// only until the server has answered.
 const DEPT_OPTS = ["MED", "ICU", "TELE", "ER", "SURG"];
+function orgUnitList() {
+  const st = window.DT && window.DT.getState ? window.DT.getState() : null;
+  const u = st && st.orgIdentity && Array.isArray(st.orgIdentity.units) && st.orgIdentity.units.length ? st.orgIdentity.units : null;
+  return u || DEPT_OPTS;
+}
 
 // A director's manual admission: a real patient on the server, routed at
 // once — to the hospitalist picked here, or round-robin to the next eligible
 // one — who accepts it like any ER admission. The director who adds it is the
 // admitting clinician of record.
 function AddAdmissionModal({ providers, onClose, onAdd }) {
-  const [f, setF] = React.useState({ initials: "", room: "", dept: "MED", issue: "", attending: "" });
+  const [f, setF] = React.useState(() => ({ initials: "", room: "", dept: orgUnitList()[0], issue: "", attending: "" }));
   const [busy, setBusy] = React.useState(false);
   const set = (k, v) => setF((p) => Object.assign({}, p, { [k]: v }));
   const submit = () => {
@@ -94,7 +102,7 @@ function AddAdmissionModal({ providers, onClose, onAdd }) {
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
             <div style={{ width: 120 }}><Field label="Initials" icon="user" value={f.initials} onChange={(v) => set("initials", v.toUpperCase().slice(0, 3))} placeholder="A.B." /></div>
             <div style={{ width: 110 }}><Field label="Room" icon="door-open" value={f.room} onChange={(v) => set("room", v)} placeholder="318" /></div>
-            <DSelect label="Unit" icon="building" value={f.dept} onChange={(v) => set("dept", v)} options={DEPT_OPTS.map((d) => ({ value: d, label: d }))} />
+            <DSelect label="Unit" icon="building" value={f.dept} onChange={(v) => set("dept", v)} options={orgUnitList().map((d) => ({ value: d, label: d }))} />
           </div>
           <Field label="Presenting issue" icon="clipboard-list" value={f.issue} onChange={(v) => set("issue", v)} placeholder="e.g. CHF exacerbation" />
           <DSelect label="Send to" icon="stethoscope" value={f.attending} onChange={(v) => set("attending", v)}
@@ -310,7 +318,9 @@ function PatientBoard({ patients, role, providers = [], modules, canCustomize, o
   const [adding, setAdding] = React.useState(false);
   const [customizing, setCustomizing] = React.useState(false);
   const M = modules || { admissions: true, accepted: true, awaiting: true, consultants: true, census: true };
-  const DEPTS = ["ALL", "ER", "ICU", "MED", "TELE"];
+  // Filter: the hospital's units, plus any unit a patient on the board still
+  // carries (renamed or removed since), so nobody drops out of view.
+  const DEPTS = ["ALL"].concat(orgUnitList(), patients.map((p) => p.dept).filter((d, i, all) => d && all.indexOf(d) === i && orgUnitList().indexOf(d) < 0));
   const canEdit = (role === "director" || role === "er_director") && onUpdate;
   const threadsOn = patientThreadsOn();
 

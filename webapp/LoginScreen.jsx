@@ -203,6 +203,8 @@ function LoginScreen({ onLogin, appName }) {
               </div>
             )}
             <Button type="submit" full size="lg">Sign in</Button>
+            {/* "Forgot password?" — who to ask (finding 46; webapp/DirectorSetup.jsx). */}
+            {typeof ForgotPasswordHelp === "function" && <ForgotPasswordHelp />}
 
             {/* Sign in with the hospital's own identity provider. The server
                 built the URL; this only follows it. */}

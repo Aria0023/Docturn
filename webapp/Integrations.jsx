@@ -127,7 +127,9 @@ function IntegrationCard({ card, orgName, busy, result, onToggle, onTest, onSetu
         </span>
         <IntButton icon="activity" onClick={onTest} disabled={!canTest || busy === "test"} dataAttr="data-int-test"
           title={readOnly ? INT_READONLY_NOTE : canTest ? "Test connection" : "Nothing to test until it is set up"}>{busy === "test" ? "Testing…" : "Test connection"}</IntButton>
-        <IntButton icon="settings-2" onClick={onSetup} disabled={readOnly} dataAttr="data-int-setup" title={readOnly ? INT_READONLY_NOTE : "Set up " + card.name}>Set up</IntButton>
+        {/* A service DocTurn runs for the hospital has nothing to set up here (finding 134). */}
+        {!(card.setup && card.setup.kind === "managed") && <IntButton icon="settings-2" onClick={onSetup} disabled={readOnly} dataAttr="data-int-setup" title={readOnly ? INT_READONLY_NOTE : "Set up " + card.name}>Set up</IntButton>}
+        {card.setup && card.setup.kind === "managed" && <span data-int-managed style={{ fontSize: 12, color: "var(--muted-foreground)", fontWeight: 600 }}>Managed by DocTurn</span>}
       </div>
       {readOnly ? (
         <div data-int-readonly style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 6, fontWeight: 600 }}>{INT_READONLY_NOTE} You can see its status; switching, testing and setting it up are for a director.</div>

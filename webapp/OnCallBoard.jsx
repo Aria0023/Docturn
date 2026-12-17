@@ -125,11 +125,16 @@ function OcManualEditor({ slots, people, onAdd, onRemove, onUpdate }) {
   const [who, setWho] = React.useState("");
   const [group, setGroup] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState(null);
   const sorted = (people || []).slice().sort((a, b) => a.name.localeCompare(b.name));
   const submit = () => {
     const person = sorted.find((p) => String(p.id) === who);
     const providerName = person ? person.name : who.trim();
-    if (busy || !slot.trim() || !providerName) return;
+    if (busy) return;
+    // Say what is missing instead of doing nothing (finding 50).
+    if (!slot.trim()) { setErr("Name the slot (for example \u201cHospitalist A\u201d)."); return; }
+    if (!providerName) { setErr("Pick who is on call for this slot."); return; }
+    setErr(null);
     setBusy(true);
     // The form clears only when the server stored the slot (a refused add
     // keeps what was typed).
@@ -147,15 +152,16 @@ function OcManualEditor({ slots, people, onAdd, onRemove, onUpdate }) {
       </div>
       <p style={{ fontSize: 12, color: "var(--muted-foreground)", margin: "0 0 12px", lineHeight: 1.45 }}>Maintained here in DocTurn. Used when the source is "Manual" — the fallback for organizations without an Amion feed or Epic credentials, and the override when a schedule is wrong.</p>
       <div style={{ display: "grid", gridTemplateColumns: "1.2fr 0.7fr 1.4fr 1fr auto", gap: 8, alignItems: "center", marginBottom: 12 }}>
-        <input value={slot} onChange={(e) => setSlot(e.target.value)} placeholder="Slot (e.g. Westside 1)" style={inp} />
+        <input value={slot} aria-label="Slot name" aria-invalid={err && !slot.trim() ? "true" : undefined} data-oc-slot-input onChange={(e) => { setSlot(e.target.value); if (err) setErr(null); }} placeholder="Slot (e.g. Westside 1)" style={inp} />
         <input value={hours} onChange={(e) => setHours(e.target.value)} placeholder="Hours (7a-7p)" style={{ ...inp, fontFamily: "var(--font-mono, monospace)" }} />
-        <select aria-label="Provider" value={who} onChange={(e) => setWho(e.target.value)} style={{ ...inp, cursor: "pointer" }}>
+        <select aria-label="Provider" value={who} onChange={(e) => { setWho(e.target.value); if (err) setErr(null); }} style={{ ...inp, cursor: "pointer" }}>
           <option value="">Provider…</option>
           {sorted.map((p) => <option key={p.id} value={String(p.id)}>{p.name}</option>)}
         </select>
         <input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="Group (optional)" style={inp} />
         <Button size="sm" icon="plus" onClick={submit} disabled={busy}>{busy ? "Adding…" : "Add"}</Button>
       </div>
+      {err && <div role="alert" data-oc-slot-error style={{ fontSize: 12.5, fontWeight: 600, color: "var(--destructive)", margin: "-4px 0 10px" }}>{err}</div>}
       {(slots || []).length === 0
         ? <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", padding: "8px 0" }}>No manual slots yet.</div>
         : <div style={{ border: "1px solid var(--border)", borderRadius: "var(--radius-md)", overflow: "hidden" }}>
@@ -206,7 +212,8 @@ function OnCallBoard() {
   };
   const pick = (id) => { if (!a.setOnCallSource) return; setBusy(true); Promise.resolve(a.setOnCallSource(id)).then(refresh).finally(() => setBusy(false)); };
   const message = (r) => { if (a.messageOnCallRow) a.messageOnCallRow(r); };
-  const people = Object.values(st.orgPeople || {}).map((p) => ({ id: p.id, name: p.name }));
+  // Only people who can still sign in can be put on call (finding 50).
+  const people = Object.values(st.orgPeople || {}).filter((p) => p.active !== false).map((p) => ({ id: p.id, name: p.name }));
   const canSync = isDirector && source && (source.id === "epic" || source.id === "amion") && source.status && source.status.configured;
   const manualSelected = source && source.id === "manual";
 

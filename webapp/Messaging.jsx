@@ -318,6 +318,9 @@ function failBtn(isMobile, primary) {
 // Unsent drafts by conversation id — module memory only, for one signed-in
 // user at a time (H1). Never written to any browser storage.
 const DRAFT_MEMORY = { owner: null, map: {} };
+// Any unsent text in a thread's composer (the "Update now" bar must never
+// reload over it — finding 64).
+function dtHasUnsentDrafts() { return Object.keys(DRAFT_MEMORY.map).some((k) => String(DRAFT_MEMORY.map[k] || "").trim()); }
 function draftsFor(userId) {
   if (DRAFT_MEMORY.owner !== userId) { DRAFT_MEMORY.owner = userId; DRAFT_MEMORY.map = {}; }
   return DRAFT_MEMORY.map;
@@ -1646,6 +1649,31 @@ function StatBanner() {
     minHeight: 44, minWidth: 44, padding: "0 16px", borderRadius: 99, cursor: "pointer", fontFamily: "inherit", fontSize: 13.5, fontWeight: 800, whiteSpace: "nowrap", flex: "none",
     border: "1.5px solid #fff", background: primary ? "#fff" : "transparent", color: primary ? "#991B1B" : "#fff",
   });
+  // Several unacknowledged STATs: ONE banner with the count (finding 63), not
+  // a stack that pushes the screen away. Open goes to the oldest; Acknowledge
+  // all tells each sender, one by one, exactly as each single Acknowledge does.
+  if (alerts.length > 1) {
+    const senders = [];
+    alerts.forEach((al) => { const n = nameOf(al); if (senders.indexOf(n) < 0) senders.push(n); });
+    const from = senders.length === 1 ? senders[0] : senders[0] + " and " + (senders.length - 1) + " other" + (senders.length === 2 ? "" : "s");
+    const ackAll = () => alerts.forEach((al) => a.acknowledgeMessage(al.cid, al.mid));
+    return (
+      <div data-stat-banner role="alert" aria-live="assertive" style={{ flex: "none" }}>
+        <div data-stat-banner-collapsed={alerts.length}
+          style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: isMobile ? "6px 8px" : "8px 12px", padding: isMobile ? "8px 12px" : "10px 16px", color: "#fff", background: "#B91C1C", borderBottom: "1px solid rgba(255,255,255,.3)" }}>
+          <Icon name="siren" size={19} color="#fff" style={{ flex: "none" }} />
+          <div style={{ flex: "1 1 150px", minWidth: 0 }}>
+            <div data-stat-banner-count style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase" }}>{alerts.length} STAT messages</div>
+            <div data-stat-banner-sender style={{ fontSize: 14.5, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>From {from}</div>
+          </div>
+          <span style={{ display: "flex", gap: 8, flex: "none" }}>
+            <button type="button" data-stat-open onClick={() => open(alerts[0])} style={btn(false)}>Open</button>
+            <button type="button" data-stat-ack-all onClick={ackAll} style={btn(true)}>Acknowledge all</button>
+          </span>
+        </div>
+      </div>
+    );
+  }
   return (
     <div data-stat-banner role="alert" aria-live="assertive" style={{ flex: "none" }}>
       {shown.map((al) => (
@@ -1715,4 +1743,4 @@ try {
   });
 } catch (e) { /* the store is always there in the app */ }
 
-Object.assign(window, { Messaging, TemplatePicker, DndAwayMessageField, StatBanner, OrgPeopleDirectory, statClockText });
+Object.assign(window, { Messaging, TemplatePicker, DndAwayMessageField, StatBanner, OrgPeopleDirectory, statClockText, dtHasUnsentDrafts });
