@@ -61,6 +61,8 @@ import {
   billingCounters,
   retainedInvoices,
   billingEvents,
+  billingPayments,
+  type BillingPayment,
   type JobLease,
   type SsoConnection,
   type ScimToken,
@@ -301,6 +303,29 @@ export class InvoicePeriodTakenError extends Error {
   }
 }
 
+/**
+ * A money movement refused inside its transaction (docs/BILLING.md §5). The
+ * code is what the route answers; nothing was written.
+ */
+export class InvoiceMoneyError extends Error {
+  constructor(
+    public code:
+      | "not_found"
+      | "not_issued"
+      | "is_void"
+      | "already_paid"
+      | "more_than_balance"
+      | "not_paid"
+      | "more_than_paid"
+      | "payment_not_found"
+      | "already_reversed"
+      | "too_large",
+    public detail: Record<string, unknown> = {},
+  ) {
+    super(code);
+  }
+}
+
 export interface IStorage {
   // organizations
   getOrganization(id: number): Promise<Organization | undefined>;
@@ -316,7 +341,7 @@ export interface IStorage {
   getUserById(id: number): Promise<User | undefined>;
   getUserByUsername(orgId: number, username: string): Promise<User | undefined>;
   listUsers(orgId: number): Promise<User[]>;
-  createUser(user: Omit<User, "id" | "createdAt" | "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "jobTitle"> & Partial<Pick<User, "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "jobTitle">>): Promise<User>;
+  createUser(user: Omit<User, "id" | "createdAt" | "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "jobTitle" | "firstSignedInAt"> & Partial<Pick<User, "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "jobTitle" | "firstSignedInAt">>): Promise<User>;
 
   // hospitalists
   getHospitalist(orgId: number, id: number): Promise<Hospitalist | undefined>;
@@ -808,6 +833,13 @@ export class DatabaseStorage implements IStorage {
       .where(and(eq(users.organizationId, orgId), eq(users.id, id)));
     return row;
   }
+  /** The first real sign-in. Set once; never moved afterwards. */
+  async markUserSignedIn(id: number, at: Date = new Date()): Promise<void> {
+    await this.db
+      .update(users)
+      .set({ firstSignedInAt: at })
+      .where(and(eq(users.id, id), isNull(users.firstSignedInAt)));
+  }
   async getUserById(id: number) {
     const [row] = await this.db.select().from(users).where(eq(users.id, id));
     return row;
@@ -833,7 +865,7 @@ export class DatabaseStorage implements IStorage {
       .where(eq(users.organizationId, orgId))
       .orderBy(asc(users.id));
   }
-  async createUser(user: Omit<User, "id" | "createdAt" | "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "sessionsRevokedAt" | "jobTitle"> & Partial<Pick<User, "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "sessionsRevokedAt" | "jobTitle">>) {
+  async createUser(user: Omit<User, "id" | "createdAt" | "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "sessionsRevokedAt" | "jobTitle" | "firstSignedInAt"> & Partial<Pick<User, "mustChangePassword" | "disabledAt" | "passwordChangedAt" | "sessionsRevokedAt" | "jobTitle" | "firstSignedInAt">>) {
     // Stored trimmed; uniqueness is on lower(username) (server/db.ts).
     const [row] = await this.db.insert(users).values({ ...user, username: normalizeUsername(user.username) }).returning();
     return row!;
@@ -4290,12 +4322,22 @@ export class DatabaseStorage implements IStorage {
       .values({ ...row, updatedAt })
       .onConflictDoUpdate({
         target: [seatSnapshots.organizationId, seatSnapshots.snapshotDate],
-        set: {
-          seatCount: row.seatCount,
-          breakdown: row.breakdown,
-          timezone: row.timezone,
-          updatedAt,
-        },
+        // A day is a SUSPENDED day only if the hospital was suspended at
+        // every check that day: a suspended check never overwrites the count
+        // of a check that found it in service.
+        set: row.suspended
+          ? {
+              seatCount: sql`CASE WHEN ${seatSnapshots.suspended} THEN 0 ELSE ${seatSnapshots.seatCount} END`,
+              timezone: row.timezone,
+              updatedAt,
+            }
+          : {
+              seatCount: row.seatCount,
+              breakdown: row.breakdown,
+              timezone: row.timezone,
+              suspended: false,
+              updatedAt,
+            },
       })
       .returning();
     return saved!;
@@ -4419,6 +4461,7 @@ export class DatabaseStorage implements IStorage {
           priceOverrideCents: row.priceOverrideCents ?? null,
           rolePriceOverrides: row.rolePriceOverrides ?? null,
           trialFree: row.trialFree ?? false,
+          trialPriceCents: row.trialPriceCents ?? null,
           discountBps: row.discountBps ?? 0,
           taxRateBps: row.taxRateBps ?? 0,
           poNumber: row.poNumber ?? null,
@@ -4521,6 +4564,195 @@ export class DatabaseStorage implements IStorage {
       .returning();
     return saved;
   }
+  /**
+   * ATOMIC status change: the row is updated only while its status is still
+   * one of `from`, in one statement (UPDATE … WHERE id = $1 AND status IN …).
+   * Undefined means someone else changed it first — the caller answers 409.
+   * Two operators, or an operator and a Stripe webhook, can never both win.
+   */
+  async transitionInvoice(
+    id: number,
+    from: readonly BillingInvoice["status"][],
+    patch: Partial<InsertBillingInvoice>,
+  ): Promise<BillingInvoice | undefined> {
+    const [saved] = await this.db
+      .update(billingInvoices)
+      .set({ ...patch, updatedAt: new Date() })
+      .where(and(eq(billingInvoices.id, id), inArray(billingInvoices.status, [...from])))
+      .returning();
+    return saved;
+  }
+
+  /**
+   * Record money RECEIVED against an issued invoice, in one transaction with
+   * the invoice row locked (SELECT … FOR UPDATE), so two payments — or a
+   * payment and a void — are applied one after the other, never interleaved.
+   * The amount defaults to the balance; less is a partial payment and the
+   * invoice stays issued; reaching the total makes it paid.
+   */
+  async recordInvoicePayment(args: {
+    invoiceId: number;
+    amountCents?: number;
+    receivedOn: string;
+    reference: string | null;
+    source: "operator" | "stripe";
+    recordedBy: number | null;
+  }): Promise<{ invoice: BillingInvoice; payment: BillingPayment; previousStatus: string }> {
+    return this.db.transaction(async (tx) => {
+      const [inv] = await tx.select().from(billingInvoices).where(eq(billingInvoices.id, args.invoiceId)).for("update");
+      if (!inv) throw new InvoiceMoneyError("not_found");
+      if (inv.status === "void") throw new InvoiceMoneyError("is_void");
+      if (inv.status === "draft") throw new InvoiceMoneyError("not_issued");
+      const balance = inv.totalCents - inv.paidCents;
+      if (inv.status === "paid" || balance <= 0) throw new InvoiceMoneyError("already_paid");
+      const amount = args.amountCents ?? balance;
+      if (amount > balance) throw new InvoiceMoneyError("more_than_balance", { balanceCents: balance });
+      const [payment] = await tx
+        .insert(billingPayments)
+        .values({
+          organizationId: inv.organizationId,
+          invoiceId: inv.id,
+          kind: "payment",
+          amountCents: amount,
+          currency: inv.currency,
+          receivedOn: args.receivedOn,
+          reference: args.reference,
+          source: args.source,
+          recordedBy: args.recordedBy,
+        })
+        .returning();
+      const paidCents = inv.paidCents + amount;
+      const full = paidCents >= inv.totalCents;
+      const [saved] = await tx
+        .update(billingInvoices)
+        .set({
+          paidCents,
+          updatedAt: new Date(),
+          ...(full
+            ? {
+                status: "paid" as const,
+                paidAt: new Date(),
+                paidSource: args.source,
+                paidByUserId: args.source === "operator" ? args.recordedBy : null,
+                paidReference: args.reference,
+              }
+            : {}),
+        })
+        .where(eq(billingInvoices.id, inv.id))
+        .returning();
+      return { invoice: saved!, payment: payment!, previousStatus: inv.status };
+    });
+  }
+
+  /**
+   * REVERSE a payment recorded by mistake. The row stays (who, when, why);
+   * it stops counting, and a paid invoice whose payments no longer reach its
+   * total goes back to issued.
+   */
+  async reverseInvoicePayment(args: {
+    invoiceId: number;
+    paymentId: number;
+    reversedBy: number;
+    reason: string;
+  }): Promise<{ invoice: BillingInvoice; payment: BillingPayment; previousStatus: string }> {
+    return this.db.transaction(async (tx) => {
+      const [inv] = await tx.select().from(billingInvoices).where(eq(billingInvoices.id, args.invoiceId)).for("update");
+      if (!inv) throw new InvoiceMoneyError("not_found");
+      const [p] = await tx
+        .select()
+        .from(billingPayments)
+        .where(and(eq(billingPayments.id, args.paymentId), eq(billingPayments.invoiceId, inv.id)));
+      if (!p) throw new InvoiceMoneyError("payment_not_found");
+      if (p.reversedAt) throw new InvoiceMoneyError("already_reversed");
+      const [payment] = await tx
+        .update(billingPayments)
+        .set({ reversedAt: new Date(), reversedBy: args.reversedBy, reversalReason: args.reason })
+        .where(eq(billingPayments.id, p.id))
+        .returning();
+      let patch: Partial<InsertBillingInvoice> = {};
+      if (p.kind === "payment") {
+        const paidCents = Math.max(0, inv.paidCents - p.amountCents);
+        patch =
+          inv.status === "paid" && paidCents < inv.totalCents
+            ? { paidCents, status: "issued", paidAt: null, paidSource: null, paidByUserId: null, paidReference: null }
+            : { paidCents };
+      } else {
+        patch = { refundedCents: Math.max(0, inv.refundedCents - p.amountCents) };
+      }
+      const [saved] = await tx
+        .update(billingInvoices)
+        .set({ ...patch, updatedAt: new Date() })
+        .where(eq(billingInvoices.id, inv.id))
+        .returning();
+      return { invoice: saved!, payment: payment!, previousStatus: inv.status };
+    });
+  }
+
+  /**
+   * A REFUND paid back, or a CREDIT NOTE issued, against money already
+   * received. Never more than what was received and not yet refunded. The
+   * invoice's status does not change: it was paid; this records what was
+   * given back.
+   */
+  async recordInvoiceRefund(args: {
+    invoiceId: number;
+    kind: "refund" | "credit_note";
+    amountCents: number;
+    on: string;
+    reference: string | null;
+    note: string;
+    recordedBy: number;
+  }): Promise<{ invoice: BillingInvoice; payment: BillingPayment }> {
+    return this.db.transaction(async (tx) => {
+      const [inv] = await tx.select().from(billingInvoices).where(eq(billingInvoices.id, args.invoiceId)).for("update");
+      if (!inv) throw new InvoiceMoneyError("not_found");
+      if (inv.paidCents <= 0) throw new InvoiceMoneyError("not_paid");
+      const room = inv.paidCents - inv.refundedCents;
+      if (args.amountCents > room) throw new InvoiceMoneyError("more_than_paid", { availableCents: room });
+      const [payment] = await tx
+        .insert(billingPayments)
+        .values({
+          organizationId: inv.organizationId,
+          invoiceId: inv.id,
+          kind: args.kind,
+          amountCents: args.amountCents,
+          currency: inv.currency,
+          receivedOn: args.on,
+          reference: args.reference,
+          note: args.note,
+          source: "operator",
+          recordedBy: args.recordedBy,
+        })
+        .returning();
+      const [saved] = await tx
+        .update(billingInvoices)
+        .set({ refundedCents: inv.refundedCents + args.amountCents, updatedAt: new Date() })
+        .where(eq(billingInvoices.id, inv.id))
+        .returning();
+      return { invoice: saved!, payment: payment! };
+    });
+  }
+
+  async listInvoicePayments(invoiceIds: readonly number[]): Promise<BillingPayment[]> {
+    if (invoiceIds.length === 0) return [];
+    return this.db
+      .select()
+      .from(billingPayments)
+      .where(inArray(billingPayments.invoiceId, [...invoiceIds]))
+      .orderBy(asc(billingPayments.id));
+  }
+  /** Every money movement whose day falls in [from, to] — the accountant's export. */
+  async listPaymentsBetween(from: string, to: string): Promise<BillingPayment[]> {
+    return this.db
+      .select()
+      .from(billingPayments)
+      .where(and(gte(billingPayments.receivedOn, from), lte(billingPayments.receivedOn, to)))
+      .orderBy(asc(billingPayments.receivedOn), asc(billingPayments.id));
+  }
+  async listAllRetainedInvoices(limit = 2000): Promise<RetainedInvoice[]> {
+    return this.db.select().from(retainedInvoices).orderBy(desc(retainedInvoices.id)).limit(limit);
+  }
+
   async getInvoiceByStripeId(stripeInvoiceId: string): Promise<BillingInvoice | undefined> {
     const [row] = await this.db
       .select()

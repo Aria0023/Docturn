@@ -33,6 +33,8 @@ export const JOB_NAMES = [
   "retention",
   // Billing: one row per tenant per local day (server/billing/seats.ts).
   "seat-snapshot",
+  // Billing: monthly drafts + overdue notes (server/billing/cycle.ts).
+  "billing-cycle",
 ] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 

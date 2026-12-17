@@ -3,6 +3,7 @@ import type { User } from "@shared/schema";
 import { appendAudit } from "../audit.js";
 import { hashPassword } from "../auth.js";
 import { isModuleEnabled } from "../modules.js";
+import { isOrgSuspended } from "../org-suspension.js";
 import { storage, type DatabaseStorage } from "../storage.js";
 import { amionUrlFromCredentials, feedVersionOf, readOrgCredentials, syncBelongsTo } from "../integrations/credentials.js";
 import { guardedFetch, integrationFetch, IntegrationCallError } from "../integrations/http.js";
@@ -565,6 +566,7 @@ export type ScheduledAmionSyncOutcome =
   | "skipped_module_off"
   | "skipped_board_off"
   | "skipped_not_selected"
+  | "skipped_suspended"
   | "failed";
 
 const GATE_OUTCOME: Record<Exclude<AmionRotationGate, "applies">, ScheduledAmionSyncOutcome> = {
@@ -592,6 +594,8 @@ export async function runScheduledAmionSyncAll(
   const feeds = await amionFeeds(db);
   const settled = await Promise.allSettled(
     feeds.map(async (feed): Promise<ScheduledAmionSyncOutcome> => {
+      // A SUSPENDED organization's schedule sync pauses until it is reactivated.
+      if (await isOrgSuspended(feed.orgId)) return "skipped_suspended";
       const gate = await amionRotationGate(db, feed.orgId);
       if (gate !== "applies") return GATE_OUTCOME[gate];
       await syncAmion(db, { orgId: feed.orgId });
@@ -620,7 +624,7 @@ export async function runScheduledAmionSync(
   const results = await runScheduledAmionSyncAll(db);
   if (results.some((r) => r.outcome === "synced")) return "synced";
   if (results.some((r) => r.outcome === "failed")) return "failed";
-  for (const o of ["skipped_module_off", "skipped_board_off", "skipped_not_selected"] as const) {
+  for (const o of ["skipped_module_off", "skipped_board_off", "skipped_not_selected", "skipped_suspended"] as const) {
     if (results.some((r) => r.outcome === o)) return o;
   }
   const cfg = amionConfig();
@@ -642,6 +646,7 @@ export function startAmionSyncLoop() {
     skipped_module_off: "schedule.amion is switched off",
     skipped_board_off: "the on-call board is switched off",
     skipped_not_selected: "another schedule source is selected",
+    skipped_suspended: "the organization is suspended",
   };
   // A tick is skipped while the previous one is still running (never two
   // overlapping runs against the same hospitals).

@@ -186,7 +186,7 @@ describe("the lifecycle, and what 'paid' is allowed to mean", () => {
     expect(issued.dueOn).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 
     // Paying needs an issue first; a draft cannot be paid.
-    await dev.post(`/api/dev/billing/invoices/${draft.id}/mark-paid`).send({}).expect(200);
+    await dev.post(`/api/dev/billing/invoices/${draft.id}/mark-paid`).send({ reference: "cheque 101" }).expect(200);
     const paid = await ctx.storage.getInvoice(draft.id);
     expect(paid!.status).toBe("paid");
     expect(paid!.paidSource).toBe("operator");
@@ -217,7 +217,7 @@ describe("the lifecycle, and what 'paid' is allowed to mean", () => {
     const before = await ctx.storage.getInvoice(inv.id);
 
     // The contract's price changes mid-term. The ISSUED invoice is untouched —
-    // proration lands on the NEXT invoice, never retroactively.
+    // the new price lands on the NEXT invoice, never retroactively.
     await ctx.storage.updateOrgContract(ctx.seedResult.orgId, { priceOverrideCents: 9900 });
     const after = await ctx.storage.getInvoice(inv.id);
     expect(after!.totalCents).toBe(before!.totalCents);

@@ -28,6 +28,7 @@ import { startPresenceLoop, stopPresenceLoop } from "./services/presence.js";
 import { startUnreadReminderLoop } from "./services/unread-reminder.js";
 import { startRetentionLoop } from "./services/retention.js";
 import { startSeatSnapshotLoop } from "./billing/seats.js";
+import { startBillingCycleLoop } from "./billing/cycle.js";
 import { initWebPush, LivePushTransport } from "./services/push.js";
 import { configureNotifications } from "./services/notifications.js";
 import { initBus } from "./services/bus.js";
@@ -208,6 +209,7 @@ async function main() {
   // because every org's midnight falls in a different UTC hour
   // (server/billing/seats.ts).
   startSeatSnapshotLoop();
+  startBillingCycleLoop();
   // Real push: web-push (VAPID; generated + persisted on first boot) for the
   // PWA/browsers, Expo push for the native app. Content-free payloads only.
   const vapidKey = await initWebPush();

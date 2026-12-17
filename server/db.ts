@@ -1271,6 +1271,73 @@ CREATE UNIQUE INDEX IF NOT EXISTS billing_events_stripe_event_uniq
 CREATE INDEX IF NOT EXISTS billing_events_org_idx ON billing_events(organization_id);
 CREATE INDEX IF NOT EXISTS billing_events_invoice_idx ON billing_events(invoice_id);
 
+-- Money correctness (docs/BILLING.md §5–§6).
+-- A day the hospital was suspended at every check accrues no billable seats.
+ALTER TABLE seat_snapshots ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT FALSE;
+-- A trial is free unless the operator types a trial price.
+ALTER TABLE org_contracts ADD COLUMN IF NOT EXISTS trial_price_cents INTEGER;
+ALTER TABLE billing_invoices ADD COLUMN IF NOT EXISTS refunded_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE billing_invoices ADD COLUMN IF NOT EXISTS auto_generated BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE billing_invoices ADD COLUMN IF NOT EXISTS overdue_noted_at TIMESTAMP;
+ALTER TABLE billing_invoices ADD COLUMN IF NOT EXISTS paid_after_void_at TIMESTAMP;
+ALTER TABLE billing_invoices ADD COLUMN IF NOT EXISTS paid_after_void_reference TEXT;
+-- Money received, refunded or credited against an invoice. Never deleted: a
+-- payment recorded by mistake is reversed (who, when, why) and stops counting.
+CREATE TABLE IF NOT EXISTS billing_payments (
+  id SERIAL PRIMARY KEY,
+  organization_id INTEGER NOT NULL,
+  invoice_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  received_on TEXT NOT NULL,
+  reference TEXT,
+  note TEXT,
+  source TEXT NOT NULL,
+  recorded_by INTEGER,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  reversed_at TIMESTAMP,
+  reversed_by INTEGER,
+  reversal_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS billing_payments_invoice_idx ON billing_payments(invoice_id);
+CREATE INDEX IF NOT EXISTS billing_payments_org_idx ON billing_payments(organization_id);
+-- ONE TIME, when paid_cents arrives: an invoice already marked paid before
+-- payments were recorded individually gets one payment row for its total, so
+-- its balance is 0 and the payment can still be reversed.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'billing_invoices' AND column_name = 'paid_cents'
+  ) THEN
+    ALTER TABLE billing_invoices ADD COLUMN paid_cents INTEGER NOT NULL DEFAULT 0;
+    UPDATE billing_invoices SET paid_cents = total_cents WHERE status = 'paid';
+    INSERT INTO billing_payments (organization_id, invoice_id, kind, amount_cents, currency, received_on, reference, source, recorded_by, created_at)
+      SELECT organization_id, id, 'payment', total_cents, currency,
+             to_char(COALESCE(paid_at, updated_at), 'YYYY-MM-DD'), paid_reference,
+             CASE WHEN paid_source = 'stripe' THEN 'stripe' ELSE 'operator' END, paid_by_user_id, COALESCE(paid_at, updated_at)
+      FROM billing_invoices WHERE status = 'paid';
+  END IF;
+END $$;
+-- ONE TIME, when first_signed_in_at arrives: an account that has a completed
+-- sign-in in the audit trail is marked as having signed in (billing counts an
+-- account only once it has; docs/BILLING.md §2).
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'first_signed_in_at'
+  ) THEN
+    ALTER TABLE users ADD COLUMN first_signed_in_at TIMESTAMP;
+    UPDATE users u SET first_signed_in_at = s.first
+      FROM (SELECT user_id, MIN(created_at) AS first FROM audit_logs
+            WHERE action IN ('auth.login', 'auth.login_mfa', 'sso.login') AND user_id IS NOT NULL
+            GROUP BY user_id) s
+      WHERE u.id = s.user_id;
+  END IF;
+END $$;
+
 -- Shared rate-limit counters for the Postgres-backed limiter store.
 CREATE TABLE IF NOT EXISTS rate_limit_hits (
   key TEXT PRIMARY KEY,

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestApp, login, type TestContext } from "./helpers.js";
 import { checkOrgCreationAllowed, seatEntitlementFor } from "../server/billing/entitlements.js";
-import { countBillableSeats } from "../server/billing/seats.js";
+import { countAccountSeats } from "../server/billing/seats.js";
 import { provisionUser } from "../server/services/provisioning.js";
 import { invalidateModules } from "../server/modules.js";
 
@@ -34,7 +34,7 @@ async function putOnContract(over: Record<string, unknown> = {}) {
     perSeatPriceCents: 1500,
     currency: "USD",
   });
-  const seats = (await countBillableSeats(ctx.storage, ctx.seedResult.orgId)).total;
+  const seats = (await countAccountSeats(ctx.storage, ctx.seedResult.orgId)).total;
   return {
     seats,
     contract: await ctx.storage.upsertOrgContract({
@@ -204,7 +204,7 @@ describe("the paths that are never refused", () => {
 
   it("an identity provider (SCIM / SSO just-in-time) is never refused — the seats become an overage", async () => {
     await putOnContract({ committedSeats: 1 });
-    const before = (await countBillableSeats(ctx.storage, ctx.seedResult.orgId)).total;
+    const before = (await countAccountSeats(ctx.storage, ctx.seedResult.orgId)).total;
     const user = await provisionUser({
       organizationId: ctx.seedResult.orgId,
       username: "idp.pushed",

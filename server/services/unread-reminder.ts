@@ -1,6 +1,7 @@
 import { REMINDER_INTERVALS_MIN } from "@shared/schema";
 import { pushAllowedForOrg } from "../integrations/gates.js";
 import { isModuleEnabled } from "../modules.js";
+import { isOrgSuspended } from "../org-suspension.js";
 import { storage, type DatabaseStorage } from "../storage.js";
 import { isDnd } from "./escalation.js";
 import { startLeasedInterval, type LeasedTimer } from "./job-leases.js";
@@ -32,6 +33,8 @@ export interface UnreadReminderSweepResult {
   reminded: number;
   /** Opted-in users left alone because their org has the module off. */
   skippedModuleOff: number;
+  /** Opted-in users left alone because their organization is suspended. */
+  skippedSuspended: number;
   /** Orgs whose sweep threw (logged; the others still ran). */
   failedOrgs: number[];
 }
@@ -49,11 +52,17 @@ export async function runUnreadReminderSweep(
   const deps = notificationDeps();
   let reminded = 0;
   let skippedModuleOff = 0;
+  let skippedSuspended = 0;
   const failedOrgs: number[] = [];
   for (const org of await s.listOrganizations()) {
     try {
       const optIns = await s.listReminderOptIns(org.id);
       if (!optIns.length) continue;
+      // A SUSPENDED organization's reminders pause, and resume when it is reactivated.
+      if (org.suspendedAt || (await isOrgSuspended(org.id))) {
+        skippedSuspended += optIns.length;
+        continue;
+      }
       if (!(await isModuleEnabled(org.id, UNREAD_REMINDER_MODULE))) {
         skippedModuleOff += optIns.length;
         continue; // before ANY side effect
@@ -79,7 +88,7 @@ export async function runUnreadReminderSweep(
       console.error(`[unread-reminder] sweep failed for org ${org.id}:`, (err as Error)?.message ?? err);
     }
   }
-  return { reminded, skippedModuleOff, failedOrgs };
+  return { reminded, skippedModuleOff, skippedSuspended, failedOrgs };
 }
 
 let timer: LeasedTimer | null = null;

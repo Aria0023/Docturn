@@ -31,7 +31,7 @@ import express, { type Express, type Request, type Response } from "express";
 import { appendAudit } from "../audit.js";
 import { addDays } from "@shared/billing";
 import { isModuleEnabled } from "../modules.js";
-import { storage } from "../storage.js";
+import { InvoiceMoneyError, storage } from "../storage.js";
 import { stripePlatformConfig } from "../billing/stripe-config.js";
 import { STRIPE_SIGNATURE_HEADER, verifyStripeSignature } from "../billing/stripe-webhook-verify.js";
 
@@ -149,28 +149,60 @@ export function registerStripeWebhookRoutes(app: Express) {
           });
         }
       }
-      if (from !== "paid" && from !== "void") {
-        await storage().updateInvoice(ourInvoice.id, {
-          status: "paid",
-          paidAt: new Date(),
-          paidSource: "stripe",
-          paidByUserId: null,
-          // The EVENT ID: a "Paid" on any screen traces back to this.
-          paidReference: eventId,
-        });
+      if (from === "void") {
+        // Money arrived for an invoice voided here. It is NOT ignored: the
+        // invoice is flagged and the owner sees it under "Needs your
+        // attention" — whether to refund it or reissue is their decision.
+        await storage().updateInvoice(ourInvoice.id, { paidAfterVoidAt: new Date(), paidAfterVoidReference: eventId });
         await storage().recordBillingTransition({
           organizationId: orgId,
           invoiceId: ourInvoice.id,
           stripeEventId: null,
-          type: "status_transition",
-          fromStatus: from,
-          toStatus: "paid",
+          type: "paid_after_void",
+          fromStatus: "void",
+          toStatus: "void",
           detail: { source: "stripe", stripeEventId: eventId },
         });
+        await appendAudit({
+          organizationId: orgId,
+          userId: null,
+          action: "billing.stripe_paid_after_void",
+          resourceType: "billing_invoice",
+          resourceId: ourInvoice.id,
+          details: { number: ourInvoice.number, source: "stripe", stripeEventId: eventId },
+          riskLevel: "high",
+        });
+      } else if (from !== "paid") {
+        // The balance, as one payment whose reference is the EVENT ID: a
+        // "Paid" on any screen traces back to this.
+        try {
+          await storage().recordInvoicePayment({
+            invoiceId: ourInvoice.id,
+            receivedOn: new Date().toISOString().slice(0, 10),
+            reference: eventId,
+            source: "stripe",
+            recordedBy: null,
+          });
+          await storage().recordBillingTransition({
+            organizationId: orgId,
+            invoiceId: ourInvoice.id,
+            stripeEventId: null,
+            type: "status_transition",
+            fromStatus: from,
+            toStatus: "paid",
+            detail: { source: "stripe", stripeEventId: eventId },
+          });
+        } catch (err) {
+          // Paid in full meanwhile (the operator recorded it first): nothing to add.
+          if (!(err instanceof InvoiceMoneyError)) throw err;
+        }
       }
     } else if (type === "invoice.voided") {
-      if (from === "draft" || from === "issued") {
-        await storage().updateInvoice(ourInvoice.id, { status: "void", voidReason: "voided in Stripe" });
+      const moved =
+        (from === "draft" || from === "issued") && (ourInvoice.paidCents ?? 0) === 0
+          ? await storage().transitionInvoice(ourInvoice.id, ["draft", "issued"], { status: "void", voidReason: "voided in Stripe" })
+          : undefined;
+      if (moved) {
         await storage().recordBillingTransition({
           organizationId: orgId,
           invoiceId: ourInvoice.id,

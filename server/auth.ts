@@ -1225,6 +1225,12 @@ export function configurePassport() {
       ) {
         throw new OrganizationSuspendedError();
       }
+      // The person's own first sign-in (billing counts an account only once
+      // it has one — docs/BILLING.md §2). The operator's borrowed portal
+      // session is not the account holder signing in, so it never counts.
+      if (!suspendedOrgEntryPermitted(req)) {
+        await storage().markUserSignedIn(u.id).catch(() => {});
+      }
       // A DB row carries the column (null = never changed); only a partial
       // object lacks it entirely.
       return u.passwordChangedAt !== undefined

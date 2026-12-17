@@ -45,6 +45,8 @@ tfoot tr.total td{border-top:2px solid #111;font-weight:700;font-size:16px}
 .note{margin-top:24px;font-size:12px;color:#555}
 .banner{border:2px solid #111;padding:8px 12px;font-weight:700;margin-bottom:16px}
 .printhint{margin-bottom:16px;padding:8px 12px;background:#f2f2f2;font-size:12.5px}
+.pre{white-space:pre-line}
+.pay{margin-top:24px;border-top:1px solid #111;padding-top:12px}
 @media print{.printhint{display:none}main{padding:0}}
 `;
 
@@ -57,6 +59,14 @@ export const INVOICE_HTML_CSP =
 
 export interface InvoiceHtmlContext {
   orgName: string;
+  /** The operator's own details (server/billing/business.ts). Empty fields are not printed. */
+  seller?: {
+    businessName?: string | null;
+    address?: string | null;
+    taxId?: string | null;
+    paymentInstructions?: string | null;
+    billingEmail?: string | null;
+  } | null;
   orgCode?: string | null;
   poNumber?: string | null;
   billingContactName?: string | null;
@@ -80,9 +90,19 @@ export function renderInvoiceHtml(
     | "subtotalCents"
     | "totalCents"
     | "currency"
-  >,
+  > &
+    Partial<Pick<BillingInvoice, "paidCents" | "refundedCents">>,
   ctx: InvoiceHtmlContext,
 ): string {
+  const seller = ctx.seller ?? {};
+  const sellerBlock =
+    `<div><div class="brand" data-invoice-seller>${esc(seller.businessName || "DocTurn")}</div>` +
+    (seller.address ? `<div class="pre muted" data-invoice-seller-address>${esc(seller.address)}</div>` : "") +
+    (seller.taxId ? `<div class="muted" data-invoice-seller-taxid>Tax ID ${esc(seller.taxId)}</div>` : "") +
+    (seller.billingEmail ? `<div class="muted" data-invoice-seller-email>${esc(seller.billingEmail)}</div>` : "") +
+    `<div class="muted">Invoice</div></div>`;
+  const paidSoFar = invoice.paidCents ?? 0;
+  const refunded = invoice.refundedCents ?? 0;
   const money = (cents: number) => esc(formatCents(cents, invoice.currency));
   const taxCents = invoiceTaxCents(invoice.lines);
   const rows = invoice.lines
@@ -118,7 +138,7 @@ export function renderInvoiceHtml(
     `<meta name="robots" content="noindex"><title>Invoice ${esc(invoice.number)}</title><style>${STYLE}</style></head><body><main>` +
     `<div class="printhint">To save this invoice as a PDF, use your browser's Print command and choose "Save as PDF".</div>` +
     banner +
-    `<header><div><div class="brand">DocTurn</div><div class="muted">Invoice</div></div>` +
+    `<header>${sellerBlock}` +
     `<div><h1 data-invoice-number>${esc(invoice.number)}</h1><span class="status" data-invoice-status>${esc(invoice.status)}</span></div></header>` +
     `<div class="grid">` +
     `<div><div class="label">Billed to</div><div data-invoice-org>${esc(ctx.orgName)}</div>` +
@@ -136,9 +156,18 @@ export function renderInvoiceHtml(
     `<tr><td colspan="3" class="n">Subtotal</td><td class="n" data-invoice-subtotal>${money(invoice.subtotalCents)}</td></tr>` +
     (taxLine ? `<tr><td colspan="3" class="n">${esc(taxLine.description)}</td><td class="n" data-invoice-tax>${money(taxCents)}</td></tr>` : "") +
     `<tr class="total"><td colspan="3" class="n">Total (${esc(invoice.currency)})</td><td class="n" data-invoice-total>${money(invoice.totalCents)}</td></tr>` +
+    (invoice.status === "issued" && paidSoFar > 0
+      ? `<tr><td colspan="3" class="n">Paid so far</td><td class="n" data-invoice-paid-so-far>${money(paidSoFar)}</td></tr>` +
+        `<tr><td colspan="3" class="n"><b>Balance due</b></td><td class="n" data-invoice-balance><b>${money(invoice.totalCents - paidSoFar)}</b></td></tr>`
+      : "") +
+    (refunded > 0 ? `<tr><td colspan="3" class="n">Refunded or credited</td><td class="n" data-invoice-refunded>${money(refunded)}</td></tr>` : "") +
     `</tfoot></table>` +
-    `<p class="note">Prices are per account per month. A period is charged as its whole months plus 1/30 of a month for each remaining day. ` +
+    `<p class="note">Prices are per account per month, at the price in effect when this invoice was made. A period is charged as its whole months plus 1/30 of a month for each remaining day. ` +
     `Account counts come from the daily snapshots cited on each line.</p>` +
+    // Nothing is owed on a void invoice, so it carries no payment instructions.
+    (seller.paymentInstructions && invoice.status !== "void"
+      ? `<div class="pay" data-invoice-payment-instructions><div class="label">How to pay</div><div class="pre">${esc(seller.paymentInstructions)}</div></div>`
+      : "") +
     `</main></body></html>\n`
   );
 }

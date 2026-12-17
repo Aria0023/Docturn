@@ -37,6 +37,8 @@ export interface StripeStub {
   /** Stripe object ids the stub handed out, newest last. */
   customers: string[];
   invoices: string[];
+  /** When true, POST /v1/invoices/:id/void answers an error, as Stripe would for an invoice it cannot void. */
+  voidFails: boolean;
   /** POST a signed event at a DocTurn server, as Stripe would. */
   deliver(
     docturnBase: string,
@@ -131,6 +133,10 @@ export async function startStripeStub(port: number): Promise<StripeStub> {
       if (/^\/v1\/invoices\/[^/]+\/finalize$/.test(path)) {
         return json(200, { id: path.split("/")[3], object: "invoice", status: "open" });
       }
+      if (/^\/v1\/invoices\/[^/]+\/void$/.test(path)) {
+        if (api.voidFails) return json(400, { error: { code: "invoice_not_voidable", message: "This invoice cannot be voided." } });
+        return json(200, { id: path.split("/")[3], object: "invoice", status: "void" });
+      }
       // The ONE call that makes Stripe email the hospital.
       if (/^\/v1\/invoices\/[^/]+\/send$/.test(path)) {
         return json(200, { id: path.split("/")[3], object: "invoice", status: "open" });
@@ -146,6 +152,7 @@ export async function startStripeStub(port: number): Promise<StripeStub> {
     requests,
     customers,
     invoices,
+    voidFails: false,
     async deliver(docturnBase, event, opts = {}) {
       const raw = JSON.stringify(event);
       const secret = opts.secret ?? fakeStripeWebhookSecret();

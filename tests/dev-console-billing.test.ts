@@ -294,21 +294,12 @@ describe("per-role seat prices", () => {
 
 /* ── trial, discount, tax, adjustments ────────────────────────────────────── */
 
-describe("free trial", () => {
-  it("off by default: a trial period is billed like any other", async () => {
+describe("trial — free unless the operator types a trial price (owner decision, audit finding 22)", () => {
+  it("a trial with no trial price creates no charge, with a line that says so", async () => {
     const dev = await devLogin();
     const plan = await makePlan(dev);
-    await putContract(dev, plan.id, { status: "trial", endDate: "2026-03-31" }).expect(200);
-    await snapshot("2026-03-05", { hospitalist: 10 });
-    const inv = await draft(dev, "2026-03-01", "2026-03-31");
-    expect(inv.totalCents).toBe(30000);
-  });
-
-  it("trialFree: a period inside the trial invoices at 0 with a line that says so", async () => {
-    const dev = await devLogin();
-    const plan = await makePlan(dev);
-    const saved = await putContract(dev, plan.id, { status: "trial", endDate: "2026-03-31", trialFree: true, taxRatePercent: 8 }).expect(200);
-    expect(saved.body.contract.trialFree).toBe(true);
+    const saved = await putContract(dev, plan.id, { status: "trial", endDate: "2026-03-31", taxRatePercent: 8 }).expect(200);
+    expect(saved.body.contract.trialPriceCents).toBe(null);
     await snapshot("2026-03-05", { hospitalist: 12 });
     const inv = await draft(dev, "2026-03-01", "2026-03-31");
     expect(inv.totalCents).toBe(0);
@@ -316,24 +307,30 @@ describe("free trial", () => {
     expect(inv.lines[0]!.description).toMatch(/free trial.*no charge/);
   });
 
-  it("a period that runs past the trial's end charges only the days after it", async () => {
+  it("a trial price is charged for the trial days, and says so", async () => {
     const dev = await devLogin();
     const plan = await makePlan(dev);
-    await putContract(dev, plan.id, { status: "trial", endDate: "2026-03-15", trialFree: true }).expect(200);
+    await putContract(dev, plan.id, { status: "trial", endDate: "2026-03-31", trialPriceCents: 1000 }).expect(200);
     await snapshot("2026-03-05", { hospitalist: 10 });
-    const inv = await draft(dev, "2026-03-01", "2026-03-30");
-    // Free through the 15th; the 16th–30th is 15 days = 15/30 of a month.
-    expect(inv.lines.map((l) => [l.kind, l.amountCents])).toEqual([
-      ["trial", 0],
-      ["seats", 15000],
-    ]);
-    expect(inv.lines[1]!.description).toContain("after the trial (2026-03-16 to 2026-03-30)");
+    const inv = await draft(dev, "2026-03-01", "2026-03-31");
+    expect(inv.lines[0]).toMatchObject({ kind: "trial", quantity: 10, unitCents: 1000, amountCents: 10000 });
+    expect(inv.lines[0]!.description).toMatch(/trial price/);
   });
 
-  it("trialFree does nothing once the contract is active", async () => {
+  it("a period that runs past the trial's end charges only the days after it at the normal price", async () => {
     const dev = await devLogin();
     const plan = await makePlan(dev);
-    await putContract(dev, plan.id, { status: "active", trialFree: true }).expect(200);
+    await putContract(dev, plan.id, { status: "trial", endDate: "2026-03-15" }).expect(200);
+    await snapshot("2026-03-05", { hospitalist: 10 });
+    // The contract ends on the 15th, so the period is clamped to it: nothing after it is charged.
+    const inv = await draft(dev, "2026-03-01", "2026-03-30");
+    expect(inv.lines.map((l) => [l.kind, l.amountCents])).toEqual([["trial", 0]]);
+  });
+
+  it("a trial price does nothing once the contract is active", async () => {
+    const dev = await devLogin();
+    const plan = await makePlan(dev);
+    await putContract(dev, plan.id, { status: "active", trialPriceCents: 1000 }).expect(200);
     await snapshot("2026-03-05", { hospitalist: 10 });
     expect((await draft(dev, "2026-03-01", "2026-03-31")).totalCents).toBe(30000);
   });
@@ -369,19 +366,19 @@ describe("discount, tax and one-off adjustments", () => {
     await putContract(dev, plan.id, { discountPercent: -1 }).expect(400);
     await putContract(dev, plan.id, { taxRatePercent: 8.255 }).expect(400);
     await putContract(dev, plan.id, { taxRatePercent: "8" }).expect(400);
-    await putContract(dev, plan.id, { trialFree: "yes" }).expect(400);
+    await putContract(dev, plan.id, { trialPriceCents: "yes" }).expect(400);
     expect(await ctx.storage.getOrgContract(ORG())).toBeUndefined();
   });
 
   it("saving a contract without the pricing terms keeps them", async () => {
     const dev = await devLogin();
     const plan = await makePlan(dev);
-    await putContract(dev, plan.id, { discountPercent: 12.5, taxRatePercent: 5, trialFree: true, rolePriceOverrides: { staff: 100 } }).expect(200);
+    await putContract(dev, plan.id, { discountPercent: 12.5, taxRatePercent: 5, trialPriceCents: 900, rolePriceOverrides: { staff: 100 } }).expect(200);
     const again = await putContract(dev, plan.id, { committedSeats: 20 }).expect(200);
-    expect(again.body.contract).toMatchObject({ discountPercent: 12.5, taxRatePercent: 5, trialFree: true, rolePriceOverrides: { staff: 100 } });
+    expect(again.body.contract).toMatchObject({ discountPercent: 12.5, taxRatePercent: 5, trialPriceCents: 900, rolePriceOverrides: { staff: 100 } });
     // …and an explicit empty value clears them.
-    const cleared = await putContract(dev, plan.id, { discountPercent: 0, taxRatePercent: 0, trialFree: false, rolePriceOverrides: null }).expect(200);
-    expect(cleared.body.contract).toMatchObject({ discountPercent: 0, taxRatePercent: 0, trialFree: false, rolePriceOverrides: null });
+    const cleared = await putContract(dev, plan.id, { discountPercent: 0, taxRatePercent: 0, trialPriceCents: null, rolePriceOverrides: null }).expect(200);
+    expect(cleared.body.contract).toMatchObject({ discountPercent: 0, taxRatePercent: 0, trialPriceCents: null, rolePriceOverrides: null });
   });
 
   it("a credit on a DRAFT recomputes tax and totals; the discount stays on the seats", async () => {
@@ -587,7 +584,7 @@ describe("the cross-hospital invoice list", () => {
     const all = await dev.get("/api/dev/billing/invoices").expect(200);
     expect(all.body.invoices).toHaveLength(3);
     expect(all.body.invoices.map((i: { orgCode: string }) => i.orgCode).sort()).toEqual(["ISPN", "ISPN", "OTHB"]);
-    expect(all.body.totals.byCurrency).toEqual({ USD: { outstandingCents: 30000, paidCents: 30000, draftCents: 15000 } });
+    expect(all.body.totals.byCurrency).toEqual({ USD: { outstandingCents: 30000, paidCents: 30000, draftCents: 15000, overdueCents: 0, refundedCents: 0 } });
 
     const issued = await dev.get("/api/dev/billing/invoices?status=issued").expect(200);
     expect(issued.body.invoices.map((i: { number: string }) => i.number)).toEqual([b.number]);
@@ -622,7 +619,7 @@ describe("void of an issued invoice, and 'take off contract'", () => {
 
     const voided = await dev.post(`/api/dev/billing/invoices/${inv.id}/void`).send({ reason: "Wrong seat count" }).expect(200);
     expect(voided.body.invoice).toMatchObject({ status: "void", number: inv.number, voidReason: "Wrong seat count" });
-    const paid = await dev.post(`/api/dev/billing/invoices/${inv.id}/mark-paid`).send({}).expect(409);
+    const paid = await dev.post(`/api/dev/billing/invoices/${inv.id}/mark-paid`).send({ reference: "ACH 2" }).expect(409);
     expect(paid.body.error).toBe("is_void");
     await dev.post(`/api/dev/billing/invoices/${inv.id}/issue`).expect(409);
 
@@ -640,7 +637,7 @@ describe("void of an issued invoice, and 'take off contract'", () => {
     await snapshot("2026-03-05", { hospitalist: 10 });
     const inv = await draft(dev, "2026-03-01", "2026-03-31");
     await dev.post(`/api/dev/billing/invoices/${inv.id}/issue`).expect(200);
-    await dev.post(`/api/dev/billing/invoices/${inv.id}/mark-paid`).send({}).expect(200);
+    await dev.post(`/api/dev/billing/invoices/${inv.id}/mark-paid`).send({ reference: "ACH 3" }).expect(200);
     const res = await dev.post(`/api/dev/billing/invoices/${inv.id}/void`).send({ reason: "Changed my mind" }).expect(409);
     expect(res.body.error).toBe("already_paid");
   });

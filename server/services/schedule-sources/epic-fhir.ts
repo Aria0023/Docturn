@@ -1,6 +1,7 @@
 import { createSign, randomUUID } from "node:crypto";
 import { appendAudit } from "../../audit.js";
 import { isModuleEnabled } from "../../modules.js";
+import { isOrgSuspended } from "../../org-suspension.js";
 import { storage, type DatabaseStorage } from "../../storage.js";
 import { deriveEpicTokenUrl, feedVersionOf, readOrgCredentials, syncBelongsTo } from "../../integrations/credentials.js";
 import { guardedFetch, integrationFetch, IntegrationCallError } from "../../integrations/http.js";
@@ -608,8 +609,8 @@ export function createEpicSource(db: DatabaseStorage, deps: EpicClientDeps = {})
 export async function runScheduledEpicSyncAll(
   db: DatabaseStorage = storage(),
   deps: EpicClientDeps = {},
-): Promise<Array<{ orgId: number; outcome: "synced" | "skipped_module_off" | "failed" }>> {
-  type Outcome = { orgId: number; outcome: "synced" | "skipped_module_off" | "failed" };
+): Promise<Array<{ orgId: number; outcome: "synced" | "skipped_module_off" | "skipped_suspended" | "failed" }>> {
+  type Outcome = { orgId: number; outcome: "synced" | "skipped_module_off" | "skipped_suspended" | "failed" };
   const ids = new Set<number>((await db.listIntegrationCredentials("epic-fhir")).map((r) => r.organizationId));
   if (epicConfigured(deps.env)) {
     const envOrg = await db.getOrganizationByCode(epicConfig(deps.env).orgCode);
@@ -619,6 +620,8 @@ export async function runScheduledEpicSyncAll(
   const settled = await Promise.allSettled(
     ordered.map(async (orgId): Promise<Outcome | null> => {
       if (!(await epicConfigFor(db, orgId, deps.env))) return null;
+      // A SUSPENDED organization's schedule sync pauses until it is reactivated.
+      if (await isOrgSuspended(orgId)) return { orgId, outcome: "skipped_suspended" };
       if (!(await isModuleEnabled(orgId, "schedule.epic"))) return { orgId, outcome: "skipped_module_off" };
       await syncEpic(db, { ...deps, orgId });
       return { orgId, outcome: "synced" };

@@ -44,7 +44,7 @@
  */
 import type { Organization } from "@shared/schema";
 import { resolveContract } from "./contracts.js";
-import { countBillableSeats } from "./seats.js";
+import { countAccountSeats } from "./seats.js";
 import type { DatabaseStorage } from "../storage.js";
 
 export type SeatRefusalReason =
@@ -101,7 +101,10 @@ const CARE_UNAFFECTED =
 export async function seatEntitlementFor(db: DatabaseStorage, orgId: number): Promise<SeatEntitlement> {
   let seatsInUse = 0;
   try {
-    seatsInUse = (await countBillableSeats(db, orgId)).total;
+    // The LIMIT counts every active account, signed in or not: "this
+    // hospital may have N accounts". What is CHARGED is narrower
+    // (seats.ts isBillableSeat) — an account nobody has used is not billed.
+    seatsInUse = (await countAccountSeats(db, orgId)).total;
   } catch (err) {
     console.error("[billing] seat count failed; allowing", (err as Error)?.name ?? "error");
     return { ...UNLIMITED };
