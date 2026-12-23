@@ -158,7 +158,8 @@ export function registerShiftRoutes(app: Express) {
     // Hand-off notes not yet addressed to anyone go to the covering provider.
     const notesHandedOver = coveringId != null ? await addressHandoffsOnShiftEnd(orgId, me, coveringId).catch(() => 0) : 0;
     broadcastRotationChange(orgId);
-    if (result.handedOff.length) broadcastAssignmentChange(orgId);
+    // Always: the board names who is covering this doctor's patients now.
+    broadcastAssignmentChange(orgId);
     const after = (await shiftState(orgId, me.id)).view;
     res.json({ ...after, handedOff: result.handedOff.length, acceptedKept: result.acceptedKept, notesHandedOver });
   });
@@ -186,6 +187,7 @@ export function registerShiftRoutes(app: Express) {
     });
     if (!started) return res.status(409).json({ error: "already_on_shift" });
     broadcastRotationChange(orgId);
+    broadcastAssignmentChange(orgId); // back on shift: nobody is covering them any more
     res.json((await shiftState(orgId, me.id)).view);
   });
 }

@@ -157,7 +157,7 @@ async function boot(opts: { role?: Role; server?: Partial<Server>; mobile?: bool
     if (p === "/api/modules") return { status: 200, body: { modules: {}, registry: [] } };
     if (p === "/api/settings") return { status: 200, body: { me: { dnd: false }, org: { assignmentTimeoutMin: 15, statSmsFallback: true, autoReassignOnDecline: false } } };
     if (p === "/api/org/config") return { status: 200, body: { name: "Sweep General", code: "SWPGEN", timezone: "America/Chicago", roundRobinShiftTypes: ["day", "night"], consultServices: server.consultServices, consultServicesVersion: 0, theme: null, shifts: [{ id: "day", label: "Day", start: null, end: null }, { id: "swing", label: "Swing", start: null, end: null }, { id: "night", label: "Night", start: null, end: null }] } };
-    if (p === "/api/rotation/next") return { status: 200, body: { mode: "lowest_census", shiftTypes: ["day", "night"], capRelief: false, next: { hospitalistId: 2 }, order: [2, 1] } };
+    if (p === "/api/rotation/next") return { status: 200, body: { mode: "lowest_census", shiftTypes: ["day", "night"], allAtCap: false, next: { hospitalistId: 2 }, order: [2, 1] } };
     if (p === "/api/hospitalists" && req.method === "GET") return { status: 200, body: server.hospitalists };
     if (p === "/api/physicians/directory") return { status: 200, body: directory() };
     if (p === "/api/care-team/candidates") return { status: 200, body: server.candidates.filter((c) => c.userId !== me.id && !server.careTeam.some((t) => t.userId === c.userId)) };
@@ -569,7 +569,7 @@ describe("#17-#22 the ER intake extracts and sends on the server", () => {
     await until(() => writes(h, from).some((r) => r.path === "/api/patients/99/consults"), 4000, "consult POST");
     expect(writes(h, from).map((r) => r.method + " " + r.path)).toEqual(["POST /api/admissions/send", "POST /api/patients/99/consults"]);
     // The on-call is NOT in the request: the server resolves it when it arrives.
-    expect(writes(h, from)[1]!.body).toEqual({ specialty: "Cardiology", serviceId: "cs1", consultants: [{ name: "Pat Member, NP" }, { name: "Jordan Wu, PA-C", userId: 9 }] });
+    expect(writes(h, from)[1]!.body).toEqual({ specialty: "Cardiology", serviceId: "cs1", consultants: [{ name: "Pat Member, NP" }, { name: "Jordan Wu, PA-C", userId: 9 }], requestKey: expect.stringMatching(/^con-[a-z0-9-]+$/) });
     await until(() => /Consults: Cardiology → Dr\. Card Io/.test((h.state().__toast || {}).msg || ""), 4000, "toast");
   });
 
@@ -608,6 +608,66 @@ describe("#23 '+ Consult' says what the server did", () => {
     h.routes.off = (r) => (r.path === "/api/patients/13/consults" ? { status: 404, body: { error: "module_disabled", module: "routing.consults" } } : undefined);
     await h.w.DT.actions.requestConsult(13, "GI");
     expect(h.state().__toast).toMatchObject({ tone: "rejected", title: "GI consult NOT requested" });
+  });
+});
+
+// Caps are the director's, a colleague can cover, a lost answer is not a second request.
+describe("full house, covering, and a consult whose answer was lost", () => {
+  it("ER: everyone at cap → Send still works, and the answer says nobody was asked and the directors know", async () => {
+    const h = await boot({ role: "er_doctor" });
+    h.routes.next = (r) => (r.path.startsWith("/api/rotation/next") ? { status: 200, body: { mode: "lowest_census", shiftTypes: ["day", "night"], allAtCap: true, next: null, order: [] } } : undefined);
+    h.routes.send = (r) => (r.path === "/api/admissions/send" ? { status: 202, body: { patient: { id: 99, initials: "FH" }, assignment: null, held: "all_at_cap", directorsAlerted: true } } : undefined);
+    h.sockets[0].emit({ type: "ROTATION_UPDATED" });
+    await until(() => !!h.w.document.querySelector("[data-all-at-cap]"), 6000, "at-cap hint");
+    expect(h.text()).toMatch(/the patient waits and the directors are alerted to decide/);
+    h.server.sent = [{ id: null, patientId: 99, initials: "FH", room: "3", complaint: "sob", acuity: 3, provider: null, hospitalistId: null, status: "held", endReason: null, via: "round_robin", createdAt: now(), directorsAlerted: true }];
+    h.w.DT.actions.sendAssignment(null, { initials: "FH", room: "3", complaint: "sob" }, [], "quick", {}, null);
+    await until(() => /every hospitalist is at their cap/.test((h.state().__toast || {}).title || ""), 4000, "held toast");
+    expect(h.state().__toast.msg).toMatch(/Nobody has been asked yet\. The directors have been alerted/);
+    await until(() => !!h.w.document.querySelector('[data-sent-row="FH"][data-sent-status="held"]'), 4000, "held row");
+    const row = h.w.document.querySelector('[data-sent-row="FH"]');
+    expect(row.textContent).toMatch(/no hospitalist asked yet/);
+    // Picking someone sends a first request; there is none to move.
+    const from = h.reqs.length;
+    h.w.DT.actions.reassignSent("held99", "Dr. Sara Grant");
+    await until(() => writes(h, from).length > 0, 4000, "assign");
+    expect(writes(h, from)[0]).toMatchObject({ method: "POST", path: "/api/assignments", body: { patientId: 99, mode: "manual", hospitalistId: 2 } });
+  });
+
+  it("hospitalist: patients I'm covering are listed with Discharge; a colleague's other patients are not", async () => {
+    const row = (id: number, initials: string, covering: any) => ({
+      patient: { id, initials, room: "9", department: "MED", issue: "x", acuity: 3, status: "assigned" }, assignmentId: id, status: "assigned",
+      responsible: { attending: { userId: 6, displayName: "Dr. Sara Grant" }, covering, unit: [] }, consultants: [], consultDetails: [], admittedBy: null,
+    });
+    const h = await boot({ role: "hospitalist", server: { board: [row(41, "CV", { userId: 5, displayName: "Dr. Nolan Avery" }), row(42, "NO", null), row(43, "OT", { userId: 9, displayName: "Jordan Wu, PA-C" })] } });
+    await until(() => !!h.w.document.querySelector("[data-covering-panel]"), 6000, "covering panel");
+    const rows = [...h.w.document.querySelectorAll("[data-covering-row]")].map((r: any) => r.getAttribute("data-covering-row"));
+    expect(rows).toEqual(["CV"]);
+    const from = h.reqs.length;
+    click(h, h.w.document.querySelector('[data-covering-row="CV"] button[aria-label="Discharge patient CV"]'));
+    await until(() => writes(h, from).length > 0, 4000, "discharge");
+    expect(writes(h, from)[0]!.path).toBe("/api/patients/41/discharge");
+  });
+
+  it("a consult whose answer is lost is asked for again with the SAME key", async () => {
+    const h = await boot({ role: "hospitalist" });
+    let n = 0;
+    const real = h.w.fetch;
+    h.w.fetch = (url: string, init: any) => {
+      const out = real(url, init);
+      if (/\/consults$/.test(url) && (init || {}).method === "POST" && n++ < 2) return Promise.reject(new h.w.TypeError("Failed to fetch"));
+      return out;
+    };
+    const from = h.reqs.length;
+    await h.w.DT.actions.requestConsult(13, "GI"); // both tries lost
+    expect(h.state().__toast.title).toBe("GI consult not confirmed");
+    await h.w.DT.actions.requestConsult(13, "GI"); // the person taps again
+    const keys = writes(h, from).filter((r) => /consults$/.test(r.path)).map((r) => r.body.requestKey);
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size).toBe(1);
+    await h.w.DT.actions.requestConsult(13, "GI"); // a later, separate request
+    const last = writes(h, from).filter((r) => /consults$/.test(r.path)).pop()!;
+    expect(last.body.requestKey).not.toBe(keys[0]);
   });
 });
 

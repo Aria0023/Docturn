@@ -94,7 +94,7 @@ export const CAPABILITIES: readonly CapabilityDef[] = [
   },
   {
     id: "patient.discharge", group: "Admissions & patients", label: "Discharge a patient",
-    does: "Mark a patient discharged (a hospitalist: their own patients only) and undo it within a day.",
+    does: "Mark a patient discharged (a hospitalist: their own patients, and those of an off-shift colleague they are covering) and undo it within a day.",
     roles: ["hospitalist", "director", "er_director"],
     routes: [
       { method: "POST", path: "/api/patients/:id/discharge" },

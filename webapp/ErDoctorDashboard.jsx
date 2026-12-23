@@ -120,17 +120,17 @@ function ConsultPanel({ service, live, phone, pool, members, onAddMember, onRemo
   );
 }
 
-function ReassignSelect({ providers, onPick, mobile }) {
+function ReassignSelect({ providers, onPick, mobile, first }) {
   // Clamped to its container (a select sizes itself to its WIDEST option, so a
   // long provider name must not push it off a phone screen); 44px tall on phones.
   return (
     <div style={{ position: "relative", display: "inline-flex", alignItems: "center", maxWidth: "100%" }}>
       <Icon name="repeat" size={13} color="var(--muted-foreground)" style={{ position: "absolute", left: 10, pointerEvents: "none" }} />
-      <select aria-label="Reassign to another hospitalist" value="" onChange={(e) => { if (e.target.value) onPick(e.target.value); }}
+      <select aria-label={first ? "Send to a hospitalist" : "Reassign to another hospitalist"} value="" onChange={(e) => { if (e.target.value) onPick(e.target.value); }}
         style={{ appearance: "none", WebkitAppearance: "none", height: mobile ? 44 : 32, maxWidth: "100%", minWidth: 0, padding: "0 26px 0 28px", borderRadius: "var(--radius-md)",
           border: "1px solid var(--border)", background: "var(--card)", fontSize: mobile ? 16 : 12.5, fontWeight: 600, color: "var(--foreground)",
           fontFamily: "var(--font-sans)", cursor: "pointer" }}>
-        <option value="">Reassign…</option>
+        <option value="">{first ? "Send to…" : "Reassign…"}</option>
         {providers.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}
       </select>
       <Icon name="chevron-down" size={13} color="var(--muted-foreground)" style={{ position: "absolute", right: 8, pointerEvents: "none" }} />
@@ -286,7 +286,7 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
   // round-robin patient (A.CON-SHO-29).
   const DTx = (typeof window !== "undefined" && window.DT) || null;
   const rrNext = DTx && DTx.nextUp ? DTx.nextUp() : null;
-  const rrStatus = (DTx && DTx.rotationStatus) ? DTx.rotationStatus() : { source: "local", capRelief: false, mode: "lowest_census" };
+  const rrStatus = (DTx && DTx.rotationStatus) ? DTx.rotationStatus() : { source: "local", allAtCap: false, mode: "lowest_census" };
   // The patient's specialty is a routing preference, so it can change who is
   // next: ask the server for exactly that preview.
   const specialty = fields.specialty || "";
@@ -295,7 +295,7 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
   // cap, on/off shift, rotation membership, shift, specialty) or the general
   // preview itself (cursor reset, mode, order — a ROTATION_UPDATED re-read).
   const rot = DTx && DTx.getState ? DTx.getState().rotation : null;
-  const rotSig = rot ? (rot.source || "") + ":" + (rot.mode || "") + ":" + (rot.order || []).join(".") + (rot.capRelief ? "!" : "") : "-";
+  const rotSig = rot ? (rot.source || "") + ":" + (rot.mode || "") + ":" + (rot.order || []).join(".") + (rot.allAtCap ? "!" : "") : "-";
   const rosterKey = list.map((p) => p.id + ":" + p.census + "/" + p.cap + (p.working ? "w" : "") + (p.inRotation ? "r" : "") + (p.shift || "") + "~" + (p.specialty || "")).join(",") + "|" + (rrNext ? rrNext.id : "-") + "|" + rotSig;
   React.useEffect(() => {
     if (!specialty || !DTx || !DTx.previewRotation) { setSpecPreview(null); return undefined; }
@@ -320,11 +320,12 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
   }, [hintStale, rot, specPreview]);
   const preview = (specialty && specPreview && specPreview.specialty === specialty)
     ? specPreview
-    : { source: rrStatus.source, next: rrNext, capRelief: rrStatus.capRelief };
+    : { source: rrStatus.source, next: rrNext, allAtCap: rrStatus.allAtCap };
   const nextUp = preview.next;
   const routingOff = preview.source === "disabled" || rrStatus.source === "disabled";
   // Server unreachable for the preview → it still decides at send time.
-  const quickOk = !!nextUp || preview.source === "unavailable" || preview.source === "loading";
+  // Everyone at cap → Send still works: the patient waits and the directors decide.
+  const quickOk = !!nextUp || !!preview.allAtCap || preview.source === "unavailable" || preview.source === "loading";
   const manualId = manual || (nextUp && nextUp.id) || (list[0] && list[0].id);
   const manualTarget = list.find((p) => p.id === manualId) || null;
 
@@ -471,8 +472,9 @@ function IntakeRoutingPanel({ providers, onSend, consultConfig, midlevels, servi
                   : hintStale ? <span>Updating who's next…</span>
                   : specPending ? <span>Checking who's next for {specialty}…</span>
                   : preview.source === "loading" ? <span>Checking who's next…</span>
-                  : nextUp ? <React.Fragment>Next up: <b>{nextUp.name}</b> ({nextUp.census}/{nextUp.cap}).{preview.capRelief ? " Everyone eligible is at cap — sending raises each round‑robin provider's cap by 1." : ""}</React.Fragment>
+                  : nextUp ? <React.Fragment>Next up: <b>{nextUp.name}</b> ({nextUp.census}/{nextUp.cap}).</React.Fragment>
                   : preview.source === "unavailable" ? <span>Couldn't load who's next — the server picks the eligible hospitalist when you send.</span>
+                  : preview.allAtCap ? <b data-all-at-cap>Every hospitalist on shift is at their cap. If you send now, the patient waits and the directors are alerted to decide. To ask someone yourself, use Manual.</b>
                   : <b>Nobody on a round‑robin shift can take this patient right now — use Manual.</b>}
               </div>
             </div>
@@ -635,7 +637,7 @@ function RoutedBoardPanel({ sent, providers, onReassign, onAddConsult, onRespond
           <div style={{ fontSize: 12, fontWeight: 700, color: "var(--muted-foreground)", textTransform: "uppercase", letterSpacing: ".04em", margin: "0 2px 8px" }}>{day}</div>
           <Card style={{ padding: 0, overflow: "visible" }}>
             {grouped[day].map((s, i) => {
-              const ACCENT = { accepted: "var(--status-accepted)", declined: "var(--status-rejected)", sent: "var(--status-active)", rerouted: "var(--status-pending)", expired: "var(--status-neutral)" };
+              const ACCENT = { held: "var(--status-rejected)", accepted: "var(--status-accepted)", declined: "var(--status-rejected)", sent: "var(--status-active)", rerouted: "var(--status-pending)", expired: "var(--status-neutral)" };
               const TINT = { accepted: "emerald", declined: "slate", sent: "blue", rerouted: "amber", expired: "slate" };
               const accent = ACCENT[s.status] || "transparent";
               const accepted = s.status === "accepted", declined = s.status === "declined";
@@ -643,13 +645,14 @@ function RoutedBoardPanel({ sent, providers, onReassign, onAddConsult, onRespond
               // Re-route only a request still in the ER's hands (waiting,
               // declined or lapsed). An ACCEPTED patient is moved only by a
               // hospitalist director, so it is not offered here.
-              const canMove = onReassign && (s.status === "sent" || s.status === "declined" || s.status === "expired");
+              const canMove = onReassign && (s.status === "sent" || s.status === "held" || s.status === "declined" || s.status === "expired");
               const waiting = s.status === "sent";
+              const held = s.status === "held";
               const reassign = canMove ? (
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <ReassignSelect providers={providers} onPick={(name) => onReassign(s.id, name)} mobile={mobile} />
+                  <ReassignSelect providers={providers} onPick={(name) => onReassign(s.id, name)} mobile={mobile} first={held} />
                   {waiting && dt && dt.editSentPatient && <Button size="sm" variant="outline" icon="pencil" onClick={() => setEditing(editing && editing.id === s.id ? null : { id: s.id, room: s.room || "", complaint: s.complaint || "", acuity: s.acuity || "" })}>Edit</Button>}
-                  {waiting && dt && dt.withdrawSent && <Button size="sm" variant="outline" icon="undo-2" onClick={() => { if (window.confirm("Withdraw the admission request for patient " + s.initials + "? The hospitalist is told it is no longer needed, and the patient leaves the board.")) dt.withdrawSent(s.id); }}>Withdraw</Button>}
+                  {(waiting || held) && dt && dt.withdrawSent && <Button size="sm" variant="outline" icon="undo-2" onClick={() => { if (window.confirm("Withdraw the admission request for patient " + s.initials + "? " + (held ? "Nobody has been asked yet. The" : "The hospitalist is told it is no longer needed, and the") + " patient leaves the board.")) dt.withdrawSent(s.id); }}>Withdraw</Button>}
                 </span>
               ) : null;
               return (
@@ -657,9 +660,10 @@ function RoutedBoardPanel({ sent, providers, onReassign, onAddConsult, onRespond
                 <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
                   <Avatar initials={s.initials} size={32} tint={TINT[s.status] || "blue"} />
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>Patient {s.initials} {declined ? "✗ declined by" : "→"} {s.provider}{s.acuity ? <AcuityChip level={s.acuity} size="sm" /> : null}</div>
+                    <div style={{ fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>Patient {s.initials} {held ? "— no hospitalist asked yet" : (declined ? "✗ declined by " : "→ ") + s.provider}{s.acuity ? <AcuityChip level={s.acuity} size="sm" /> : null}</div>
                     <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                       <span>{s.complaint || "—"} · {s.time}</span>
+                      {held && <span style={{ color: "var(--status-rejected-fg)", fontWeight: 600 }}>Everyone is at their cap{s.directorsAlerted ? " · directors alerted" : " · call the director"}</span>}
                       {(!s.consultDetails || !s.consultDetails.length) && (s.consultants || []).map((c) => (
                         <SpecialtyTag key={c} name={c} size="sm" />
                       ))}

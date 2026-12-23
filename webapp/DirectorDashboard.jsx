@@ -161,11 +161,11 @@ function DirectorDashboard({ bare, providers, shifts, settings, onToggleWorking,
   const allOff = working.length === 0;
 
   // Who's actually next: the routing planner's answer (GET /api/rotation/next
-  // via DT.nextUp) — round-robin shift, census below cap, cap relief and the
+  // via DT.nextUp) — round-robin shift, census below cap and the
   // sequential cursor applied — never "lowest census among everyone working",
   // which named at-cap and swing-shift providers (A.CON-SHO-29).
   const DTx = (typeof window !== "undefined" && window.DT) || null;
-  const rrStatus = (DTx && DTx.rotationStatus) ? DTx.rotationStatus() : { source: "local", capRelief: false, mode: (settings && settings.rotationMode) || "lowest_census" };
+  const rrStatus = (DTx && DTx.rotationStatus) ? DTx.rotationStatus() : { source: "local", allAtCap: false, mode: (settings && settings.rotationMode) || "lowest_census" };
   const rotMode = rrStatus.mode || (settings && settings.rotationMode) || "lowest_census";
   const nextProvider = DTx && DTx.nextUp ? DTx.nextUp() : null;
   // Rotation position per provider (1-based): the planner's own pick order
@@ -375,6 +375,7 @@ function DirectorDashboard({ bare, providers, shifts, settings, onToggleWorking,
   const noNextMsg = rrStatus.source === "disabled" ? "Admission routing is switched off for this organization."
     : rrStatus.source === "unavailable" ? "Couldn't load who's next — the server picks when an admission is sent."
     : rrStatus.source === "loading" ? "Checking who's next…"
+    : rrStatus.allAtCap ? "Everyone on a round-robin shift is at their cap. New admissions wait and you are alerted — raise a cap below, or assign them on the Patient board."
     : providers.length ? "Nobody on a round-robin shift has room under their cap — the next round-robin admission can't be routed."
     : null;
   const nextUpNode = (nextProvider || noNextMsg) && (
@@ -387,7 +388,7 @@ function DirectorDashboard({ bare, providers, shifts, settings, onToggleWorking,
           <span style={{ fontSize: 14.5, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nextProvider ? nextProvider.name : (rrStatus.source === "loading" ? "…" : "No eligible hospitalist")}</span>
         </div>
         {nextProvider
-          ? <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 2 }}>{nextProvider.specialty || "Hospital Medicine"} · census {nextProvider.census}/{nextProvider.cap} · {rotMode === "lowest_census" ? "lowest census first" : "sequential"}{rrStatus.capRelief ? " · everyone eligible is at cap: the next round-robin admission raises each round-robin cap by 1" : ""}</div>
+          ? <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 2 }}>{nextProvider.specialty || "Hospital Medicine"} · census {nextProvider.census}/{nextProvider.cap} · {rotMode === "lowest_census" ? "lowest census first" : "sequential"}</div>
           : <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 2 }}>{noNextMsg}</div>}
       </div>
       {/* "Reset rotation" only means something in SEQUENTIAL mode (it zeroes the

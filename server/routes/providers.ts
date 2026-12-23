@@ -6,7 +6,7 @@ import { appendAudit } from "../audit.js";
 import { checkSeatAvailability, seatRefusalBody } from "../billing/entitlements.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
 import { requireCapability } from "../capabilities.js";
-import { broadcastRotationChange } from "../services/notifications.js";
+import { broadcastAssignmentChange, broadcastRotationChange } from "../services/notifications.js";
 import { releasePendingForHospitalist } from "../services/assignments.js";
 import { storage } from "../storage.js";
 
@@ -259,6 +259,7 @@ export function registerProviderRoutes(app: Express) {
       details: { working },
       riskLevel: "medium",
     });
+    broadcastAssignmentChange(me.organizationId);
     broadcastRotationChange(me.organizationId);
   }
   app.patch(
@@ -332,6 +333,7 @@ export function registerProviderRoutes(app: Express) {
         ? { released: 0, rerouted: 0 }
         : await releasePendingForHospitalist(storage(), me.organizationId, id, "off_shift", me.id);
       broadcastRotationChange(me.organizationId);
+      broadcastAssignmentChange(me.organizationId); // who is covering whom may have changed
       res.json({ ...updated, releasedRequests: released.released });
     },
   );

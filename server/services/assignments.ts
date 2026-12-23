@@ -3,7 +3,7 @@ import type { DatabaseStorage } from "../storage.js";
 import { appendAudit } from "../audit.js";
 import { isModuleEnabled } from "../modules.js";
 import { broadcastAssignmentChange, broadcastRotationChange, notificationDeps, notifyAssignment } from "./notifications.js";
-import { selectNext } from "./rotation.js";
+import { previewRotation, selectNext } from "./rotation.js";
 
 // Assignment routing always uses the full storage surface (unit fan-out etc.).
 type IStorage = DatabaseStorage;
@@ -17,8 +17,10 @@ type IStorage = DatabaseStorage;
 
 export class AssignmentError extends Error {
   constructor(
-    public code: "not_found" | "conflict" | "no_provider" | "forbidden",
+    public code: "not_found" | "conflict" | "no_provider" | "all_at_cap" | "forbidden",
     message: string,
+    /** all_at_cap only: whether a director was alerted about this patient. */
+    public directorsAlerted = false,
   ) {
     super(message);
   }
@@ -89,6 +91,9 @@ export async function releasePendingForHospitalist(
       riskLevel: "medium",
     });
     if (await rerouteToNext(storage, orgId, a)) rerouted++;
+    // Nobody else has room (or is on shift): the patient is held where the ER
+    // and the directors can see them, and the directors are told now.
+    else await holdPatient(storage, orgId, a.patientId, "no_room").catch((e) => console.error("[routing] hold alert failed", (e as Error).message));
   }
   if (released) broadcastAssignmentChange(orgId);
   return { released, rerouted };
@@ -139,6 +144,13 @@ export async function createAssignment(
       specialty: patient.specialty ?? undefined,
     });
     if (!hospitalist) {
+      // Everyone is full: a cap is the director's to raise, never ours. The
+      // patient waits, and the directors are alerted to decide.
+      if ((await previewRotation(storage, orgId))?.allAtCap) {
+        const alerted = await holdPatient(storage, orgId, patientId, "all_at_cap", erDoctorId);
+        broadcastAssignmentChange(orgId);
+        throw new AssignmentError("all_at_cap", ALL_AT_CAP_MESSAGE, alerted);
+      }
       throw new AssignmentError("no_provider", "no eligible provider");
     }
   }
@@ -153,7 +165,9 @@ export async function createAssignment(
       organizationId: orgId,
       patientId,
       hospitalistId: hospitalist.id,
-      erDoctorId,
+      // A held patient stays the sending ER physician's, whoever picks the
+      // hospitalist: it is on their board and they are told the answer.
+      erDoctorId: patient.noRoomAt ? patient.erDoctorId ?? erDoctorId : erDoctorId,
       status: "pending",
       via: mode,
       acceptedByUserId: null,
@@ -165,6 +179,10 @@ export async function createAssignment(
     throw err;
   }
 
+  // They were held for want of room and somebody is being asked now: if this
+  // request goes unanswered, that is a new problem and the directors hear of
+  // it. (A stuck admission's own alert stays once per patient.)
+  if (patient.noRoomAt && patient.escalatedAt) await storage.updatePatient(orgId, patientId, { escalatedAt: null });
   await appendAudit({
     organizationId: orgId,
     userId: erDoctorId,
@@ -297,6 +315,58 @@ export async function rejectAssignment(
   tellSender(a, "declined", rejectingUserId);
   broadcastAssignmentChange(orgId);
   return { rejected: rejected!, reroute: next };
+}
+
+export const ALL_AT_CAP_MESSAGE = "Every hospitalist on shift is at their cap.";
+
+/**
+ * Nobody can be asked about this patient right now. They are held (noRoomAt)
+ * on the boards until someone sends them again, and the directors are alerted
+ * — live and by push, no patient detail — unless they already were. No cap is
+ * changed. Returns whether a director other than the sender was alerted.
+ */
+export async function holdPatient(storage: IStorage, orgId: number, patientId: number, reason: "all_at_cap" | "no_room", senderUserId: number | null = null): Promise<boolean> {
+  const patient = await storage.getPatient(orgId, patientId);
+  if (!patient || patient.status === "discharged") return false;
+  const alertsOn = await isModuleEnabled(orgId, "routing.escalation");
+  const directors = alertsOn
+    ? (await storage.listUsers(orgId)).filter((u) => !u.disabledAt && u.id !== senderUserId && (u.role === "director" || u.role === "er_director")).map((u) => u.id)
+    : [];
+  const first = !patient.escalatedAt && directors.length > 0;
+  await storage.updatePatient(orgId, patientId, { noRoomAt: patient.noRoomAt ?? new Date(), ...(first ? { escalatedAt: new Date() } : {}) });
+  if (first) {
+    const { ws, push } = notificationDeps();
+    try {
+      ws.sendToUsers(directors, { type: "ADMISSION_ESCALATED", patientId, reason });
+    } catch { /* the board is the record */ }
+    for (const id of directors) void push.send(id, { title: "An admission needs a hospitalist" }).catch(() => {});
+  }
+  await appendAudit({
+    organizationId: orgId, userId: senderUserId, action: "assignment.held", resourceType: "patient", resourceId: patientId,
+    details: { reason, directorsAlerted: first ? directors.length : 0 }, riskLevel: "medium",
+  });
+  return directors.length > 0;
+}
+
+/**
+ * The ER takes back a held patient (nobody is being asked): off the boards,
+ * exactly like a withdrawn request.
+ */
+export async function withdrawHeldPatient(storage: IStorage, orgId: number, patientId: number, byUserId: number): Promise<void> {
+  const patient = await storage.getPatient(orgId, patientId);
+  if (!patient) throw new AssignmentError("not_found", "patient not found");
+  if (!patient.noRoomAt || patient.status === "discharged" || (await storage.activeAssignmentForPatient(orgId, patientId))) {
+    throw new AssignmentError("conflict", CHANGED_MESSAGE);
+  }
+  const open = (await storage.listConsultsForPatient(orgId, patientId)).some((c) => OPEN_CONSULT.has(c.status));
+  await storage.updatePatient(orgId, patientId, open
+    ? { status: "waiting", assignedHospitalistId: null, consultOnly: true, noRoomAt: null }
+    : { status: "discharged", assignedHospitalistId: null, dischargedAt: new Date(), noRoomAt: null });
+  await appendAudit({
+    organizationId: orgId, userId: byUserId, action: "assignment.withdraw", resourceType: "patient", resourceId: patientId,
+    details: { held: true, keptForConsults: open }, riskLevel: "medium",
+  });
+  broadcastAssignmentChange(orgId);
 }
 
 /** How many declined or unanswered requests make an admission "stuck". */
@@ -604,6 +674,7 @@ export async function reassignAssignment(
       });
     }
     next = await rerouteToNext(storage, orgId, a);
+    if (!next) await holdPatient(storage, orgId, a.patientId, "no_room", actingUserId);
   }
 
   await appendAudit({
@@ -724,7 +795,7 @@ async function rerouteToNext(
     excludeHospitalistIds: [...new Set(asked)],
   });
   if (!next) {
-    // No eligible provider even after cap relief — leave patient waiting.
+    // Nobody is on shift with room under their cap — leave the patient waiting.
     await appendAudit({
       organizationId: orgId,
       userId: null,

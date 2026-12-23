@@ -457,7 +457,7 @@
       DT.set(function (s) {
         s.__toast = { tone: "rejected", title: who + " NOT discharged",
           msg: isNetworkError(e) ? "No connection — nothing changed."
-            : /not_your_patient/.test(code) ? "Only the provider who has this patient, or a director, can discharge them."
+            : /not_your_patient/.test(code) ? "Only the provider who has this patient, the colleague covering them, or a director can discharge them."
             : /already_discharged/.test(code) ? "They were already discharged — the list has been refreshed."
             : "The server refused it — the list shows what's actually saved." };
         return s;
@@ -487,7 +487,7 @@
         DT.set(function (s) {
           s.__toast = { tone: "rejected", title: who + " NOT brought back",
             msg: isNetworkError(e) ? "No connection — nothing changed."
-              : /not_your_patient/.test(code) ? "Only the provider who had this patient, or a director, can undo it."
+              : /not_your_patient/.test(code) ? "Only the provider who had this patient, the colleague covering them, or a director can undo it."
               : "They are no longer discharged, or the record has been cleared — the list has been refreshed." };
           return s;
         });
@@ -879,6 +879,10 @@
       if (boardSendKey === mine) boardSendKey = null;
       var a = res && res.assignment;
       var who = (a && (DT.getState().providers || []).find(function (x) { return x.id === "h" + a.hospitalistId; })) || prov;
+      if (!a && res && res.held) {
+        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Added, but nobody has room", msg: "Every hospitalist on shift is at their cap, so nobody was asked about " + init + ". Raise a cap, or pick someone with Assign on the board." }; return s; });
+        return rehydrate().then(function () { return true; });
+      }
       DT.set(function (s) { s.__toast = { tone: "sent", title: "Admission added", msg: "Patient " + init + " sent to " + (who ? who.name : "the next eligible hospitalist") + " — awaiting their accept." }; return s; });
       return rehydrate().then(function () { return true; });
     }).catch(function (e) {

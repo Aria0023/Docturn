@@ -713,13 +713,13 @@
   // In a live session the ONLY source is the server's routing planner
   // (GET /api/rotation/next, written to state.rotation by api-bridge.js): it
   // applies the routable shift set (org.roundRobinShiftTypes), census < cap,
-  // simulated cap relief and the sequential cursor — exactly what the next
+  // and the sequential cursor — exactly what the next
   // round-robin admission will do. The local rules below run only when no
   // server has ever answered (the offline demo); they apply the same
   // eligibility so even the demo never names an at-cap / off-shift provider.
   // state.rotation:
   //   null                                   no server answer (offline demo)
-  //   { source: "server", nextId, order, capRelief, mode, shiftTypes }
+  //   { source: "server", nextId, order, allAtCap, mode, shiftTypes }
   //   { source: "loading" }                  live session, preview not back yet
   //   { source: "unavailable" | "disabled" } live session, server gave no answer
   var DEFAULT_RR_SHIFTS = ["day", "night"];
@@ -727,8 +727,6 @@
     var shifts = DEFAULT_RR_SHIFTS;
     var pool = rotationList().filter(function (p) { return shifts.indexOf(p.shift) >= 0; });
     var elig = pool.filter(function (p) { return p.census < p.cap; });
-    // Cap relief: nobody routable has capacity → every routable cap goes +1.
-    if (!elig.length) elig = pool.filter(function (p) { return p.census < p.cap + 1; });
     var mode = (state.settings && state.settings.rotationMode) || "lowest_census";
     if (mode === "sequential") return elig.slice();
     return elig.slice().sort(function (a, b) { return a.census - b.census; });
@@ -748,22 +746,21 @@
     if (r.source !== "server" || !r.nextId) return null;
     return byKitId(r.nextId);
   }
-  /** What the UI may say about rotation: whose word it is, cap relief, mode. */
+  /** What the UI may say about rotation: whose word it is, whether everyone is at cap, mode. */
   function rotationStatus() {
     var r = state.rotation;
     if (!r) {
-      var q = localRotationQueue();
-      var anyFree = q.some(function (p) { return p.census < p.cap; });
-      return { source: "local", capRelief: q.length > 0 && !anyFree, mode: (state.settings && state.settings.rotationMode) || "lowest_census" };
+      var onShift = rotationList().some(function (p) { return DEFAULT_RR_SHIFTS.indexOf(p.shift) >= 0; });
+      return { source: "local", allAtCap: onShift && !localRotationQueue().length, mode: (state.settings && state.settings.rotationMode) || "lowest_census" };
     }
-    return { source: r.source, capRelief: !!r.capRelief, mode: r.mode || (state.settings && state.settings.rotationMode) || "lowest_census", shiftTypes: r.shiftTypes || null };
+    return { source: r.source, allAtCap: !!r.allAtCap, mode: r.mode || (state.settings && state.settings.rotationMode) || "lowest_census", shiftTypes: r.shiftTypes || null };
   }
   // Specialty-aware preview for the ER intake: the server applies the
   // patient's specialty preference exactly like the real pick. api-bridge.js
   // replaces this in a live session; offline it is the local queue's head.
   function previewRotation(specialty) {
     var nx = nextUp();
-    return Promise.resolve({ source: state.rotation ? state.rotation.source : "local", next: nx, capRelief: rotationStatus().capRelief, specialty: specialty || "" });
+    return Promise.resolve({ source: state.rotation ? state.rotation.source : "local", next: nx, allAtCap: rotationStatus().allAtCap, specialty: specialty || "" });
   }
   // Done (messaging.done): the server marked this thread done for me through
   // message `doneThrough` and nothing newer has arrived since. Off → never.

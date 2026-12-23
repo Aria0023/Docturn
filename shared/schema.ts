@@ -271,6 +271,11 @@ export const patients = pgTable("patients", {
   // /api/admissions): a resend after a lost answer finds this patient instead
   // of entering them twice. Unique per organization.
   requestKey: text("request_key"),
+  // Held: every hospitalist on a round-robin shift was at their cap when this
+  // admission was sent (or handed back), so nobody is being asked. Caps are
+  // never raised for it; the directors are alerted and decide. Cleared by the
+  // next request made for the patient (storage.createAssignment).
+  noRoomAt: timestamp("no_room_at"),
 });
 
 export const assignments = pgTable("assignments", {
@@ -770,6 +775,11 @@ export const patientConsults = pgTable("patient_consults", {
   // their screen until they dismiss it): accepted | acknowledged | declined |
   // cancelled | repointed | released | no_answer | sent_to_backup.
   requesterNotice: text("requester_notice"),
+  // The sending screen's one-time key and this row's place in that send (one
+  // send can alert several people): a resend after a lost answer finds these
+  // rows instead of asking again. Unique per organization.
+  requestKey: text("request_key"),
+  requestSeq: integer("request_seq"),
 });
 
 /* ── M11: registration & developer tooling ─────────────────────────────────── */
@@ -2341,6 +2351,8 @@ export function patientValidationMessage(issues: ReadonlyArray<{ path: ReadonlyA
   return `${label} isn't valid. Check it and try again.`;
 }
 
+/** A sending screen's one-time key: random letters and digits, never patient data. */
+export const requestKeySchema = z.string().min(8).max(64).regex(/^[A-Za-z0-9_-]+$/);
 export const createPatientSchema = z.object({
   initials: z.string().min(1).max(8),
   roomNumber: z.string().max(PATIENT_TEXT_MAX.roomNumber).optional(),
@@ -2481,6 +2493,8 @@ export const createConsultSchema = z.object({
     .array(z.object({ name: z.string().trim().min(1).max(120), userId: z.number().int().positive().optional() }))
     .max(20)
     .optional(),
+  // One-time key of this send (see patientConsults.requestKey).
+  requestKey: requestKeySchema.optional(),
 }).refine((v) => !!v.specialty || !!v.serviceId, { message: "specialty or serviceId is required" });
 export const updateConsultSchema = z.object({
   status: z.enum(CONSULT_STATUS).optional(),

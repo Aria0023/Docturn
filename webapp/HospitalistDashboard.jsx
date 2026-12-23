@@ -42,6 +42,38 @@ function patientThreadsEnabled() {
   try { return !(window.DT && window.DT.moduleOn) || window.DT.moduleOn("messaging.patientThreads"); } catch (e) { return true; }
 }
 
+/* Patients of an off-shift colleague who named ME as covering: mine to look
+   after until they are back. The server decides who covers whom (the board's
+   `covering`) and records everything done here under my name. */
+function CoveringPanel({ onMessagePatient }) {
+  const st = useStore();
+  const mobile = useIsMobile();
+  const meId = st.me && st.me.id;
+  const rows = (st.board || []).filter((p) => p.covering && meId != null && Number(p.covering.userId) === Number(meId));
+  if (!rows.length) return null;
+  const notesOn = !(window.DT && window.DT.moduleOn) || window.DT.moduleOn("shift.handoffNotes");
+  return (
+    <section data-covering-panel aria-label="Patients I'm covering" style={{ marginBottom: 22 }}>
+      <SectionTitle action={notesOn && <Button size="sm" variant="ghost" icon="clipboard-list" onClick={() => window.DT.actions.setNav("handoff")}>Hand-off notes</Button>}>Patients I'm covering</SectionTitle>
+      <div style={{ fontSize: 12, color: "var(--muted-foreground)", margin: "-6px 0 10px" }}>Their doctor is off shift and named you. They stay on that doctor's census; what you do is recorded under your name.</div>
+      <Card style={{ padding: 0 }}>
+        {rows.map((p, i) => (
+          <div key={p.id} data-covering-row={p.initials} style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "12px 16px", borderTop: i ? "1px solid var(--border)" : "none" }}>
+            <Avatar initials={p.initials} size={34} tint="amber" />
+            <div style={{ flex: "1 1 200px", minWidth: 0 }}>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>Patient {p.initials} · Room {p.room}</div>
+              <PatientIdentity p={p} />
+              <div style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>{p.issue ? p.issue + " · " : ""}for {p.attending.name}</div>
+            </div>
+            {onMessagePatient && patientThreadsEnabled() && <Button variant="ghost" size="sm" icon="message-square" style={mobile ? { height: 44 } : null} onClick={() => onMessagePatient(p.patientId)}>Message team</Button>}
+            <DischargeButton p={p} style={mobile ? { height: 44 } : null} />
+          </div>
+        ))}
+      </Card>
+    </section>
+  );
+}
+
 function HospitalistDashboard({ pending, onAccept, onDecline, myAdmissions = [], myProvider, providers = [], meName, rotationMode = "lowest_census", onMessagePatient, onOpenHistory, onConsult, onConsultRespond, consultServices }) {
   // Live comms KPIs (org-scoped, server-computed). Fetch once on mount.
   const a = useActions();
@@ -261,6 +293,7 @@ function HospitalistDashboard({ pending, onAccept, onDecline, myAdmissions = [],
       {mobile ? pendingNode : statsNode}
       {mobile ? statsNode : roundRobinNode}
       {mobile ? roundRobinNode : pendingNode}
+      <CoveringPanel onMessagePatient={onMessagePatient} />
       {acceptedNode}
     </PageWrap>
   );

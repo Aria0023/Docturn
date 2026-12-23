@@ -111,7 +111,7 @@ board with Amion / Epic / manual sources, push, retention, audit, MFA, SSO,
 SCIM, session policy, per-organization modules, seat billing.
 
 **Where DocTurn is ahead for its niche:** admission round-robin with census,
-caps and cap relief, the ER routing board, and consult tracking are built in.
+caps, the ER routing board, and consult tracking are built in.
 Both incumbents treat patient assignment as an integration or a separate
 product.
 

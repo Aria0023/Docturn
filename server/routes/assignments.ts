@@ -1,7 +1,8 @@
 import type { Express, Response } from "express";
-import { ASSIGNMENT_VIA, createAssignmentSchema, createPatientSchema, patientValidationMessage } from "@shared/schema";
+import { ASSIGNMENT_VIA, createAssignmentSchema, createPatientSchema, patientValidationMessage, requestKeySchema } from "@shared/schema";
 import { z } from "zod";
 import { logPhiAccess } from "../audit.js";
+import { parseId } from "../params.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
 import {
   AssignmentError,
@@ -11,6 +12,7 @@ import {
   reassignAssignment,
   rejectAssignment,
   withdrawAssignment,
+  withdrawHeldPatient,
 } from "../services/assignments.js";
 import { storage } from "../storage.js";
 import { isModuleEnabled } from "../modules.js";
@@ -24,7 +26,7 @@ const sendAdmissionSchema = z.object({
   patient: createPatientSchema,
   mode: z.enum(ASSIGNMENT_VIA),
   hospitalistId: z.number().int().positive().max(2_147_483_647).optional(),
-  requestKey: z.string().min(8).max(64).regex(/^[A-Za-z0-9_-]+$/),
+  requestKey: requestKeySchema,
 });
 
 function handleError(res: Response, err: unknown) {
@@ -37,6 +39,9 @@ function handleError(res: Response, err: unknown) {
           : err.code === "no_provider"
             ? 409
             : 409;
+    if (err.code === "all_at_cap") {
+      return res.status(409).json({ error: "all_at_cap", message: err.message, held: true, directorsAlerted: err.directorsAlerted });
+    }
     return res.status(status).json({ error: err.message });
   }
   console.error("[assignments] unexpected", err);
@@ -115,6 +120,9 @@ export function registerAssignmentRoutes(app: Express) {
         if (earlier.erDoctorId !== me.id) return res.status(409).json({ error: "conflict", message: "Reload and try again." });
         const live = await db.activeAssignmentForPatient(me.organizationId, earlier.id);
         if (live) return res.status(200).json({ patient: patientOut(earlier, identityOn), assignment: live, duplicate: true });
+        if (earlier.noRoomAt && earlier.status !== "discharged") {
+          return res.status(202).json({ patient: patientOut(earlier, identityOn), assignment: null, held: "all_at_cap", directorsAlerted: !!earlier.escalatedAt, duplicate: true });
+        }
         return res.status(409).json({ error: "conflict", message: "This patient was already sent and is no longer waiting. Check your patient board." });
       }
 
@@ -135,6 +143,11 @@ export function registerAssignmentRoutes(app: Express) {
         const assignment = await route(patient.id);
         res.status(201).json({ patient: patientOut(patient, identityOn), assignment });
       } catch (err) {
+        // Everyone is at their cap: the patient is real and waiting — kept on
+        // the boards, with the directors alerted to raise a cap or pick someone.
+        if (err instanceof AssignmentError && err.code === "all_at_cap") {
+          return res.status(202).json({ patient: patientOut(patient, identityOn), assignment: null, held: "all_at_cap", directorsAlerted: err.directorsAlerted });
+        }
         // Not routed: the patient is not left behind as an orphan nobody sees.
         try {
           await db.deletePatient(me.organizationId, patient.id);
@@ -243,6 +256,14 @@ export function registerAssignmentRoutes(app: Express) {
       const mine = me.role === "er_doctor"
         ? all.filter((a) => a.erDoctorId === me.id)
         : all;
+      // Held: every hospitalist was at their cap, so nobody is being asked.
+      const live = new Set(all.filter((a) => a.status === "pending" || a.status === "accepted").map((a) => a.patientId));
+      const held = patients
+        .filter((p) => p.noRoomAt && p.status !== "discharged" && !live.has(p.id) && (me.role !== "er_doctor" || p.erDoctorId === me.id))
+        .map((p) => ({
+          id: null, patientId: p.id, initials: p.initials, room: p.roomNumber ?? "", complaint: p.issueSummary ?? "", acuity: p.acuity ?? null,
+          provider: null, hospitalistId: null, status: "held", endReason: null, via: "round_robin", createdAt: p.noRoomAt!, directorsAlerted: !!p.escalatedAt,
+        }));
       const rows = mine.slice(0, 60).map((a) => {
         const p = pById.get(a.patientId);
         const h = hById.get(a.hospitalistId);
@@ -264,7 +285,28 @@ export function registerAssignmentRoutes(app: Express) {
           createdAt: a.createdAt,
         };
       });
-      res.json(rows);
+      res.json([...held, ...rows]);
+    },
+  );
+
+  // Take back a held patient (nobody is being asked): the sending ER
+  // physician's own, or any for the ER director / a director.
+  app.post(
+    "/api/patients/:id/withdraw-held",
+    requireAuth,
+    requireRole("er_doctor", "er_director", "director"),
+    async (req, res) => {
+      const me = currentUser(req);
+      const id = parseId(req.params.id);
+      const p = id === null ? undefined : await storage().getPatient(me.organizationId, id);
+      if (!p) return res.status(404).json({ error: "not_found" });
+      if (me.role === "er_doctor" && p.erDoctorId !== me.id) return res.status(403).json({ error: "not_your_patient" });
+      try {
+        await withdrawHeldPatient(storage(), me.organizationId, p.id, me.id);
+        res.json({ id: p.id });
+      } catch (err) {
+        handleError(res, err);
+      }
     },
   );
 

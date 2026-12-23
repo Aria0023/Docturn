@@ -191,13 +191,14 @@ function ResponsibleCell({ p, providers, canEdit, onReassign, canMoveAccepted })
     const color = declined ? "var(--status-rejected)" : "var(--status-pending)";
     return canEdit && onReassign ? (
       <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
-        {declined && <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, fontWeight: 700, color: color }}><Icon name="x" size={13} />Declined</span>}
+        {p.held && <span data-board-held style={{ fontSize: 12, fontWeight: 700, color: "var(--status-rejected-fg)" }}>Everyone at cap — nobody asked</span>}
+        {declined && !p.held && <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, fontWeight: 700, color: color }}><Icon name="x" size={13} />Declined</span>}
         <BoardReassign providers={providers} onPick={(name) => onReassign(p.id, name)} label="Assign…" />
         {canMoveAccepted && p.status === "pending" && <BoardCancel p={p} />}
       </div>
     ) : (
       <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, color: color, fontWeight: 600 }}>
-        <Icon name={declined ? "x" : "loader"} size={14} />{declined ? "Declined — awaiting reassignment" : "Routing…"}
+        <Icon name={declined ? "x" : "loader"} size={14} />{p.held ? "Everyone at cap — waiting for a director" : declined ? "Declined — awaiting reassignment" : "Routing…"}
       </span>
     );
   }
@@ -206,6 +207,7 @@ function ResponsibleCell({ p, providers, canEdit, onReassign, canMoveAccepted })
       <AvatarStack lead={p.attending} unit={p.unit} />
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.attending.name}</div>
+        {p.covering && <div data-board-covering style={{ fontSize: 12, fontWeight: 600, color: "var(--primary-ink)" }}>Off shift · {p.covering.name} covering</div>}
         {/* Moving an ACCEPTED patient onto another census is the hospitalist
             director's decision; the ER director is not offered it. */}
         {canEdit && onReassign && canMoveAccepted

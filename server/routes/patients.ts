@@ -1,5 +1,5 @@
 import type { Express } from "express";
-import { PATIENT_IDENTITY_KEYS, createPatientSchema, extractNoteSchema, patientPatchSchema, patientValidationMessage, type Patient } from "@shared/schema";
+import { PATIENT_IDENTITY_KEYS, createPatientSchema, requestKeySchema, extractNoteSchema, patientPatchSchema, patientValidationMessage, type Patient } from "@shared/schema";
 import type { z } from "zod";
 import type { NewPatient } from "../storage.js";
 import { isModuleEnabled } from "../modules.js";
@@ -11,6 +11,7 @@ import { requireCapability } from "../capabilities.js";
 import { extractorForOrg, MockAIExtractor, OpenAIExtractor } from "../services/ai-intake.js";
 import { broadcastAssignmentChange, broadcastRotationChange } from "../services/notifications.js";
 import { AssignmentError, endRoutingForDischarge, undoDischarge } from "../services/assignments.js";
+import { coveredBy, responsibilityFor, type Responsibility } from "../services/cover.js";
 import { storage } from "../storage.js";
 
 /**
@@ -116,12 +117,27 @@ export function registerPatientRoutes(app: Express) {
     async (req, res) => {
       const me = currentUser(req);
       await logPhiAccess(req, "patients");
-      const parsed = createPatientSchema.safeParse(req.body);
+      const parsed = createPatientSchema.extend({ requestKey: requestKeySchema.optional() }).safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "validation_error", message: patientValidationMessage(parsed.error.issues) });
+      // A resend of a send whose answer was lost: the same patient, not a second.
+      const requestKey = parsed.data.requestKey;
+      const earlier = requestKey ? await storage().findPatientByRequestKey(me.organizationId, requestKey) : undefined;
+      if (earlier) {
+        if (earlier.erDoctorId !== me.id) return res.status(409).json({ error: "conflict", message: "Reload and try again." });
+        return res.status(200).json(patientOut(earlier, await isModuleEnabled(me.organizationId, "patients.identity")));
+      }
       const built = await newPatientFromIntake(me, parsed.data);
       if (!built.ok) return res.status(built.status).json(built.body);
-      const patient = await storage().createPatient(built.values);
-      res.status(201).json(patientOut(patient, await isModuleEnabled(me.organizationId, "patients.identity")));
+      const identityOn = await isModuleEnabled(me.organizationId, "patients.identity");
+      if (!requestKey) return res.status(201).json(patientOut(await storage().createPatient(built.values), identityOn));
+      try {
+        res.status(201).json(patientOut(await storage().createPatient({ ...built.values, requestKey }), identityOn));
+      } catch (err) {
+        // Two copies of the same send racing: the other one made the patient.
+        const twin = await storage().findPatientByRequestKey(me.organizationId, requestKey);
+        if (!twin || twin.erDoctorId !== me.id) throw err;
+        res.status(200).json(patientOut(twin, identityOn));
+      }
     },
   );
 
@@ -261,7 +277,7 @@ export function registerPatientRoutes(app: Express) {
 
   // The patient has gone home (or elsewhere): off the boards and off their
   // provider's census, with the record kept until auto-clean. The provider
-  // whose patient it is, or a director / ER director. Where the EHR feed is
+  // whose patient it is, the colleague covering them while they are off shift, or a director / ER director. Where the EHR feed is
   // connected the EHR's own discharge does the same thing.
   app.post("/api/patients/:id/discharge", requireAuth, requireRole("hospitalist", "director", "er_director"), requireCapability("patient.discharge"), async (req, res) => {
     const me = currentUser(req);
@@ -269,9 +285,10 @@ export function registerPatientRoutes(app: Express) {
     if (id === null) return res.status(404).json({ error: "not_found" });
     const existing = await storage().getPatient(me.organizationId, id);
     if (!existing) return res.status(404).json({ error: "not_found" });
+    let standing: Responsibility | null = null;
     if (me.role === "hospitalist") {
-      const profile = await storage().getHospitalistByUser(me.organizationId, me.id);
-      if (!profile || existing.assignedHospitalistId !== profile.id) return res.status(403).json({ error: "not_your_patient" });
+      standing = await responsibilityFor(storage(), me.organizationId, me.id, existing);
+      if (!standing) return res.status(403).json({ error: "not_your_patient" });
     }
     if (existing.status === "discharged") return res.status(409).json({ error: "already_discharged" });
     await storage().updatePatient(me.organizationId, id, { status: "discharged", dischargedAt: new Date() });
@@ -279,7 +296,10 @@ export function registerPatientRoutes(app: Express) {
     await logPhiAccess(req, "patients", { resourceId: id, patientId: id });
     await appendAudit({
       organizationId: me.organizationId, userId: me.id, action: "patient.discharge", resourceType: "patient",
-      resourceId: id, details: { routingEnded: ended }, riskLevel: "low",
+      resourceId: id,
+      // Done by the covering doctor: under their own name, and for whom.
+      details: { routingEnded: ended, ...(standing?.as === "covering" ? { coveringForUserId: standing.coveringForUserId } : {}) },
+      riskLevel: standing?.as === "covering" ? "medium" : "low",
     });
     broadcastAssignmentChange(me.organizationId);
     broadcastRotationChange(me.organizationId);
@@ -287,16 +307,17 @@ export function registerPatientRoutes(app: Express) {
   });
 
   // Discharged in the last 24 hours, for the people who could have done it:
-  // a hospitalist sees their own, a director or ER director sees everyone's.
+  // a hospitalist sees their own (and those they are covering), a director or ER director sees everyone's.
   // This is where a mistaken discharge is found again to be undone.
   app.get("/api/discharged-patients", requireAuth, requireRole("hospitalist", "director", "er_director"), async (req, res) => {
     const me = currentUser(req);
     const profile = me.role === "hospitalist" ? await storage().getHospitalistByUser(me.organizationId, me.id) : null;
+    const covered = me.role === "hospitalist" ? await coveredBy(storage(), me.organizationId, me.id) : null;
     const since = Date.now() - 24 * 3600_000;
     const identityOn = await isModuleEnabled(me.organizationId, "patients.identity");
     const rows = (await storage().listPatients(me.organizationId))
       .filter((p) => p.status === "discharged" && p.dischargedAt && new Date(p.dischargedAt).getTime() >= since)
-      .filter((p) => me.role !== "hospitalist" || (profile && p.assignedHospitalistId === profile.id))
+      .filter((p) => me.role !== "hospitalist" || (p.assignedHospitalistId != null && (p.assignedHospitalistId === profile?.id || !!covered?.has(p.assignedHospitalistId))))
       .sort((a, b) => new Date(b.dischargedAt!).getTime() - new Date(a.dischargedAt!).getTime())
       .slice(0, 30)
       .map((p) => patientOut(p, identityOn))
@@ -312,9 +333,8 @@ export function registerPatientRoutes(app: Express) {
     if (id === null) return res.status(404).json({ error: "not_found" });
     const existing = await storage().getPatient(me.organizationId, id);
     if (!existing) return res.status(404).json({ error: "not_found" });
-    if (me.role === "hospitalist") {
-      const profile = await storage().getHospitalistByUser(me.organizationId, me.id);
-      if (!profile || existing.assignedHospitalistId !== profile.id) return res.status(403).json({ error: "not_your_patient" });
+    if (me.role === "hospitalist" && !(await responsibilityFor(storage(), me.organizationId, me.id, existing))) {
+      return res.status(403).json({ error: "not_your_patient" });
     }
     try {
       const backAs = await undoDischarge(storage(), me.organizationId, id, me.id);

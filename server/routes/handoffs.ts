@@ -6,6 +6,7 @@ import { isModuleEnabled } from "../modules.js";
 import { parseId } from "../params.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
 import { notificationDeps } from "../services/notifications.js";
+import { coveredBy, responsibilityFor } from "../services/cover.js";
 import { storage } from "../storage.js";
 
 /**
@@ -40,7 +41,11 @@ function alertReceiver(userId: number, count: number) {
   void push.send(userId, { title: "Hand-off notes waiting" }).catch(() => {});
 }
 
-/** Address every unaddressed newest note of `fromUser`'s patients to `toUserId`. Returns how many. */
+/**
+ * Address the newest note of each of `fromUser`'s patients to `toUserId`, unless
+ * it was already given to somebody else — including one a covering colleague
+ * wrote (or gave back to `fromUser`) since. Returns how many.
+ */
 export async function addressHandoffsOnShiftEnd(orgId: number, fromUser: Pick<User, "id">, toUserId: number): Promise<number> {
   if (!(await isModuleEnabled(orgId, "shift.handoffNotes"))) return 0;
   const profile = await storage().getHospitalistByUser(orgId, fromUser.id);
@@ -48,8 +53,8 @@ export async function addressHandoffsOnShiftEnd(orgId: number, fromUser: Pick<Us
   const mine = new Set((await storage().listPatients(orgId)).filter((p) => p.assignedHospitalistId === profile.id && p.status !== "discharged").map((p) => p.id));
   const newest = new Map<number, PatientHandoff>();
   for (const h of await storage().listHandoffs(orgId)) if (mine.has(h.patientId) && !newest.has(h.patientId)) newest.set(h.patientId, h);
-  const ids = [...newest.values()].filter((h) => h.fromUserId === fromUser.id && h.toUserId == null).map((h) => h.id);
-  const done = await storage().addressHandoffs(orgId, ids, toUserId);
+  const ids = [...newest.values()].filter((h) => h.toUserId == null || h.toUserId === fromUser.id).map((h) => h.id);
+  const done = await storage().addressHandoffs(orgId, ids, toUserId, fromUser.id);
   if (done.length) alertReceiver(toUserId, done.length);
   return done.length;
 }
@@ -79,6 +84,13 @@ export function registerHandoffRoutes(app: Express) {
       id: h.id, severity: h.severity, summary: h.summary, todo: h.todo, createdAt: h.createdAt,
       fromName: name.get(h.fromUserId) ?? null, toUserId: h.toUserId, toName: h.toUserId != null ? name.get(h.toUserId) ?? null : null,
       acknowledgedAt: h.acknowledgedAt,
+      // Written by someone else (the colleague who covered): the screen says who.
+      byMe: h.fromUserId === me.id,
+    });
+    const covered = await coveredBy(storage(), orgId, me.id);
+    const covering = patients.filter((p) => p.assignedHospitalistId != null && covered.has(p.assignedHospitalistId) && p.status !== "discharged").map((p) => {
+      const n = newest.get(p.id);
+      return { patient: patientOf(p.id), note: n ? noteOf(n) : null, forName: name.get(covered.get(p.assignedHospitalistId!)!.userId) ?? null };
     });
     const mine = profile
       ? patients.filter((p) => p.assignedHospitalistId === profile.id && p.status !== "discharged").map((p) => {
@@ -93,6 +105,8 @@ export function registerHandoffRoutes(app: Express) {
     res.setHeader("Cache-Control", "no-store");
     res.json({
       mine,
+      // Patients of an off-shift colleague I am covering: theirs, and mine to look after now.
+      covering,
       incoming,
       colleagues: users.filter((u) => u.id !== me.id && !u.disabledAt && (u.role === "hospitalist" || u.role === "director")).map((u) => ({ id: u.id, name: u.displayName })),
     });
@@ -107,10 +121,12 @@ export function registerHandoffRoutes(app: Express) {
     if (patientId == null) return res.status(404).json({ error: "not_found" });
     if (!parsed.success) return res.status(400).json({ error: "validation_error" });
     if (!parsed.data.summary && !parsed.data.todo) return res.status(400).json({ error: "empty_note" });
-    const [patient, profile] = await Promise.all([storage().getPatient(orgId, patientId), storage().getHospitalistByUser(orgId, me.id)]);
+    const patient = await storage().getPatient(orgId, patientId);
     if (!patient) return res.status(404).json({ error: "not_found" });
-    // Only the physician responsible for the patient writes its hand-off.
-    if (!profile || patient.assignedHospitalistId !== profile.id) return res.status(403).json({ error: "not_your_patient" });
+    // Only the physician responsible for the patient — their own doctor, or
+    // the colleague covering while that doctor is off shift — writes it.
+    const standing = await responsibilityFor(storage(), orgId, me.id, patient);
+    if (!standing) return res.status(403).json({ error: "not_your_patient" });
     let toUserId: number | null = null;
     if (parsed.data.toUserId != null) {
       const to = await storage().getUser(orgId, parsed.data.toUserId);
@@ -124,7 +140,7 @@ export function registerHandoffRoutes(app: Express) {
     await logPhiAccess(req, "handoffs", { resourceId: row.id, patientId });
     await appendAudit({
       organizationId: orgId, userId: me.id, action: "handoff.write", resourceType: "patient", resourceId: patientId,
-      details: { severity: row.severity, addressed: toUserId != null }, riskLevel: "low",
+      details: { severity: row.severity, addressed: toUserId != null, ...(standing.as === "covering" ? { coveringForUserId: standing.coveringForUserId } : {}) }, riskLevel: "low",
     });
     if (toUserId != null) alertReceiver(toUserId, 1);
     res.status(201).json({ id: row.id });

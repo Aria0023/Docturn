@@ -1,3 +1,4 @@
+import { coveringUserFor } from "../services/cover.js";
 import express, { type Express, type Request, type Response } from "express";
 import {
   acknowledgeSchema,
@@ -1496,6 +1497,9 @@ export function registerMessagingRoutes(app: Express) {
           a.hospitalistId,
         );
         if (h?.userId) careTeam.add(h.userId);
+        // While that doctor is off shift, the colleague covering them is on the team.
+        const cover = h ? await coveringUserFor(storage(), me.organizationId, h) : null;
+        if (cover) careTeam.add(cover.id);
       }
     }
     for (const c of await storage().listConsultsForPatient(

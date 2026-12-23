@@ -203,6 +203,8 @@ export interface ConsultRequestInput {
   callbackNumber?: string;
   consultantUserId?: number;
   consultants?: Array<{ name: string; userId?: number }>;
+  /** One-time key of this send: a resend answers with what the first one did. */
+  requestKey?: string;
 }
 export type ConsultOut = PatientConsult & {
   /** The addressed person's current display name (or the recorded name). */
@@ -210,7 +212,7 @@ export type ConsultOut = PatientConsult & {
   coverForName: string | null;
   servicePhone: string | null;
 };
-export type ConsultResult<T> = { ok: true; value: T } | { ok: false; status: number; error: string; extra?: Record<string, unknown> };
+export type ConsultResult<T> = { ok: true; value: T; repeat?: true } | { ok: false; status: number; error: string; extra?: Record<string, unknown> };
 
 const fail = (status: number, error: string, extra?: Record<string, unknown>) => ({ ok: false as const, status, error, extra });
 
@@ -235,10 +237,23 @@ export async function requestConsults(storage: Storage, me: Actor, patientId: nu
   const orgId = me.organizationId;
   const patient = await storage.getPatient(orgId, patientId);
   if (!patient) return fail(404, "not_found");
-  if (patient.status === "discharged") return fail(409, "patient_discharged");
 
   const users = await storage.listUsers(orgId);
   const byId = new Map(users.map((u) => [u.id, u]));
+  // A resend of a send whose answer was lost: what the first one did, and
+  // nobody is alerted a second time.
+  const earlier = async (): Promise<ConsultResult<ConsultOut[]> | null> => {
+    if (!data.requestKey) return null;
+    const rows = await storage.listConsultsByRequestKey(orgId, data.requestKey);
+    if (!rows.length) return null;
+    if (rows.some((r) => r.patientId !== patientId || r.requestedByUserId !== me.id)) return fail(409, "conflict");
+    const phones = await servicePhones(storage, orgId);
+    return { ok: true, repeat: true, value: rows.map((r) => decorate(r, byId, (r.serviceId && phones.byId.get(r.serviceId)) || null)) };
+  };
+  const done = await earlier();
+  if (done) return done;
+  if (patient.status === "discharged") return fail(409, "patient_discharged");
+
   const catalog = catalogOf(await storage.getOrgSetting(orgId, CONSULT_KEY));
   const service = findService(catalog, { serviceId: data.serviceId, specialty: data.specialty });
   if (data.serviceId && !service) return fail(400, "unknown_service");
@@ -311,15 +326,19 @@ export async function requestConsults(storage: Storage, me: Actor, patientId: nu
   const placeholder = (n: string | null | undefined) => !n || / on-call$/i.test(n);
   const toCreate = fresh.filter((t) => !(t.userId == null && placeholder(t.name) && live.length > 0));
   if (!toCreate.length) {
+    // The same send racing itself: the other copy has just made the rows.
+    const twin = await earlier();
+    if (twin) return twin;
     return fail(409, "already_requested", { existing: live.map((c) => c.id) });
   }
 
   const { realertMin, escalateMin } = await consultTimings(storage, orgId);
   const now = Date.now();
-  const created: PatientConsult[] = [];
-  for (const t of toCreate) {
+  let created: PatientConsult[];
+  try {
+   created = await storage.createConsults(toCreate.map((t, i) => {
     const alerted = t.userId != null;
-    created.push(await storage.createConsult({
+    return {
       organizationId: orgId,
       patientId,
       specialty,
@@ -336,7 +355,15 @@ export async function requestConsults(storage: Storage, me: Actor, patientId: nu
       fanout: t.fanout,
       realertAt: alerted ? new Date(now + realertMin * 60_000) : null,
       escalateAt: alerted ? new Date(now + escalateMin * 60_000) : null,
-    }));
+      requestKey: data.requestKey ?? null,
+      requestSeq: data.requestKey ? i : null,
+    };
+   }));
+  } catch (err) {
+    // The other copy of this same send got there first (unique key).
+    const twin = await earlier();
+    if (twin) return twin;
+    throw err;
   }
 
   // A NAMED consultant replaces that specialty's unassigned placeholder —

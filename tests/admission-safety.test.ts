@@ -151,7 +151,7 @@ describe("caps (findings 3, 4)", () => {
     for (const id of chenIds) expect((await chen.patch(`/api/assignments/${id}/accept`)).status).toBe(200);
   });
 
-  it("cap relief raises no cap when the send still fails", async () => {
+  it("raises no cap when the send still fails", async () => {
     await onlyOnShift(["chen"]);
     await ctx.storage.updateHospitalist(org(), hid("chen"), { currentPatientCount: 5, patientCap: 2 });
     const er = await as("er.doc");

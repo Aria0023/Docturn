@@ -190,16 +190,16 @@ describe("PATCH /api/hospitalists/:id/rotation — off rotation while on shift",
     expect(rows[0]).toMatchObject({ resourceType: "hospitalist", resourceId: hid("chen"), userId: ctx.seedResult.userIds.director });
   });
 
-  it("off-rotation providers are outside cap relief too", async () => {
-    // Everyone routable at cap except nobody → relief; chen is out of rotation.
+  it("an off-rotation provider with room is not picked when everyone in rotation is full", async () => {
     for (const h of await ctx.storage.listWorkingHospitalists(orgId())) {
+      if (h.id === hid("chen")) continue; // chen has room, but is out of rotation
       await ctx.storage.updateHospitalist(orgId(), h.id, { currentPatientCount: h.patientCap });
     }
     const { agent: director } = await login(ctx.app, { username: "director" });
     await director.patch(`/api/hospitalists/${hid("chen")}/rotation`).send({ inRotation: false }).expect(200);
     const capBefore = (await ctx.storage.getHospitalist(orgId(), hid("chen")))!.patientCap;
     const pick = await selectNext(ctx.storage, orgId(), {});
-    expect(pick?.id).not.toBe(hid("chen"));
+    expect(pick).toBeNull();
     expect((await ctx.storage.getHospitalist(orgId(), hid("chen")))!.patientCap).toBe(capBefore);
   });
 

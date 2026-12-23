@@ -137,7 +137,7 @@ async function boot(opts: { role?: "director" | "er_doctor"; server?: Partial<Se
       server.admissions = { ...server.admissions, sinceReset: 0, reset: { at: new Date().toISOString(), by: { id: me.id, name: me.displayName } } };
       return { status: 200, body: { total: server.admissions.total, last24h: server.admissions.last24h, sinceReset: 0, reset: server.admissions.reset } };
     }
-    if (p === "/api/rotation/next") return { status: 200, body: { mode: "lowest_census", shiftTypes: ["day", "night"], capRelief: false, next: null, order: [] } };
+    if (p === "/api/rotation/next") return { status: 200, body: { mode: "lowest_census", shiftTypes: ["day", "night"], allAtCap: false, next: null, order: [] } };
     if (p === "/api/patients" && req.method === "POST") return { status: 201, body: { id: 99, initials: req.body.initials } };
     if (p === "/api/assignments" && req.method === "POST") return { status: 201, body: { id: 501, hospitalistId: 1, patientId: 99, status: "pending" } };
     if (p === "/api/admissions/send" && req.method === "POST") return { status: 201, body: { patient: { id: 99, initials: req.body.patient.initials }, assignment: { id: 501, hospitalistId: 1, patientId: 99, status: "pending" } } };

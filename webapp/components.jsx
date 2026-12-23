@@ -72,6 +72,7 @@ const STATUS = {
   declined: { label: "Declined", bg: "var(--status-rejected-bg)", fg: "var(--status-rejected-fg)", dot: "var(--status-rejected)", icon: "x" },
   rerouted: { label: "Re-routed", bg: "var(--status-pending-bg)", fg: "var(--status-pending-fg)", dot: "var(--status-pending)", icon: "repeat" },
   expired:  { label: "Expired",  bg: "var(--status-neutral-bg)",  fg: "var(--status-neutral-fg)",  dot: "var(--status-neutral)",  icon: "minus" },
+  held:     { label: "Waiting — no room", bg: "var(--status-rejected-bg)", fg: "var(--status-rejected-fg)", dot: "var(--status-rejected)", icon: "user-x" },
   withdrawn: { label: "Withdrawn", bg: "var(--status-neutral-bg)", fg: "var(--status-neutral-fg)", dot: "var(--status-neutral)", icon: "undo-2" },
   discharged: { label: "Discharged", bg: "var(--status-neutral-bg)", fg: "var(--status-neutral-fg)", dot: "var(--status-neutral)", icon: "log-out" },
   offline:  { label: "Offline",  bg: "var(--status-neutral-bg)",  fg: "var(--status-neutral-fg)",  dot: "var(--status-neutral)",  icon: "minus" },

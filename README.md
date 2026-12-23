@@ -22,7 +22,7 @@ The **backend foundation (milestones M0–M5)** is implemented and tested:
 | M1 | Passport auth, sessions, RBAC, deterministic seed | ✅ |
 | M2 | Providers, directory, org config, rotation reset | ✅ |
 | M3 | Patient intake + AI extraction (stub) | ✅ |
-| M4 | Assignments, round-robin + cap relief, expiry, state machine ⭐ | ✅ |
+| M4 | Assignments, round-robin, patient caps, expiry, state machine ⭐ | ✅ |
 | M5 | Secure messaging (conversations, send, read receipts, soft-delete) | ✅ |
 | M6 | WebSocket realtime: presence, heartbeat, tenant-scoped fan-out | ✅ |
 | M7 | React web client (login, role dashboards, messaging, directory, settings) | ✅ |

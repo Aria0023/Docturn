@@ -499,7 +499,7 @@
       source: "server",
       mode: r.mode || "lowest_census",
       shiftTypes: Array.isArray(r.shiftTypes) ? r.shiftTypes : [],
-      capRelief: !!r.capRelief,
+      allAtCap: !!r.allAtCap,
       nextId: r.next ? "h" + r.next.hospitalistId : null,
       next: r.next || null,
       order: (r.order || []).map(function (id) { return "h" + id; }),
@@ -568,13 +568,16 @@
       // The app's one locale-aware day/clock format (dtFmt, A.CON-MIN-18).
       var day = fmt.dayLabel ? fmt.dayLabel(d.getTime()) : "Today";
       return {
-        id: "as" + a.id, backendId: a.id, patientId: a.patientId,
+        // Held (everyone was at their cap): a patient with no request yet.
+        id: a.id == null ? "held" + a.patientId : "as" + a.id, backendId: a.id, patientId: a.patientId,
         initials: a.initials, provider: a.provider, complaint: a.complaint,
         consultants: [], acuity: a.acuity || null, room: a.room || "",
         time: fmt.stamp ? fmt.stamp(d.getTime()) : day + " · " + fmt.hhmm(d.getTime()), day: day,
         // What really ended it: a discharge after acceptance is still an
         // accepted admission; a withdrawn request says so.
-        status: a.endReason === "discharged" ? "discharged"
+        directorsAlerted: a.directorsAlerted === true,
+        status: a.status === "held" ? "held"
+          : a.endReason === "discharged" ? "discharged"
           : a.endReason === "withdrawn" ? "withdrawn"
           : a.status === "expired" && a.endReason ? "rerouted"
           : (SMAP[a.status] || "sent"),
@@ -657,6 +660,10 @@
         fullName: r.patient.fullName || "", dob: r.patient.dateOfBirth || "", mrn: r.patient.mrn || "",
         fromEhr: r.patient.source === "adt",
         escalatedAt: r.patient.escalatedAt ? Date.parse(r.patient.escalatedAt) : null,
+        // Every hospitalist was at their cap: nobody is being asked yet.
+        held: !!r.patient.noRoomAt && (r.status === "waiting" || r.status === "expired" || r.status === "rejected" || r.status === "cancelled"),
+        // The colleague caring for them while their hospitalist is off shift.
+        covering: r.responsible && r.responsible.covering ? { userId: r.responsible.covering.userId, name: r.responsible.covering.displayName } : null,
         bedUnit: r.patient.bedUnit || "", bedReadyAt: r.patient.bedReadyAt ? Date.parse(r.patient.bedReadyAt) : null, bedReadyBy: r.patient.bedReadyBy || "",
         room: r.patient.room || "—",
         dept: r.patient.department || "MED",
@@ -2177,7 +2184,9 @@
         }
         else if (ev.type === "HANDOFF_ACKED") { handoffNotify(); }
         else if (ev.type === "ADMISSION_ESCALATED") {
-          DT.set(function (s) { s.__toast = { tone: "rejected", title: "An admission needs a hospitalist", msg: "It has been declined or left unanswered. Open the Patient board to send it to someone." }; return s; });
+          DT.set(function (s) { s.__toast = { tone: "rejected", title: "An admission needs a hospitalist", msg: ev.reason === "all_at_cap" ? "Every hospitalist on shift is at their cap, so nobody was asked. Raise a cap or pick someone on the Patient board."
+            : ev.reason === "no_room" ? "Its hospitalist is no longer available and nobody else has room. Raise a cap or pick someone on the Patient board."
+            : "It has been declined or left unanswered. Open the Patient board to send it to someone." }; return s; });
           rehydrateSoon();
         }
         else if (ev.type === "CODE_CHANGED") { codesRefresh(); }
@@ -2709,8 +2718,22 @@
   function postConsult(patientId, specialty, opts) {
     // Legacy callers pass the explicit team as an array.
     var o = Array.isArray(opts) ? { named: opts } : opts;
-    return api("POST", "/api/patients/" + Number(patientId) + "/consults", consultBody(specialty, o));
+    var path = "/api/patients/" + Number(patientId) + "/consults";
+    var body = consultBody(specialty, o);
+    // One key per send. A lost answer is asked for once more by itself, and a
+    // later tap for the same consult reuses the key: the server answers with
+    // the request it already made and alerts nobody a second time.
+    var sig = path + "|" + JSON.stringify(body);
+    var k = consultKeys[sig];
+    if (!k || Date.now() - k.at > 15 * 60000) k = consultKeys[sig] = { key: oneTimeKey("con"), at: Date.now() };
+    body.requestKey = k.key;
+    var settle = function () { if (consultKeys[sig] === k) delete consultKeys[sig]; };
+    return api("POST", path, body).catch(function (e) {
+      if (!isNetworkError(e)) throw e;
+      return new Promise(function (r) { setTimeout(r, 1500); }).then(function () { return api("POST", path, body); });
+    }).then(function (r) { settle(); return r; }, function (e) { if (!isNetworkError(e)) settle(); throw e; });
   }
+  var consultKeys = {}; // unsettled consult sends: what was asked → { key, at } (this tab's memory only)
   // What the SERVER did, from its rows: who was really alerted (the cover,
   // when the on-call is off shift) and who was only recorded.
   function consultOutcome(created) {
@@ -2731,7 +2754,7 @@
   }
   function consultWhy(e) {
     var code = String((e && e.message) || "");
-    if (isNetworkError(e)) return "no connection";
+    if (isNetworkError(e)) return "no connection, so we can't confirm it — send it again, it won't go out twice";
     if (moduleRefused(e)) return "consult services are switched off for your organization";
     if (code === "unknown_consultant") return "a listed consultant isn't an active account here";
     if (code === "unknown_service") return "that consult service no longer exists";
@@ -2863,6 +2886,7 @@
       var dup = String((e && e.message) || "") === "already_requested";
       DT.set(function (s) {
         s.__toast = dup ? { tone: "sent", title: specialty + " consult already requested", msg: "That request is still open on this patient — nobody new was alerted." }
+          : isNetworkError(e) ? { tone: "rejected", title: specialty + " consult not confirmed", msg: "No connection. Send it again when you're back online — if the first one arrived, nobody is alerted twice." }
           : { tone: "rejected", title: specialty + " consult NOT requested", msg: "Nobody was alerted — " + consultWhy(e) + "." };
         return s;
       });
@@ -3328,6 +3352,15 @@
     var item = (st.sent || []).find(function (x) { return x.id === sentId; });
     var prov = (st.providers || []).find(function (p) { return p.name === providerName; });
     var seen = item ? SENT_SEEN[item.status] : null;
+    if (item && item.status === "held" && prov) {
+      return api("POST", "/api/assignments", { patientId: item.patientId, mode: "manual", hospitalistId: bid(prov.id) })
+        .then(rehydrate)
+        .then(function () { DT.set(function (s) { s.__toast = { tone: "sent", title: "Sent to " + providerName, msg: "Awaiting their accept." }; return s; }); })
+        .catch(function (e) {
+          DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't send", msg: isNetworkError(e) ? "No connection — nothing changed." : "The server refused it. Someone may already have sent this patient — your board has been refreshed." }; return s; });
+          rehydrate();
+        });
+    }
     if (!item || item.backendId == null || !prov || !seen) {
       DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't re-route", msg: item && item.status === "accepted" ? "This patient was accepted. Only a hospitalist director can move them." : "This patient has no request to move." }; return s; });
       return;
@@ -3348,6 +3381,17 @@
   // boards (a director can undo it from Discharged).
   DT.actions.withdrawSent = function (sentId) {
     var item = (DT.getState().sent || []).find(function (x) { return x.id === sentId; });
+    if (item && item.status === "held") {
+      return api("POST", "/api/patients/" + Number(item.patientId) + "/withdraw-held").then(function () {
+        DT.set(function (s) { s.__toast = { tone: "sent", title: "Patient withdrawn", msg: "They are off the board. Nobody had been asked." }; return s; });
+        rehydrate();
+        return true;
+      }, function (e) {
+        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't withdraw", msg: isNetworkError(e) ? "No connection — nothing changed." : "Someone may already have sent this patient — your board has been refreshed." }; return s; });
+        rehydrate();
+        return false;
+      });
+    }
     if (!item || item.backendId == null || item.status !== "sent") return Promise.resolve(false);
     return api("PATCH", "/api/assignments/" + item.backendId + "/withdraw").then(function () {
       DT.set(function (s) { s.__toast = { tone: "sent", title: "Request withdrawn", msg: "The hospitalist has been told it is no longer needed." }; return s; });
@@ -4764,10 +4808,10 @@
       var p = m.nextId ? (DT.getState().providers || []).find(function (x) { return x.id === m.nextId; }) : null;
       // A provider the roster hasn't hydrated yet still gets a truthful label.
       if (m.next && !p) p = { id: m.nextId, name: m.next.displayName || "Provider", census: m.next.census, cap: m.next.cap, specialty: m.next.specialty };
-      return { source: "server", next: p || null, capRelief: m.capRelief, specialty: specialty || "" };
+      return { source: "server", next: p || null, allAtCap: m.allAtCap, specialty: specialty || "" };
     }, function (e) {
-      if (localDemoSession && isNetworkError(e)) return { source: "local", next: DT.nextUp(), capRelief: DT.rotationStatus().capRelief, specialty: specialty || "" };
-      return { source: rotationFailure(e).source, next: null, capRelief: false, specialty: specialty || "" };
+      if (localDemoSession && isNetworkError(e)) return { source: "local", next: DT.nextUp(), allAtCap: DT.rotationStatus().allAtCap, specialty: specialty || "" };
+      return { source: rotationFailure(e).source, next: null, allAtCap: false, specialty: specialty || "" };
     });
   };
 
@@ -4793,16 +4837,16 @@
       opts.details = consultDetails || null;
       return postConsult(patientId, spec, opts).then(function (created) {
         return { spec: spec, ok: true, o: consultOutcome(created) };
-      }, function (e) { return { spec: spec, ok: false, why: consultWhy(e) }; });
+      }, function (e) { return { spec: spec, ok: false, lost: isNetworkError(e), why: consultWhy(e) }; });
     })).then(function (results) {
       var lines = results.map(function (r) {
-        return !r.ok ? r.spec + " NOT requested (" + r.why + ")"
+        return !r.ok ? r.spec + (r.lost ? " not confirmed (" : " NOT requested (") + r.why + ")"
           : r.o.alerted.length ? r.spec + " → " + r.o.alerted.join(", ") + (r.o.notAlerted.length ? " (not alerted: " + r.o.notAlerted.join(", ") + ")" : "")
           : r.spec + " NOT delivered, nobody alerted — call the service" + (r.o.phone ? " on " + r.o.phone : "");
       });
       // Undelivered = refused, or nobody with an account was alerted.
       var undelivered = results.filter(function (r) { return !r.ok || !r.o.alerted.length; }).map(function (r) { return r.spec; });
-      return { lines: lines, undelivered: undelivered, count: results.length };
+      return { lines: lines, undelivered: undelivered, count: results.length, lost: results.some(function (r) { return r.lost; }) };
     });
   }
   // A consult WITHOUT an admission (advice, or a patient going home): the
@@ -4810,7 +4854,11 @@
   // as an admission waiting for a hospitalist.
   DT.actions.sendConsultOnly = function (fields, consults, consultTeams, consultDetails) {
     if (!(consults || []).length) return Promise.resolve(null);
+    // The same patient sent again after a lost answer is found, not entered twice.
+    var key = consultOnlyKey = sendKeyFor(fields, consultOnlyKey, "cop");
+    var settled = function () { if (consultOnlyKey === key) consultOnlyKey = null; };
     return api("POST", "/api/patients", {
+      requestKey: key.key,
       initials: fields.initials, roomNumber: fields.room, issueSummary: fields.complaint, specialty: fields.specialty || undefined,
       acuity: fields.acuity || undefined, consultOnly: true,
       fullName: String(fields.fullName || "").trim() || undefined,
@@ -4818,8 +4866,11 @@
       mrn: String(fields.mrn || "").trim() || undefined,
     }).then(function (p) {
       return sendConsults(p.id, consults, consultTeams, consultDetails).then(function (r) {
+        if (!r.lost) settled();
         DT.set(function (s) {
-          s.__toast = r.undelivered.length
+          s.__toast = r.lost
+            ? { tone: "rejected", title: "Consult not confirmed", msg: "No admission was requested. " + r.lines.join("; ") + "." }
+            : r.undelivered.length
             ? { tone: "rejected", title: "Consult NOT delivered — " + r.undelivered.join(", "), msg: "No admission was requested. " + r.lines.join("; ") + "." }
             : { tone: "sent", title: "Consult sent — no admission requested", msg: r.lines.join("; ") + "." + chaseLine() };
           return s;
@@ -4829,9 +4880,10 @@
       });
     }).catch(function (e) {
       var why = String((e && e.message) || "");
+      if (!isNetworkError(e)) settled();
       DT.set(function (s) {
         s.__toast = { tone: "rejected", title: "Couldn't send the consult",
-          msg: isNetworkError(e) ? "No connection — nothing was sent and nobody was alerted."
+          msg: isNetworkError(e) ? "No connection — nobody was alerted. Enter it again when you're back online; the patient won't be added twice."
             : /mrn_in_use/.test(why) ? "Another patient who is still here already has that MRN."
             : (e && e.status === 403) ? "Your role can't start a consult for a new patient."
             : "The server refused it — nobody was alerted." };
@@ -4845,13 +4897,17 @@
   // connection), the same patient sent again within 15 minutes reuses the
   // key, so the server finds the first one instead of entering them twice.
   var unsettledSend = null; // { sig, key, at }
-  function sendKeyFor(fields) {
-    var sig = [fields.initials, fields.room, fields.complaint, fields.acuity, fields.specialty, fields.mrn].map(function (x) { return String(x == null ? "" : x).trim().toUpperCase(); }).join("|");
-    if (unsettledSend && unsettledSend.sig === sig && Date.now() - unsettledSend.at < 15 * 60000) return unsettledSend;
+  var consultOnlyKey = null; // the same, for a consult without an admission
+  function oneTimeKey(prefix) {
     var rnd = "";
     try { var b = new Uint8Array(12); (window.crypto || window.msCrypto).getRandomValues(b); rnd = Array.prototype.map.call(b, function (x) { return ("0" + x.toString(16)).slice(-2); }).join(""); }
     catch (e) { rnd = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); }
-    return { sig: sig, key: "adm-" + Date.now().toString(36) + "-" + rnd, at: Date.now() };
+    return prefix + "-" + Date.now().toString(36) + "-" + rnd;
+  }
+  function sendKeyFor(fields, open, prefix) {
+    var sig = [fields.initials, fields.room, fields.complaint, fields.acuity, fields.specialty, fields.mrn].map(function (x) { return String(x == null ? "" : x).trim().toUpperCase(); }).join("|");
+    if (open && open.sig === sig && Date.now() - open.at < 15 * 60000) return open;
+    return { sig: sig, key: oneTimeKey(prefix), at: Date.now() };
   }
   DT.actions.sendAssignment = function (provider, fields, consults, routeMode, consultTeams, consultDetails) {
     if (routeMode === "consult_only") return DT.actions.sendConsultOnly(fields, consults, consultTeams, consultDetails);
@@ -4876,7 +4932,7 @@
     }
     var body = { mode: mode };
     if (mode === "manual") body.hospitalistId = bid(provider.id);
-    var sendKey = sendKeyFor(fields);
+    var sendKey = sendKeyFor(fields, unsettledSend, "adm");
     unsettledSend = sendKey;
     var sendBody = {
       mode: mode, hospitalistId: body.hospitalistId, requestKey: sendKey.key,
@@ -4893,6 +4949,7 @@
       // The server answered (made it, found it, or refused it): settled.
       if (unsettledSend === sendKey) unsettledSend = null;
       body.patientId = res.patient.id;
+      body.held = !res.assignment && res.held ? { alerted: res.directorsAlerted === true } : null;
       return res.assignment;
     }, function (e) {
       // Refused by the server: settled — nothing was made. A lost answer
@@ -4906,6 +4963,17 @@
         // What was really sent: the hospitalist is alerted in the app (and by
         // push where their device has it on) — said as that, nothing more.
         var consultLine = r.lines.length ? " Consults: " + r.lines.join("; ") + "." : "";
+        if (body.held) {
+          // Nobody was asked: said first, and never as "sent".
+          DT.set(function (s) {
+            s.sent = (s.sent || []).filter(function (x) { return x.id !== sentId; });
+            s.__toast = { tone: "rejected", title: "Waiting — every hospitalist is at their cap",
+              msg: "Nobody has been asked yet. " + (body.held.alerted ? "The directors have been alerted." : "Call the director.") + " The patient is on your board; you can also pick someone there." + consultLine };
+            return s;
+          });
+          if (r.count) DT.actions.loadSentConsults();
+          return rehydrate();
+        }
         // An undelivered consult is the headline, never hidden under
         // "Assignment sent".
         if (r.undelivered.length) {

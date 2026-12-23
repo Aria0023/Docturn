@@ -145,7 +145,7 @@ async function boot(who: Who, server: Partial<Server> = {}): Promise<Harness> {
     if (p === "/api/dev/users") return { status: 200, body: [] };
     if (p === "/api/dev/platform-health") return { status: 503, body: { error: "unavailable" } };
     // clinical
-    if (p === "/api/rotation/next") return { status: 200, body: { mode: "lowest_census", shiftTypes: ["day", "night"], capRelief: false, next: null, order: [] } };
+    if (p === "/api/rotation/next") return { status: 200, body: { mode: "lowest_census", shiftTypes: ["day", "night"], allAtCap: false, next: null, order: [] } };
     if (p === "/api/hospitalists" && req.method === "GET") return { status: 200, body: [{ id: 1, userId: 5, specialty: "Hospital Medicine", currentPatientCount: 3, patientCap: 12, working: true, shiftType: "day", inRotation: true }] };
     if (p === "/api/physicians/directory") return { status: 200, body: [{ id: 1, userId: 5, displayName: "Dr. Nolan Avery", credential: "MD", specialty: "Hospital Medicine", working: true, shiftType: "day" }] };
     if (p === "/api/care-team/candidates") return { status: 200, body: srv.candidates.filter((c) => c.userId !== me.id) };

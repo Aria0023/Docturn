@@ -299,7 +299,7 @@ function EndShiftDialog({ status, onClose }) {
       children={
         <div data-end-shift-dialog style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div data-shift-rule style={{ fontSize: 13.5, lineHeight: 1.45, padding: "10px 12px", borderRadius: "var(--radius-md)", background: "var(--secondary)" }}>
-            <b>Accepted patients stay with you</b> — ending a shift never re-routes them{accepted ? " (" + plural(accepted, "accepted patient") + " on your census)" : ""}.
+            <b>Accepted patients stay with you</b> — ending a shift never re-routes them{accepted ? " (" + plural(accepted, "accepted patient") + " on your census)" : ""}. While you are off shift, the colleague you name can discharge them, update their hand-off notes and message their team.
             {pending
               ? <span> You have <b data-shift-pending>{plural(pending, "pending request")}</b>: {pending === 1 ? "it goes" : "they go"} to the covering provider you choose, who must be on shift.</span>
               : <span> You have no pending requests.</span>}

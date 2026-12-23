@@ -7,10 +7,9 @@ import { runExpirySweep } from "../server/services/assignments.js";
  * Rotation invariants that the routing surfaces (assignment create / reroute,
  * on-call board "Next up", messaging "Next hospitalist") all depend on:
  *
- *  - A reroute with a single eligible provider re-offers them WITHOUT cap
- *    relief (A.CON-SHO-28).
- *  - Cap relief only ever raises caps inside the routable pool — providers
- *    whose shift is outside org.roundRobinShiftTypes are untouched (A.CON-MIN-4).
+ *  - A reroute with a single eligible provider re-offers them (A.CON-SHO-28).
+ *  - Routing NEVER changes a cap: when everyone routable is full it picks
+ *    nobody, and the directors decide.
  *  - previewNext applies the same eligibility (shift + census < cap) as
  *    selectNext, so "Next up" is the provider who actually gets the next
  *    patient (A.CON-SHO-29).
@@ -100,54 +99,28 @@ describe("selectNext — reroute with a single eligible provider (A.CON-SHO-28)"
     expect(pick?.id).toBe(hid("liu"));
   });
 
-  it("applies cap relief only when nobody routable has capacity even without the exclusion", async () => {
+  it("picks nobody, and raises no cap, when everyone routable is full", async () => {
     await onlyWorking("chen", "liu");
     await setHosp(hid("chen"), { currentPatientCount: 12, patientCap: 12 });
     await setHosp(hid("liu"), { currentPatientCount: 12, patientCap: 12 });
-
-    const pick = await selectNext(ctx.storage, orgId(), { excludeHospitalistId: hid("chen") });
-    // Relief raised both caps; the alternative to the declined provider wins.
-    expect(pick?.id).toBe(hid("liu"));
-    expect((await hosp(hid("chen"))).patientCap).toBe(13);
-    expect((await hosp(hid("liu"))).patientCap).toBe(13);
-    const audits = await capReliefAudits();
-    expect(audits).toHaveLength(1);
-    expect(audits[0]!.details).toMatchObject({ raisedBy: 1, excludedHospitalistId: hid("chen") });
-    expect((audits[0]!.details as { hospitalistIds: number[] }).hospitalistIds.sort()).toEqual([hid("chen"), hid("liu")].sort());
+    expect(await selectNext(ctx.storage, orgId(), { excludeHospitalistId: hid("chen") })).toBeNull();
+    expect((await hosp(hid("chen"))).patientCap).toBe(12);
+    expect((await hosp(hid("liu"))).patientCap).toBe(12);
+    expect(await capReliefAudits()).toHaveLength(0);
   });
 });
 
-describe("selectNext — cap relief stays inside the routable pool (A.CON-MIN-4)", () => {
-  it("raises day/night caps but leaves the swing-shift provider's cap alone", async () => {
-    // Seed: roundRobinShiftTypes = [day, night]; Mills works the swing shift.
+describe("selectNext — the swing shift is never drawn from (A.CON-MIN-4)", () => {
+  it("does not fall back to a swing-shift provider with room when day and night are full", async () => {
     const working = await ctx.storage.listWorkingHospitalists(orgId());
-    for (const h of working) await setHosp(h.id, { currentPatientCount: h.patientCap });
-    const swing = working.filter((h) => h.shiftType === "swing");
-    expect(swing.map((h) => h.id)).toEqual([hid("manukian")]);
-
-    const { agent, patient } = await createPatient();
-    const res = await agent.post("/api/assignments").send({ patientId: patient.id, mode: "round_robin" });
-    expect(res.status).toBe(201);
-    const picked = await hosp(res.body.hospitalistId);
-    expect(["day", "night"]).toContain(picked.shiftType);
-
-    const after = await ctx.storage.listWorkingHospitalists(orgId());
-    for (const h of after) {
-      const was = working.find((w) => w.id === h.id)!;
-      if (h.shiftType === "swing") expect(h.patientCap).toBe(was.patientCap); // untouched
-      else expect(h.patientCap).toBe(was.patientCap + 1);
-    }
-    const audits = await capReliefAudits();
-    expect(audits).toHaveLength(1);
-    expect((audits[0]!.details as { hospitalistIds: number[] }).hospitalistIds).not.toContain(hid("manukian"));
+    for (const h of working) if (h.shiftType !== "swing") await setHosp(h.id, { currentPatientCount: h.patientCap });
+    expect(working.filter((h) => h.shiftType === "swing").map((h) => h.id)).toEqual([hid("manukian")]);
+    expect(await selectNext(ctx.storage, orgId(), {})).toBeNull();
   });
 
-  it("returns null (no relief, no writes) when nobody is working a routable shift", async () => {
+  it("returns null when nobody is working a routable shift", async () => {
     await onlyWorking("manukian"); // swing only
-    const caps = (await hosp(hid("manukian"))).patientCap;
     expect(await selectNext(ctx.storage, orgId(), {})).toBeNull();
-    expect((await hosp(hid("manukian"))).patientCap).toBe(caps);
-    expect(await capReliefAudits()).toHaveLength(0);
   });
 });
 
@@ -163,15 +136,12 @@ describe("previewNext — same eligibility as selectNext (A.CON-SHO-29)", () => 
     expect(live?.id).toBe(preview?.id);
   });
 
-  it("never previews an off-shift provider: falls back to the routable pool's relief outcome, else null", async () => {
+  it("never previews an off-shift provider: everyone routable full, or nobody routable → null", async () => {
     await ctx.storage.updateOrganization(orgId(), { roundRobinShiftTypes: ["night"] });
-    // Both night providers at cap → preview = who relief would pick (a night provider), never a day one.
+    // Both night providers at cap → nobody, never a day provider with room.
     for (const key of ["kohan", "niculescu"]) await setHosp(hid(key), { currentPatientCount: 12, patientCap: 12 });
-    const preview = await previewNext(ctx.storage, orgId());
-    expect(preview).toBeTruthy();
-    expect(preview!.shiftType).toBe("night");
-    const live = await selectNext(ctx.storage, orgId(), {});
-    expect(live?.id).toBe(preview!.id);
+    expect(await previewNext(ctx.storage, orgId())).toBeNull();
+    expect(await selectNext(ctx.storage, orgId(), {})).toBeNull();
 
     // Nobody working a routable shift → both answer "no provider".
     await onlyWorking("chen", "manukian");
@@ -223,7 +193,7 @@ describe("GET /api/rotation/next — the client's 'Next up' source (A.CON-SHO-29
   type Preview = {
     mode: string;
     shiftTypes: string[];
-    capRelief: boolean;
+    allAtCap: boolean;
     next: { hospitalistId: number; userId: number; displayName: string | null; shiftType: string; census: number; cap: number } | null;
     order: number[];
   };
@@ -244,7 +214,7 @@ describe("GET /api/rotation/next — the client's 'Next up' source (A.CON-SHO-29
     const body = res.body as Preview;
     expect(body.mode).toBe("lowest_census");
     expect(body.shiftTypes.sort()).toEqual(["day", "night"]);
-    expect(body.capRelief).toBe(false);
+    expect(body.allAtCap).toBe(false);
     expect(body.next?.hospitalistId).toBe(hid("chen"));
     expect(body.next?.userId).toBe(ctx.seedResult.userIds.chen);
     expect(body.next?.displayName).toBe("Dr. Nolan Avery");
@@ -307,34 +277,21 @@ describe("GET /api/rotation/next — the client's 'Next up' source (A.CON-SHO-29
     expect(created.body.hospitalistId).toBe(hid("lopez"));
   });
 
-  it("reports capRelief (and the relief pick) when everyone routable is at cap — without writing anything", async () => {
+  it("says everyone is at cap, names nobody, and agrees with the live pick", async () => {
     await onlyWorking("chen", "liu", "manukian");
     await setHosp(hid("chen"), { currentPatientCount: 12, patientCap: 12 });
     await setHosp(hid("liu"), { currentPatientCount: 11, patientCap: 11 });
     const { agent: director } = await login(ctx.app, { username: "director" });
     const body = (await director.get("/api/rotation/next").expect(200)).body as Preview;
-    expect(body.capRelief).toBe(true);
-    expect(body.next?.hospitalistId).toBe(hid("liu"));
-    expect(body.order).not.toContain(hid("manukian"));
-    // Preview is read-only: no caps moved, no relief audit.
-    expect((await hosp(hid("chen"))).patientCap).toBe(12);
-    expect((await hosp(hid("liu"))).patientCap).toBe(11);
-    expect(await capReliefAudits()).toHaveLength(0);
-    // The live pick agrees.
-    const live = await selectNext(ctx.storage, orgId(), {});
-    expect(live?.id).toBe(hid("liu"));
-  });
-
-  it("previews the post-relief pick with the same specialty preference selectNext applies after relief", async () => {
-    for (const h of await ctx.storage.listWorkingHospitalists(orgId())) await setHosp(h.id, { currentPatientCount: h.patientCap });
-    await setHosp(hid("lopez"), { specialty: "Cardiology" });
-    const { agent: er } = await login(ctx.app, { username: "er.doc" });
-    const body = (await er.get("/api/rotation/next").query({ specialty: "Cardiology" }).expect(200)).body as Preview;
-    expect(body.capRelief).toBe(true);
-    expect(body.next?.hospitalistId).toBe(hid("lopez"));
-    const live = await selectNext(ctx.storage, orgId(), { specialty: "Cardiology" });
-    expect(live?.id).toBe(hid("lopez"));
-    expect(await capReliefAudits()).toHaveLength(1); // only the live pick wrote
+    expect(body.allAtCap).toBe(true);
+    expect(body.next).toBeNull();
+    expect(body.order).toEqual([]);
+    expect(await selectNext(ctx.storage, orgId(), {})).toBeNull();
+    // The director raises one cap: that doctor is next.
+    await setHosp(hid("liu"), { patientCap: 12 });
+    const after = (await director.get("/api/rotation/next").expect(200)).body as Preview;
+    expect(after.allAtCap).toBe(false);
+    expect(after.next?.hospitalistId).toBe(hid("liu"));
   });
 
   it("answers next:null with an empty order when nobody works a round-robin shift", async () => {
@@ -343,7 +300,7 @@ describe("GET /api/rotation/next — the client's 'Next up' source (A.CON-SHO-29
     const body = (await er.get("/api/rotation/next").expect(200)).body as Preview;
     expect(body.next).toBeNull();
     expect(body.order).toEqual([]);
-    expect(body.capRelief).toBe(false);
+    expect(body.allAtCap).toBe(false);
   });
 
   it("tracks the persisted cursor in sequential mode (order[0] is always the live pick)", async () => {

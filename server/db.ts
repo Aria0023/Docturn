@@ -359,6 +359,7 @@ ALTER TABLE patients ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMP;
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS discharged_at TIMESTAMP;
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS consult_only BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS request_key TEXT;
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS no_room_at TIMESTAMP;
 CREATE UNIQUE INDEX IF NOT EXISTS patients_org_request_key_uniq ON patients(organization_id, request_key) WHERE request_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS patients_org_mrn_idx ON patients(organization_id, mrn);
 -- EHR identifier (MRN/CSN) for "Open in EHR" deep links; additive + nullable.
@@ -673,6 +674,10 @@ ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMP;
 ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS closed_reason TEXT;
 ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS closed_by_user_id INTEGER REFERENCES users(id);
 ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS requester_notice TEXT;
+-- One send of a consult request, made once: a resend finds these rows.
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS request_key TEXT;
+ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS request_seq INTEGER;
+CREATE UNIQUE INDEX IF NOT EXISTS patient_consults_request_key_uniq ON patient_consults(organization_id, request_key, request_seq) WHERE request_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS pending_registrations (
   id SERIAL PRIMARY KEY,

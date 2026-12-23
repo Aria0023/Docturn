@@ -1,10 +1,11 @@
 import type { Express } from "express";
-import { createConsultSchema, updateConsultSchema } from "@shared/schema";
+import { createConsultSchema, updateConsultSchema, type User } from "@shared/schema";
 import { appendAudit, logPhiAccess } from "../audit.js";
 import { parseId } from "../params.js";
 import { currentUser, requireAuth, requireRole } from "../rbac.js";
 import { isModuleEnabled } from "../modules.js";
 import { cancelConsult, consultTimings, markConsultSeen, requestConsults, servicePhones, updateConsult } from "../services/consults.js";
+import { coveringUserFor } from "../services/cover.js";
 import { storage } from "../storage.js";
 
 /**
@@ -74,6 +75,7 @@ export function registerBoardRoutes(app: Express) {
       }
 
       const rows = [];
+      const coverOf = new Map<number, User | null>();
       for (const p of patients) {
         if (department && p.department !== department) continue;
         // Someone who has left is not on the board (the EHR feed keeps their
@@ -90,7 +92,11 @@ export function registerBoardRoutes(app: Express) {
           const unitIds = h
             ? await storage().unitUserIds(me.organizationId, h.userId)
             : [];
+          // Off shift with a named colleague: who is actually caring for them now.
+          if (h && !coverOf.has(h.id)) coverOf.set(h.id, await coveringUserFor(storage(), me.organizationId, h));
+          const cover = h ? coverOf.get(h.id) : null;
           responsible = {
+            covering: cover ? { userId: cover.id, displayName: cover.displayName } : null,
             attending: attendingUser
               ? { userId: attendingUser.id, displayName: attendingUser.displayName }
               : null,
@@ -130,6 +136,8 @@ export function registerBoardRoutes(app: Express) {
             source: p.source,
             consultOnly: p.consultOnly === true,
             escalatedAt: p.escalatedAt,
+            // Every hospitalist was at their cap: nobody is being asked.
+            noRoomAt: p.noRoomAt,
             bedUnit: p.bedUnit,
             bedReadyAt: p.bedReadyAt,
             bedReadyBy: p.bedReadyBy != null ? userById.get(p.bedReadyBy)?.displayName ?? null : null,
@@ -213,7 +221,7 @@ export function registerBoardRoutes(app: Express) {
       // 409, never a 201 with an empty list.
       const out = await requestConsults(storage(), me, patientId, parsed.data);
       if (!out.ok) return res.status(out.status).json({ error: out.error, ...(out.extra ?? {}) });
-      res.status(201).json(out.value);
+      res.status(out.repeat ? 200 : 201).json(out.value);
     },
   );
 

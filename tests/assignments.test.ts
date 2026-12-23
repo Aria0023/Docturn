@@ -139,23 +139,19 @@ describe("assignments — round robin & lifecycle", () => {
     expect(pending).toHaveLength(1);
   });
 
-  it("cap relief: still selects someone when every working provider is at cap", async () => {
-    // Drive everyone to cap.
-    for (const h of await ctx.storage.listWorkingHospitalists(ctx.seedResult.orgId)) {
-      await ctx.storage.updateHospitalist(ctx.seedResult.orgId, h.id, {
-        currentPatientCount: h.patientCap,
-      });
+  it("everyone at cap: nobody is asked, no cap moves, the patient is held", async () => {
+    const org = ctx.seedResult.orgId;
+    const caps = new Map<number, number>();
+    for (const h of await ctx.storage.listWorkingHospitalists(org)) {
+      caps.set(h.id, h.patientCap);
+      await ctx.storage.updateHospitalist(org, h.id, { currentPatientCount: h.patientCap });
     }
     const { agent, patient } = await createPatient();
-    const res = await agent
-      .post("/api/assignments")
-      .send({ patientId: patient.id, mode: "round_robin" });
-    expect(res.status).toBe(201);
-    const picked = await ctx.storage.getHospitalist(
-      ctx.seedResult.orgId,
-      res.body.hospitalistId,
-    );
-    expect(picked!.organizationId).toBe(ctx.seedResult.orgId);
+    const res = await agent.post("/api/assignments").send({ patientId: patient.id, mode: "round_robin" });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ error: "all_at_cap", held: true, directorsAlerted: true });
+    for (const [id, cap] of caps) expect((await ctx.storage.getHospitalist(org, id))!.patientCap).toBe(cap);
+    expect(await ctx.storage.activeAssignmentForPatient(org, patient.id)).toBeFalsy();
   });
 
   it("manual assignment targets exactly the chosen provider", async () => {

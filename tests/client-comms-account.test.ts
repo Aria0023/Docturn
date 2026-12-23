@@ -156,7 +156,7 @@ async function boot(opts: { role?: Role; server?: Partial<Server>; mobile?: bool
     if (p === "/api/settings" && req.method === "GET") return { status: 200, body: { me: server.prefs, org: { assignmentTimeoutMin: 15, statSmsFallback: true, autoReassignOnDecline: false } } };
     if (p === "/api/settings/me" && req.method === "PATCH") { (server.prefs as any)[req.body.key] = req.body.value; return { status: 200, body: { ok: true } }; }
     if (p === "/api/org/config") return { status: 200, body: { name: "Sweep General", code: "SWPGEN", timezone: "America/Chicago", roundRobinShiftTypes: ["day", "night"], consultServices: [], consultServicesVersion: 0, theme: null, shifts: [] } };
-    if (p === "/api/rotation/next") return { status: 200, body: { mode: "lowest_census", shiftTypes: ["day", "night"], capRelief: false, next: { hospitalistId: 2 }, order: [2, 1] } };
+    if (p === "/api/rotation/next") return { status: 200, body: { mode: "lowest_census", shiftTypes: ["day", "night"], allAtCap: false, next: { hospitalistId: 2 }, order: [2, 1] } };
     if (p === "/api/hospitalists" && req.method === "GET") return { status: 200, body: server.hospitalists };
     const ws = p.match(/^\/api\/hospitalists\/(\d+)\/working-status$/);
     if (ws && req.method === "PATCH") {

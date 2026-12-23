@@ -74,7 +74,7 @@ async function boot(user: any): Promise<Harness> {
     const order = [...pool.slice(start), ...pool.slice(0, start)];
     const n = order[0];
     return {
-      mode: server.mode, shiftTypes: ["day", "night"], capRelief: false,
+      mode: server.mode, shiftTypes: ["day", "night"], allAtCap: false,
       next: n ? { hospitalistId: n.id, userId: n.userId, displayName: NAMES[n.id], specialty: n.specialty, shiftType: n.shiftType, census: n.currentPatientCount, cap: n.patientCap } : null,
       order: order.map((x) => x.id),
     };

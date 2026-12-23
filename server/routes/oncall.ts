@@ -1,3 +1,4 @@
+import { coveringUserFor } from "../services/cover.js";
 import type { Express } from "express";
 import { z } from "zod";
 import type { Patient, User } from "@shared/schema";
@@ -346,6 +347,8 @@ export async function patientCareTeam(db: DatabaseStorage, orgId: number, patien
       const h = await db.getHospitalist(orgId, a.hospitalistId);
       if (h?.userId) {
         team.add(h.userId);
+        const cover = a.status === "accepted" ? await coveringUserFor(db, orgId, h) : null;
+        if (cover) team.add(cover.id);
         if (a.status === "accepted") for (const uid of await db.unitUserIds(orgId, h.userId)) team.add(uid);
       }
     }
@@ -376,7 +379,8 @@ export interface RotationNextProvider {
 export interface RotationNextResponse {
   mode: string;
   shiftTypes: string[];
-  capRelief: boolean;
+  /** Hospitalists are on shift but all at their cap: the next round-robin admission waits. */
+  allAtCap: boolean;
   next: RotationNextProvider | null;
   /** Eligible hospitalist ids in pick order (next first). */
   order: number[];
@@ -386,7 +390,7 @@ export interface RotationNextResponse {
  * GET /api/rotation/next[?specialty=] — who the next round-robin admission
  * goes to, straight from the routing planner (services/rotation.ts
  * previewRotation): routable shift, census < cap, the patient's specialty
- * preference when given, simulated cap relief, sequential cursor. Every web
+ * preference when given, sequential cursor. Every web
  * "Next up" surface (Director card, ER intake Quick hint, hospitalist position
  * chip) reads this instead of guessing from "lowest census among everyone
  * working", which named at-cap and swing-shift providers who never get the
@@ -399,7 +403,7 @@ export async function buildRotationNext(
   specialty?: string,
 ): Promise<RotationNextResponse> {
   const p = await previewRotation(db, orgId, { specialty });
-  if (!p) return { mode: "lowest_census", shiftTypes: [], capRelief: false, next: null, order: [] };
+  if (!p) return { mode: "lowest_census", shiftTypes: [], allAtCap: false, next: null, order: [] };
   let next: RotationNextProvider | null = null;
   if (p.next) {
     const u = await db.getUser(orgId, p.next.userId);
@@ -413,7 +417,7 @@ export async function buildRotationNext(
       cap: p.next.patientCap,
     };
   }
-  return { mode: p.mode, shiftTypes: p.shiftTypes, capRelief: p.capRelief, next, order: p.order.map((h) => h.id) };
+  return { mode: p.mode, shiftTypes: p.shiftTypes, allAtCap: p.allAtCap, next, order: p.order.map((h) => h.id) };
 }
 
 export function registerOnCallRoutes(app: Express) {

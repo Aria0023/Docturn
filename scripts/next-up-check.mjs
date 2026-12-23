@@ -6,7 +6,7 @@
  * name the provider the server's round-robin really picks, the ER send mode
  * must come from the Quick/Manual tab (Quick sends NO hospitalistId), and the
  * confirmation toast must name the server's actual pick. Also covers the
- * nobody-routable and everyone-at-cap (cap relief) cases, and measures that
+ * nobody-routable and everyone-at-cap cases, and measures that
  * the new wording causes no horizontal overflow at 375 / 390 / 430 px.
  *
  * Drives the real app in headless Chromium against a seeded SYNTHETIC server
@@ -55,6 +55,9 @@ async function setProvider(h, census, cap, working) {
   if (working != null) await director("PATCH", `/api/hospitalists/${h.id}/working-status`, { working });
 }
 async function reproState() {
+  // Requests already waiting count toward a doctor's load (the seed gives
+  // Avery one, and every send below adds one): start from none.
+  for (const a of (await director("GET", "/api/assignments")).body || []) if (a.status === "pending") await director("PATCH", `/api/assignments/${a.id}/withdraw`);
   // The finding's repro: Dawson 2/2 (lowest census, AT CAP), everyone else 6/12, all on shift.
   for (const h of hosps) await setProvider(h, h.id === liu.id ? 2 : 6, h.id === liu.id ? 2 : 12, true);
 }
@@ -164,8 +167,8 @@ for (const h of hosps) await director("PATCH", `/api/hospitalists/${h.id}/workin
   rec("ER hint says nobody can take a round-robin patient (no name)", /Nobody on a round.robin shift can take this patient/.test(hint || "") && !/Next up:/.test(hint || ""), hint);
   await page.getByLabel("Patient initials").fill("NB");
   await page.getByLabel("Room / location").fill("Bay 0");
-  const btn = await page.evaluate(() => { const b = [...document.querySelectorAll("button")].find((x) => /Send assignment/.test(x.textContent)); return b ? getComputedStyle(b).pointerEvents + "|" + getComputedStyle(b).opacity : null; });
-  rec("Quick Send is disabled", btn === "none|0.5", btn);
+  const btn = await page.evaluate(() => { const b = [...document.querySelectorAll("button")].find((x) => /Send assignment/.test(x.textContent)); return b ? (b.disabled || b.getAttribute("aria-disabled") === "true" || getComputedStyle(b).pointerEvents === "none" ? "disabled" : "enabled") : null; });
+  rec("Quick Send is disabled", btn === "disabled", btn);
   const note = await page.evaluate(() => [...document.querySelectorAll("div")].map((d) => d.textContent).find((t) => t === "Nobody can take a round-robin patient right now — use Manual.") || null);
   rec("Send explains why and offers Manual", !!note, note);
   await loginAs(page, "director", "director");
@@ -174,7 +177,7 @@ for (const h of hosps) await director("PATCH", `/api/hospitalists/${h.id}/workin
   await ctx.close();
 }
 
-// ---- cap relief: everyone routable at cap ----
+// ---- everyone routable at cap: nobody is picked, no cap moves ----
 console.log("\n=== everyone routable at cap ===");
 for (const h of hosps) await setProvider(h, 12, 12, true);
 await setProvider(liu, 11, 11, true);
@@ -182,10 +185,10 @@ await setProvider(liu, 11, 11, true);
   const s = (await director("GET", "/api/rotation/next")).body;
   const { ctx, page } = await phone(390);
   await loginAs(page, "director", "director");
-  const card = await page.evaluate(() => window.__card());
-  rec("Director card names the relief pick and says caps will rise", s.capRelief === true && /Dawson/.test(card || "") && /at cap/.test(card || ""), card);
+  const card = await page.evaluate(() => { const m = (document.querySelector("main").textContent || "").replace(/\s+/g, " "); const i = m.indexOf("No eligible hospitalist"); return i < 0 ? null : m.slice(i, i + 200); });
+  rec("Director card names nobody and says new admissions wait", s.allAtCap === true && s.next === null && /No eligible hospitalist/.test(card || "") && /at their cap/.test(card || ""), card);
   const o = await overflow(page);
-  rec("Director dashboard (relief text): no horizontal overflow", o.main <= o.vw && o.doc <= o.vw, JSON.stringify(o));
+  rec("Director dashboard (at-cap text): no horizontal overflow", o.main <= o.vw && o.doc <= o.vw, JSON.stringify(o));
   await ctx.close();
 }
 

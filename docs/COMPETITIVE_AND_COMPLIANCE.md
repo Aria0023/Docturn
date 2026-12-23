@@ -36,7 +36,7 @@ section reflects that.
 | Delivery + read receipts, typing indicators, presence/on-shift | ✅ live | TigerConnect |
 | Message recall (soft-delete + audit) | ✅ live (before read) | TigerConnect message recall |
 | Emergency broadcasts w/ per-recipient acknowledgement | ✅ live | TigerConnect broadcast lists |
-| Assignment routing (round-robin by census, cap relief, expiry re-route) | ✅ live | PerfectServe DIR (simplified) |
+| Assignment routing (round-robin by census, patient caps, expiry re-route) | ✅ live | PerfectServe DIR (simplified) |
 | On-call schedule ingestion (Amion) | ✅ live feed | PerfectServe/Lightning Bolt integration |
 | **Native push (Web Push + Expo), content-free payloads; installable PWA** | ✅ live | Both (mobile apps) |
 | **Per-org message retention + audited purge** | ✅ live | Both (compliance) |

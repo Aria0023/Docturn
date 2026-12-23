@@ -1,3 +1,4 @@
+import { broadcastAssignmentChange } from "../services/notifications.js";
 import type { Express } from "express";
 import { z } from "zod";
 import { appendAudit } from "../audit.js";
@@ -173,6 +174,7 @@ export function registerSettingsRoutes(app: Express) {
     } else {
       return res.status(400).json({ error: "unknown_preference" });
     }
+    if (key === "coveringUserId") broadcastAssignmentChange(me.organizationId); // the board names who is covering
     if (key === "dnd" || key === "coveringUserId") {
       // Flags and ids only.
       await appendAudit({

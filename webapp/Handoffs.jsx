@@ -44,9 +44,9 @@ function HandoffEditor({ item, colleagues, onSaved }) {
   return (
     <div data-handoff-mine={item.patient.id} style={{ padding: "14px 18px", borderBottom: "1px solid var(--border)" }}>
       <div style={{ display: "flex", gap: 12, alignItems: "flex-start", flexWrap: "wrap", marginBottom: 10 }}>
-        <div style={{ flex: "1 1 220px", minWidth: 0 }}><HoPatient p={item.patient} /></div>
+        <div style={{ flex: "1 1 220px", minWidth: 0 }}><HoPatient p={item.patient} />{item.forName && <div data-handoff-for style={{ fontSize: 12.5, fontWeight: 600, color: "var(--primary-ink)" }}>Covering for {item.forName}</div>}</div>
         {n ? <span data-handoff-state style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>
-          {n.toName ? (n.acknowledgedAt ? "Acknowledged by " + n.toName + " · " + hoWhen(n.acknowledgedAt) : "Given to " + n.toName + " · not acknowledged yet") : "Saved · not given to anyone yet"}
+          {n.byMe === false && n.fromName ? "Last written by " + n.fromName + " · " : ""}{n.toName ? (n.acknowledgedAt ? "Acknowledged by " + n.toName + " · " + hoWhen(n.acknowledgedAt) : "Given to " + n.toName + " · not acknowledged yet") : "Saved · not given to anyone yet"}
         </span> : <span data-handoff-state style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>No note yet</span>}
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }} role="radiogroup" aria-label="How sick">
@@ -62,7 +62,7 @@ function HandoffEditor({ item, colleagues, onSaved }) {
       </div>
       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 10 }}>
         <select aria-label="Give this note to" data-handoff-to style={Object.assign({}, hoSel, { flex: "1 1 200px", minWidth: 0 })} value={to} onChange={(e) => setTo(e.target.value)}>
-          <option value="">Not given to anyone yet (goes to your covering provider when you end your shift)</option>
+          <option value="">{item.forName ? "Not given to anyone (" + item.forName + " sees it when they're back)" : "Not given to anyone yet (goes to your covering provider when you end your shift)"}</option>
           {colleagues.map((c) => <option key={c.id} value={c.id}>Give to {c.name}</option>)}
         </select>
         <Button size="sm" icon="save" onClick={save} disabled={busy || !changed}>{n ? "Save changes" : "Save note"}</Button>
@@ -101,6 +101,13 @@ function Handoffs() {
           </div>
         ))}
       </Card>
+
+      {(data.covering || []).length > 0 && <React.Fragment>
+        <SectionTitle>Patients I'm covering</SectionTitle>
+        <Card style={{ padding: 0, overflow: "hidden", marginBottom: 22 }}>
+          {data.covering.map((m) => <HandoffEditor key={"c" + m.patient.id + ":" + (m.note ? m.note.id : 0)} item={m} colleagues={data.colleagues} onSaved={load} />)}
+        </Card>
+      </React.Fragment>}
 
       <SectionTitle>My patients</SectionTitle>
       <Card style={{ padding: 0, overflow: "hidden" }}>

@@ -126,7 +126,7 @@ import {
 } from "@shared/schema";
 
 /** Insert shape for a patient — the EHR id (MRN/CSN) is optional. */
-type PatientOptional = "ehrId" | "fullName" | "dateOfBirth" | "mrn" | "source" | "bedUnit" | "bedReadyAt" | "bedReadyBy" | "escalatedAt" | "dischargedAt" | "consultOnly" | "requestKey";
+type PatientOptional = "ehrId" | "fullName" | "dateOfBirth" | "mrn" | "source" | "bedUnit" | "bedReadyAt" | "bedReadyBy" | "escalatedAt" | "dischargedAt" | "consultOnly" | "requestKey" | "noRoomAt";
 export type NewPatient = Omit<Patient, "id" | "createdAt" | PatientOptional> & Partial<Pick<Patient, PatientOptional>>;
 
 /** Insert shape for an assignment — the outcome / alert-chase columns start empty. */
@@ -555,7 +555,6 @@ export interface IStorage {
   markDeliveryEscalated(deliveryId: number, at?: Date): Promise<boolean>;
   releaseDeliveryEscalation(deliveryId: number): Promise<void>;
   advanceRotationIndex(orgId: number): Promise<void>;
-  raisePatientCap(orgId: number, hospitalistId: number): Promise<void>;
   pendingCountsByHospitalist(orgId: number): Promise<Map<number, number>>;
 
   // message attachments
@@ -1029,7 +1028,8 @@ export class DatabaseStorage implements IStorage {
     //   • still admitted — an accepted request, or on a census as assigned /
     //     admitted — whatever their age (their hand-off notes and care-team
     //     thread go with them, so they must stay);
-    //   • a request still waiting on a doctor;
+    //   • a request still waiting on a doctor, or a patient held because every
+    //     hospitalist was at their cap (noRoomAt) and nobody has sent since;
     //   • a consult still open (requested, acknowledged, accepted, active).
     // It removes requests nobody ever accepted once they are older than the
     // window, and discharged patients once the window has passed since their
@@ -1058,6 +1058,7 @@ export class DatabaseStorage implements IStorage {
                   ne(patients.source, "adt"),
                   ne(patients.source, "demo"),
                   sql`NOT ${live}`,
+                  isNull(patients.noRoomAt),
                 ),
               ),
             )
@@ -1259,6 +1260,11 @@ export class DatabaseStorage implements IStorage {
   }
   async createAssignment(a: NewAssignment) {
     const [row] = await this.db.insert(assignments).values(a).returning();
+    // Somebody is being asked again: the patient is no longer held for want of room.
+    await this.db
+      .update(patients)
+      .set({ noRoomAt: null })
+      .where(and(eq(patients.organizationId, a.organizationId), eq(patients.id, a.patientId), sql`${patients.noRoomAt} IS NOT NULL`));
     // The patient's FIRST routing enters the admissions ledger; a re-route,
     // decline or hand-off is the same admission (first one wins).
     await this.db
@@ -1401,11 +1407,6 @@ export class DatabaseStorage implements IStorage {
   /** Advance the round-robin cursor atomically (two picks never share a slot). */
   async advanceRotationIndex(orgId: number) {
     await this.db.update(organizations).set({ rotationIndex: sql`${organizations.rotationIndex} + 1` }).where(eq(organizations.id, orgId));
-  }
-  /** Raise one provider's cap by one, atomically (cap relief). */
-  async raisePatientCap(orgId: number, hospitalistId: number) {
-    await this.db.update(hospitalists).set({ patientCap: sql`${hospitalists.patientCap} + 1` })
-      .where(and(eq(hospitalists.organizationId, orgId), eq(hospitalists.id, hospitalistId)));
   }
   /** Requests waiting on each provider right now: hospitalistId → count. */
   async pendingCountsByHospitalist(orgId: number): Promise<Map<number, number>> {
@@ -2073,12 +2074,13 @@ export class DatabaseStorage implements IStorage {
     return saved!;
   }
   /** Address the given notes to a receiver (only notes not yet addressed to anyone). */
-  async addressHandoffs(orgId: number, ids: number[], toUserId: number) {
+  /** Give these notes to `toUserId`: the unaddressed ones, and any that were given to `fromUserId` (who is handing over now). */
+  async addressHandoffs(orgId: number, ids: number[], toUserId: number, fromUserId: number) {
     if (!ids.length) return [];
     return this.db
       .update(patientHandoffs)
-      .set({ toUserId })
-      .where(and(eq(patientHandoffs.organizationId, orgId), inArray(patientHandoffs.id, ids), isNull(patientHandoffs.toUserId)))
+      .set({ toUserId, acknowledgedAt: null })
+      .where(and(eq(patientHandoffs.organizationId, orgId), inArray(patientHandoffs.id, ids), or(isNull(patientHandoffs.toUserId), eq(patientHandoffs.toUserId, fromUserId))))
       .returning({ id: patientHandoffs.id });
   }
   /** The receiver's acknowledgement; first one wins. */
@@ -3674,6 +3676,22 @@ export class DatabaseStorage implements IStorage {
       .values({ ...row, delivery: row.delivery ?? (row.consultantUserId == null ? "not_alerted" : "alerted") })
       .returning();
     return created!;
+  }
+  /** Every row of ONE consult send, in one statement: all of them or none. */
+  async createConsults(rows: Array<Parameters<DatabaseStorage["createConsult"]>[0]>) {
+    if (!rows.length) return [];
+    return this.db
+      .insert(patientConsults)
+      .values(rows.map((row) => ({ ...row, delivery: row.delivery ?? (row.consultantUserId == null ? ("not_alerted" as const) : ("alerted" as const)) })))
+      .returning();
+  }
+  /** The rows an earlier send with this one-time key made. */
+  async listConsultsByRequestKey(orgId: number, requestKey: string) {
+    return this.db
+      .select()
+      .from(patientConsults)
+      .where(and(eq(patientConsults.organizationId, orgId), eq(patientConsults.requestKey, requestKey)))
+      .orderBy(patientConsults.requestSeq);
   }
   async getConsult(orgId: number, id: number) {
     const [row] = await this.db
