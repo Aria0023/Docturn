@@ -828,7 +828,7 @@ function AccountSettings({ onLock }) {
       )}
 
       <SettingsGroup title="Session">
-        <SettingsRow icon="log-out" title="Sign out" sub="Ends this session on this device" onClick={() => a.logout && a.logout()} />
+        <SettingsRow icon="log-out" title="Sign out" sub="Ends this session on this device" rowProps={{ "data-account-signout": "" }} onClick={() => a.logout && a.logout()} />
       </SettingsGroup>
 
       {mfaOpen && <TwoFactorSetup enrolled={!!(user && user.twoFactorEnabled)} onDone={() => { setMfaOpen(false); refreshUser(); }} onCancel={() => setMfaOpen(false)} />}

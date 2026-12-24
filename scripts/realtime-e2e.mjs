@@ -356,7 +356,9 @@ const tag = Date.now().toString(36);
   rec("E SHO-62: the Settings 'Turn on' tap asks — inside the user gesture", rowState === "default" && p1.n === 1 && p1.gesture === "true", `row=${rowState} calls=${p1.n} gesture=${p1.gesture}`);
   // Sign out from Settings.
   log.reqs.length = 0;
-  await page.locator("text=Sign out").first().click();
+  // The account sign-out specifically — the "My devices" card now also has
+  // per-device "Sign out" buttons, so match the account row by its hook.
+  await page.locator("[data-account-signout]").first().click();
   await page.waitForFunction(() => !window.DT.getState().session, null, { timeout: 8000 });
   await sleep(1500);
   await page.evaluate(() => window.DT.set((s) => { s.loginError = "probe"; return s; })); // a later state change

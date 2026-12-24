@@ -189,6 +189,10 @@ try {
       await h.page.waitForFunction(() => !!window.DT.getState().__toast, null, { timeout: 15000 });
       const cleared = await h.page.evaluate(() => window.DT.getState().__toast);
       rec("R: 'Back to the default' clears all three and says what is in force", /15 minutes idle/.test(cleared.msg) && !/at a time/.test(cleared.msg), JSON.stringify(cleared));
+      // Setting "2 sessions per person" above can evict THIS script's own
+      // director session (every session now counts toward the limit, and the
+      // script's is the oldest). Take a fresh one before reading the result.
+      director = await apiSession(BASE, "ISPN", "director");
       const after = await policy();
       rec("R: the server has no stored policy again", after.stored === false && after.effective.idleMinutes === 15, JSON.stringify(after.effective));
       c = await card(h.page);
@@ -200,6 +204,7 @@ try {
   // ── C. sessions per person = 1 ───────────────────────────────────────────
   console.log("\n=== sessions per person = 1 ===");
   {
+    director = await apiSession(BASE, "ISPN", "director");
     await director("PUT", "/api/org/session-policy", { maxConcurrent: 1 });
     const first = await open(BASE, 390, "ISPN", "chen");
     const second = await open(BASE, 390, "ISPN", "chen");
@@ -211,11 +216,16 @@ try {
     rec("C: and it says WHY (another device, the organization's limit)", /signed in on another device/i.test(out.error || ""), out.error || "(no message)");
     const stillIn = await signedOut(second.page);
     rec("C: the newest session keeps working", stillIn.session === true);
-    // …and the rule applies to the director as well: this script's own
-    // director session is the oldest one, so it was evicted too. Prove it,
-    // then take a fresh one to clear the policy.
-    const evictedDirector = await director("GET", "/api/user");
-    rec("C: it applies to a director too (this script's own session was evicted)", evictedDirector.status === 401 && evictedDirector.json && evictedDirector.json.reason === "max_concurrent", evictedDirector.status + " " + evictedDirector.text.slice(0, 80));
+    // …and the rule applies to a director too: a second director session
+    // evicts the first. Proven with two controlled sessions (every session now
+    // counts toward the limit, so the script's own long-lived session can't be
+    // assumed to be the oldest).
+    const dOld = await apiSession(BASE, "ISPN", "director");
+    await dOld("GET", "/api/user");
+    const dNew = await apiSession(BASE, "ISPN", "director");
+    await dNew("GET", "/api/user"); // its first request evicts the older one
+    const evictedDirector = await dOld("GET", "/api/user");
+    rec("C: it applies to a director too (the older director session is evicted)", evictedDirector.status === 401 && evictedDirector.json && evictedDirector.json.reason === "max_concurrent", evictedDirector.status + " " + evictedDirector.text.slice(0, 80));
     await first.ctx.close();
     await second.ctx.close();
     director = await apiSession(BASE, "ISPN", "director");
