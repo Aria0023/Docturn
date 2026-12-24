@@ -257,6 +257,7 @@
 <script type="text/babel" src="/DirectorSetup.jsx"></script>
 <script type="text/babel" data-lazy src="/DemoAccess.jsx"></script>
 <script type="text/babel" src="/Handoffs.jsx"></script>
+<script type="text/babel" src="/CriticalResults.jsx"></script>
 <script type="text/babel" src="/StaffDashboard.jsx"></script>
 <script type="text/babel" src="/Codes.jsx"></script>
 <script type="text/babel" src="/Reports.jsx"></script>
@@ -313,6 +314,7 @@ const NAV = {
     { id: "dashboard", label: "Dashboard", icon: "layout-dashboard" },
     { id: "history",   label: "History", icon: "history" },
     { id: "handoff",   label: "Hand-off", icon: "arrow-right-left" },
+    { id: "results",   label: "Critical results", icon: "flask-conical" },
     { id: "codes",     label: "Codes", icon: "siren" },
     { id: "reports",   label: "Reports", icon: "table-2" },
     { id: "oncall",    label: "On call", icon: "phone-call" },
@@ -340,6 +342,7 @@ const NAV = {
   ],
   er_doctor: [
     { id: "dashboard", label: "Dashboard", icon: "layout-dashboard" },
+    { id: "results",   label: "Critical results", icon: "flask-conical" },
     { id: "codes",     label: "Codes", icon: "siren" },
     { id: "reports",   label: "Reports", icon: "table-2" },
     { id: "oncall",    label: "On call", icon: "phone-call" },
@@ -353,6 +356,7 @@ const NAV = {
   er_director: [
     { id: "dashboard",  label: "ER operations", icon: "ambulance" },
     { id: "board",      label: "Patient board", icon: "layout-list" },
+    { id: "results",    label: "Critical results", icon: "flask-conical" },
     { id: "codes",      label: "Codes", icon: "siren" },
     { id: "reports",    label: "Reports", icon: "table-2" },
     { id: "oncall",     label: "On call", icon: "phone-call" },
@@ -371,6 +375,7 @@ const NAV = {
   director: [
     { id: "dashboard",  label: "Dashboard",   icon: "layout-dashboard" },
     { id: "board",      label: "Patient board", icon: "layout-list" },
+    { id: "results",    label: "Critical results", icon: "flask-conical" },
     { id: "codes",      label: "Codes", icon: "siren" },
     { id: "reports",    label: "Reports", icon: "table-2" },
     { id: "oncall",     label: "On call", icon: "phone-call" },
@@ -410,6 +415,7 @@ const NAV = {
 const NAV_MODULE = {
   consult: "routing.consults", broadcasts: "broadcasts", oncall: "oncall.board",
   admissions: "routing.assignments", history: "routing.assignments", reports: "ops.reports", codes: "codes.protocols", handoff: "shift.handoffNotes",
+  results: "results.critical",
   appearance: "platform.appearance",
 };
 // Appearance is the one screen two modules share: the organization's branding
@@ -429,6 +435,7 @@ const TOP = {
   codes:      ["Codes", "Call a code, see who has answered, and track each step"],
   "demo-access": ["Demo access", "Who can open the demo, and when they last did"],
   handoff:    ["Hand-off", "What the next physician needs to know about each of your patients"],
+  results:    ["Critical results", "Critical lab & imaging results routed to the responsible clinician, with guaranteed acknowledgement"],
   history:    ["Assignment history", "Everything you've accepted — rolling 3 days"],
   team:       ["My care team", "Link midlevels and partners into your on-call unit"],
   messages:   ["Secure messaging", "Direct, group and emergency broadcast"],
@@ -960,6 +967,7 @@ function App() {
   else if (nav === "reports") screen = <Reports />;
   else if (nav === "codes") screen = <Codes />;
   else if (nav === "handoff") screen = <Handoffs />;
+  else if (nav === "results") screen = <CriticalResults />;
   else if (nav === "demo-access" && role === "developer") screen = <DemoAccess />;
   else if (nav === "history") screen = <HospitalistHistory admissions={st.myAdmissions} days={3} />;
   else if (nav === "team") {

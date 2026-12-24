@@ -2,6 +2,7 @@ import { appendAudit } from "../audit.js";
 import { storage } from "../storage.js";
 import { runExpirySweep } from "./assignments.js";
 import { runConsultSweep } from "./consults.js";
+import { runCriticalResultSweep } from "./critical-results.js";
 import { runAdmissionAlertSweep } from "./notifications.js";
 import { startLeasedInterval, type LeasedTimer } from "./job-leases.js";
 
@@ -35,6 +36,14 @@ export function startExpiryLoop(intervalMs = 15_000) {
     // and the directors) — see services/consults.ts.
     await runConsultSweep(storage()).catch((err) => {
       console.error("[expiry] consult sweep failed", (err as Error).message);
+      failed = failed ?? err;
+    });
+    // Same lease, same tick: unacknowledged CRITICAL RESULTS are chased exactly
+    // like unanswered consults — re-alert the responsible clinician, then
+    // escalate to the covering provider and the directors (durable, fires
+    // once; see services/critical-results.ts).
+    await runCriticalResultSweep(storage()).catch((err) => {
+      console.error("[expiry] critical-result sweep failed", (err as Error).message);
       failed = failed ?? err;
     });
     if (failed) throw failed;

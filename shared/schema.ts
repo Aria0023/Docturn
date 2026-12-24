@@ -59,6 +59,23 @@ export const CONSULT_STATUS = ["requested", "acknowledged", "accepted", "decline
 export const CONSULT_URGENCY = ["routine", "urgent", "stat"] as const;
 /** "alerted": a signed-in account was told. "not_alerted": nobody was — call the service. */
 export const CONSULT_DELIVERY = ["alerted", "not_alerted"] as const;
+
+/**
+ * Critical-results alert routing (services/critical-results.ts). A lab or
+ * imaging result flagged critical/panic or significant is routed to the
+ * patient's responsible clinician with guaranteed acknowledgement + escalation.
+ */
+export const RESULT_MODALITY = ["lab", "imaging", "micro", "cardiology", "pathology", "other"] as const;
+/** "critical" = panic/critical value; "significant" = notable but not panic. */
+export const RESULT_CRITICALITY = ["critical", "significant"] as const;
+export const CRITICAL_RESULT_STATUS = ["pending", "acknowledged"] as const;
+/** How the responsible clinician was resolved (ids/enums only — never PHI). */
+export const RESULT_ROUTING = ["care_team", "covering", "director_fallback", "none"] as const;
+/**
+ * The ingress that produced the event. A real HL7v2/FHIR feed stays GATED
+ * behind credentials/BAA and is NOT shipped here; only the labeled injector.
+ */
+export const RESULT_SOURCE = ["simulated", "manual"] as const;
 export const BROADCAST_SEVERITY = ["info", "urgent", "critical"] as const;
 /**
  * The roles a broadcast can be addressed to (FR-6.5). A broadcast with no
@@ -780,6 +797,65 @@ export const patientConsults = pgTable("patient_consults", {
   // rows instead of asking again. Unique per organization.
   requestKey: text("request_key"),
   requestSeq: integer("request_seq"),
+});
+
+/**
+ * Critical lab / radiology results that must reach the responsible clinician
+ * with a guaranteed acknowledgement, then escalate if unanswered. The RESULT
+ * VALUE and any free-text note are PHI: they live here, server-side, and are
+ * read only through an audited, access-controlled endpoint — never placed in a
+ * push, a realtime frame, a log line or an audit detail. The alert carries ids
+ * and coded fields (modality / criticality) only.
+ */
+export const criticalResults = pgTable("critical_results", {
+  id: serial("id").primaryKey(),
+  organizationId: integer("organization_id")
+    .notNull()
+    .references(() => organizations.id),
+  // Resolved patient when the MRN matched; null when it did not (the result is
+  // still kept and routed to the directors — never dropped).
+  patientId: integer("patient_id").references(() => patients.id),
+  // The reference the feed carried, so an unresolved result can still be
+  // matched by hand. An MRN is an identifier: kept server-side, never in a frame.
+  mrn: text("mrn"),
+  // Minimum-necessary recognition data when there is no patient record yet.
+  initials: text("initials"),
+  modality: text("modality", { enum: RESULT_MODALITY }).notNull(),
+  criticality: text("criticality", { enum: RESULT_CRITICALITY }).notNull().default("critical"),
+  // Coded/labelled fields — shown in the in-app list so the clinician can
+  // triage which result; kept out of every out-of-app alert.
+  testName: text("test_name").notNull(),
+  testCode: text("test_code"),
+  abnormalFlag: text("abnormal_flag"),
+  // PHI — the result value, units, reference range and any note. Read only
+  // through the audited detail endpoint (a PHI read over TLS).
+  value: text("value"),
+  unit: text("unit"),
+  referenceRange: text("reference_range"),
+  note: text("note"),
+  status: text("status", { enum: CRITICAL_RESULT_STATUS }).notNull().default("pending"),
+  // The clinician the alert is routed to (null = routed to the directors).
+  responsibleUserId: integer("responsible_user_id").references(() => users.id),
+  routing: text("routing", { enum: RESULT_ROUTING }).notNull().default("none"),
+  // Set when the responsible clinician was away and a covering provider was the
+  // real target: who they cover for.
+  coverForUserId: integer("cover_for_user_id").references(() => users.id),
+  acknowledgedByUserId: integer("acknowledged_by_user_id").references(() => users.id),
+  acknowledgedAt: timestamp("acknowledged_at"),
+  // The guaranteed-acknowledgement chase (durable: held in the database, so a
+  // restart never loses it). Each step fires exactly once.
+  realertAt: timestamp("realert_at"),
+  escalateAt: timestamp("escalate_at"),
+  realertedAt: timestamp("realerted_at"),
+  escalatedAt: timestamp("escalated_at"),
+  // Who the escalation handed it to (the covering provider, else null = the
+  // directors were told).
+  escalatedToUserId: integer("escalated_to_user_id").references(() => users.id),
+  source: text("source", { enum: RESULT_SOURCE }).notNull().default("simulated"),
+  // The feed's own id for this result (accession / message control id):
+  // idempotency, so a re-posted event never re-alerts. Unique per org.
+  controlId: text("control_id"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
 /* ── M11: registration & developer tooling ─────────────────────────────────── */
@@ -1809,6 +1885,7 @@ export const assignmentsRelations = relations(assignments, ({ one }) => ({
 
 export type CareTeamMember = typeof careTeamMembers.$inferSelect;
 export type PatientConsult = typeof patientConsults.$inferSelect;
+export type CriticalResult = typeof criticalResults.$inferSelect;
 export type PendingRegistration = typeof pendingRegistrations.$inferSelect;
 export type Department = typeof departments.$inferSelect;
 export type Bed = typeof beds.$inferSelect;
@@ -2501,6 +2578,29 @@ export const updateConsultSchema = z.object({
   consultantUserId: z.number().int().positive().optional(),
   // Optional short reason with a decline, shown to the requester.
   declineReason: z.string().trim().max(200).optional(),
+});
+
+/**
+ * The body a director/operator posts to the SIMULATED critical-result injector,
+ * and the normalized shape a real HL7v2/FHIR feed would resolve to. PHI fields
+ * (value / note) are accepted and stored server-side; they never leave in an
+ * alert. `mrn` or `initials` lets the server match an existing patient.
+ */
+export const criticalResultEventSchema = z.object({
+  mrn: z.string().trim().max(64).optional(),
+  initials: z.string().trim().max(8).optional(),
+  modality: z.enum(RESULT_MODALITY),
+  criticality: z.enum(RESULT_CRITICALITY).default("critical"),
+  testName: z.string().trim().min(1).max(120),
+  testCode: z.string().trim().max(64).optional(),
+  abnormalFlag: z.string().trim().max(8).optional(),
+  // PHI — read in the app over TLS, never in a push/frame/log.
+  value: z.string().trim().max(200).optional(),
+  unit: z.string().trim().max(40).optional(),
+  referenceRange: z.string().trim().max(80).optional(),
+  note: z.string().trim().max(500).optional(),
+  // The feed's id for this result (idempotency). One per org.
+  controlId: z.string().trim().max(80).optional(),
 });
 
 export const censusOverrideSchema = z.object({

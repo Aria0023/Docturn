@@ -943,6 +943,11 @@
           return s;
         });
       });
+    }).then(function () {
+      // Critical results (module results.critical): the clinician's
+      // must-acknowledge list + the oversight board. Loaded on its own so the
+      // big hydrate above stays untouched; the content-free WS frames re-read it.
+      try { if (DT.actions.loadCriticalResults) DT.actions.loadCriticalResults(); } catch (e) {}
     }).catch(function () { /* keep demo data on any failure */ });
   }
   // The trail page + both trails' TRUE sizes (the rows are the newest page;
@@ -2143,6 +2148,29 @@
           rehydrateSoon();
         }
         else if (ev.type === "CONSULT_CHASED") rehydrateSoon();
+        // A CRITICAL lab / imaging result is addressed to me (or, on the
+        // oversight board, one arrived): a distinct high-priority alert the
+        // clinician must acknowledge — never buried as an ordinary message.
+        // The frame carries ids + coded fields only (no value, no name).
+        else if (ev.type === "CRITICAL_RESULT_NEW") {
+          var critNew = ev.criticality === "significant" ? "Significant result" : "Critical result";
+          DT.set(function (s) { s.__toast = { tone: "rejected", title: critNew + " needs your acknowledgement", msg: "Open Critical results to read it and acknowledge — it will escalate if it stays unanswered." }; return s; });
+          eventSound(ev.criticality === "significant" ? "urgent" : "stat");
+          if (DT.actions.loadCriticalResults) DT.actions.loadCriticalResults();
+        }
+        else if (ev.type === "CRITICAL_RESULT_REALERT") {
+          DT.set(function (s) { s.__toast = { tone: "rejected", title: "Critical result still awaiting acknowledgement", msg: "Open Critical results to acknowledge it — it escalates to the covering provider and the directors if it stays unanswered." }; return s; });
+          eventSound("stat");
+          if (DT.actions.loadCriticalResults) DT.actions.loadCriticalResults();
+        }
+        else if (ev.type === "CRITICAL_RESULT_ESCALATED") {
+          DT.set(function (s) { s.__toast = { tone: "rejected", title: "A critical result has gone unacknowledged", msg: "It was escalated. Open Critical results to see it and acknowledge." }; return s; });
+          eventSound("stat");
+          if (DT.actions.loadCriticalResults) DT.actions.loadCriticalResults();
+        }
+        else if (ev.type === "CRITICAL_RESULT_ACK" || ev.type === "CRITICAL_RESULTS_UPDATED") {
+          if (DT.actions.loadCriticalResults) DT.actions.loadCriticalResults();
+        }
         // The catalog or who is on call changed (another session, a
         // deactivation): re-read it — never keep offering the old on-call.
         else if (ev.type === "CONSULT_SERVICES_UPDATED") { if (DT.actions.loadConsultServices) DT.actions.loadConsultServices(); }
@@ -3613,6 +3641,61 @@
       return true;
     }).catch(function () { return false; });
   };
+  // ── critical results (module results.critical) ──────────────────────────────
+  // The responsible clinician's must-acknowledge list, and the oversight board.
+  // Content-free WS frames (below) re-read this; the value is fetched on open.
+  DT.actions.loadCriticalResults = function () {
+    var role = (DT.getState().session || {}).role;
+    if (!role || role === "developer") return Promise.resolve(false);
+    if (DT.moduleOn && !DT.moduleOn("results.critical")) {
+      DT.set(function (s) { s.criticalResults = null; s.criticalResultsBoard = null; return s; });
+      return Promise.resolve(false);
+    }
+    var oversight = role === "director" || role === "er_director";
+    return Promise.all([
+      get("/api/results/critical/inbox").catch(function () { return null; }),
+      oversight ? get("/api/results/critical/board").catch(function () { return null; }) : Promise.resolve(null),
+    ]).then(function (r) {
+      var inbox = r[0], board = r[1];
+      DT.set(function (s) {
+        if (inbox && Array.isArray(inbox.results)) s.criticalResults = inbox.results;
+        if (board) s.criticalResultsBoard = board;
+        return s;
+      });
+      return true;
+    }).catch(function () { return false; });
+  };
+  // The value and note are PHI: fetched only when the clinician opens the item
+  // (an audited server read), never kept in the list or in storage.
+  DT.actions.loadCriticalResultDetail = function (id) {
+    return get("/api/results/critical/" + encodeURIComponent(id)).catch(function () { return null; });
+  };
+  DT.actions.acknowledgeCriticalResult = function (id) {
+    return api("POST", "/api/results/critical/" + encodeURIComponent(id) + "/ack", {}).then(function () {
+      DT.actions.loadCriticalResults();
+      DT.set(function (s) { s.__toast = { tone: "accepted", title: "Critical result acknowledged", msg: "It is cleared from the outstanding list." }; return s; });
+      return true;
+    }).catch(function (e) {
+      if (e && e.status === 404 && String(e.message) === "module_disabled") hydrateModules();
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Not acknowledged", msg: (e && e.status === 403) ? "This result is not addressed to you." : "Try again." }; return s; });
+      return false;
+    });
+  };
+  // A labeled simulated injection (director/ER director/developer): the one
+  // ingress shipped here — "simulated — not a live feed". A real HL7v2/FHIR
+  // feed is connected per deployment behind credentials and a BAA.
+  DT.actions.simulateCriticalResult = function (body) {
+    return api("POST", "/api/results/critical/simulate", body || {}).then(function (r) {
+      DT.actions.loadCriticalResults();
+      DT.set(function (s) { s.__toast = { tone: "sent", title: "Simulated critical result injected", msg: "simulated — not a live feed. Routed to the responsible clinician." }; return s; });
+      return r;
+    }).catch(function (e) {
+      if (e && e.status === 404 && String(e.message) === "module_disabled") hydrateModules();
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Not injected", msg: (e && e.status === 403) ? "Only a director can inject a simulated result." : "Check the fields and try again." }; return s; });
+      return null;
+    });
+  };
+
   var CS = "/api/org/consult-services";
   function csPath(id) { return CS + "/" + encodeURIComponent(id); }
   DT.actions.addConsultService = function (name) {

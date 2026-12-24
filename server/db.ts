@@ -679,6 +679,42 @@ ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS request_key TEXT;
 ALTER TABLE patient_consults ADD COLUMN IF NOT EXISTS request_seq INTEGER;
 CREATE UNIQUE INDEX IF NOT EXISTS patient_consults_request_key_uniq ON patient_consults(organization_id, request_key, request_seq) WHERE request_key IS NOT NULL;
 
+-- Critical lab / radiology results (services/critical-results.ts). The value
+-- and note are PHI: read only through the audited detail endpoint, never in an
+-- alert. The realert/escalate columns drive the durable guaranteed-ack chase.
+CREATE TABLE IF NOT EXISTS critical_results (
+  id SERIAL PRIMARY KEY,
+  organization_id INTEGER NOT NULL REFERENCES organizations(id),
+  patient_id INTEGER REFERENCES patients(id),
+  mrn TEXT,
+  initials TEXT,
+  modality TEXT NOT NULL,
+  criticality TEXT NOT NULL DEFAULT 'critical',
+  test_name TEXT NOT NULL,
+  test_code TEXT,
+  abnormal_flag TEXT,
+  value TEXT,
+  unit TEXT,
+  reference_range TEXT,
+  note TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  responsible_user_id INTEGER REFERENCES users(id),
+  routing TEXT NOT NULL DEFAULT 'none',
+  cover_for_user_id INTEGER REFERENCES users(id),
+  acknowledged_by_user_id INTEGER REFERENCES users(id),
+  acknowledged_at TIMESTAMP,
+  realert_at TIMESTAMP,
+  escalate_at TIMESTAMP,
+  realerted_at TIMESTAMP,
+  escalated_at TIMESTAMP,
+  escalated_to_user_id INTEGER REFERENCES users(id),
+  source TEXT NOT NULL DEFAULT 'simulated',
+  control_id TEXT,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS critical_results_control_id_uniq ON critical_results(organization_id, control_id) WHERE control_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS critical_results_due_idx ON critical_results(status) WHERE status = 'pending';
+
 CREATE TABLE IF NOT EXISTS pending_registrations (
   id SERIAL PRIMARY KEY,
   organization_id INTEGER NOT NULL REFERENCES organizations(id),

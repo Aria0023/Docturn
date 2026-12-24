@@ -12,6 +12,7 @@ import {
   beds,
   broadcastAcknowledgments,
   careTeamMembers,
+  criticalResults,
   complianceAttestations,
   contactPageSettings,
   conversations,
@@ -119,6 +120,7 @@ import {
   type Organization,
   type OrgIntegrationCredential,
   type PatientConsult,
+  type CriticalResult,
   type PendingRegistration,
   type Patient,
   type RetainedComplianceRecord,
@@ -3725,6 +3727,122 @@ export class DatabaseStorage implements IStorage {
       .returning();
     return row;
   }
+  // ── critical results (services/critical-results.ts) ─────────────────────────
+  async createCriticalResult(
+    row: Pick<CriticalResult, "organizationId" | "modality" | "testName">
+      & Partial<Omit<CriticalResult, "id" | "createdAt">>,
+  ) {
+    const [created] = await this.db.insert(criticalResults).values(row).returning();
+    return created!;
+  }
+  async getCriticalResult(orgId: number, id: number) {
+    const [row] = await this.db
+      .select()
+      .from(criticalResults)
+      .where(and(eq(criticalResults.organizationId, orgId), eq(criticalResults.id, id)));
+    return row;
+  }
+  async findCriticalResultByControlId(orgId: number, controlId: string) {
+    const [row] = await this.db
+      .select()
+      .from(criticalResults)
+      .where(and(eq(criticalResults.organizationId, orgId), eq(criticalResults.controlId, controlId)))
+      .limit(1);
+    return row;
+  }
+  async updateCriticalResult(orgId: number, id: number, patch: Partial<CriticalResult>) {
+    const [row] = await this.db
+      .update(criticalResults)
+      .set(patch)
+      .where(and(eq(criticalResults.organizationId, orgId), eq(criticalResults.id, id)))
+      .returning();
+    return row;
+  }
+  /**
+   * Pending results with a chase step due, across every org (the sweep handles
+   * each inside its own organization). Mirrors listConsultsDue.
+   */
+  async listCriticalResultsDue(now: Date, limit: number) {
+    return this.db
+      .select()
+      .from(criticalResults)
+      .where(
+        and(
+          eq(criticalResults.status, "pending"),
+          or(
+            and(isNull(criticalResults.realertedAt), lte(criticalResults.realertAt, now)),
+            and(isNull(criticalResults.escalatedAt), lte(criticalResults.escalateAt, now)),
+          ),
+        ),
+      )
+      .orderBy(asc(criticalResults.createdAt))
+      .limit(limit);
+  }
+  /**
+   * Claim one chase step exactly once: stamps the step's time only if it is
+   * still unstamped and the result is still pending. Null = someone else
+   * (another instance, or an acknowledgement) got there first. This is what
+   * makes the chase fire ONCE and survive a restart (the claim lives in the DB).
+   */
+  async claimCriticalResultStep(orgId: number, id: number, step: "realert" | "escalate", at: Date) {
+    const col = step === "realert" ? criticalResults.realertedAt : criticalResults.escalatedAt;
+    const [row] = await this.db
+      .update(criticalResults)
+      .set(step === "realert" ? { realertedAt: at } : { escalatedAt: at })
+      .where(and(eq(criticalResults.organizationId, orgId), eq(criticalResults.id, id), eq(criticalResults.status, "pending"), isNull(col)))
+      .returning();
+    return row ?? null;
+  }
+  /** Acknowledge only if still pending (first ack wins); stops the chase. */
+  async acknowledgeCriticalResultRow(orgId: number, id: number, byUserId: number, at: Date) {
+    const [row] = await this.db
+      .update(criticalResults)
+      .set({ status: "acknowledged", acknowledgedByUserId: byUserId, acknowledgedAt: at, realertAt: null, escalateAt: null })
+      .where(and(eq(criticalResults.organizationId, orgId), eq(criticalResults.id, id), eq(criticalResults.status, "pending")))
+      .returning();
+    return row ?? null;
+  }
+  async setCriticalResultEscalatedTo(orgId: number, id: number, userId: number) {
+    await this.db
+      .update(criticalResults)
+      .set({ escalatedToUserId: userId })
+      .where(and(eq(criticalResults.organizationId, orgId), eq(criticalResults.id, id)));
+  }
+  /**
+   * Critical results in the given statuses with the minimum of the patient
+   * needed to recognise them (initials, room). The VALUE is NOT selected — it
+   * is read only through the audited detail endpoint.
+   */
+  async listCriticalResultsSummary(orgId: number, statuses: CriticalResult["status"][]) {
+    if (!statuses.length) return [];
+    return this.db
+      .select({
+        id: criticalResults.id,
+        patientId: criticalResults.patientId,
+        initials: criticalResults.initials,
+        roomNumber: patients.roomNumber,
+        modality: criticalResults.modality,
+        criticality: criticalResults.criticality,
+        testName: criticalResults.testName,
+        abnormalFlag: criticalResults.abnormalFlag,
+        status: criticalResults.status,
+        routing: criticalResults.routing,
+        responsibleUserId: criticalResults.responsibleUserId,
+        coverForUserId: criticalResults.coverForUserId,
+        escalatedToUserId: criticalResults.escalatedToUserId,
+        acknowledgedByUserId: criticalResults.acknowledgedByUserId,
+        acknowledgedAt: criticalResults.acknowledgedAt,
+        realertedAt: criticalResults.realertedAt,
+        escalatedAt: criticalResults.escalatedAt,
+        source: criticalResults.source,
+        createdAt: criticalResults.createdAt,
+      })
+      .from(criticalResults)
+      .leftJoin(patients, and(eq(patients.id, criticalResults.patientId), eq(patients.organizationId, criticalResults.organizationId)))
+      .where(and(eq(criticalResults.organizationId, orgId), inArray(criticalResults.status, statuses)))
+      .orderBy(desc(criticalResults.createdAt));
+  }
+
   /** All non-terminal assignments for the org's patients (board "responsible"). */
   async latestAssignmentByPatient(orgId: number) {
     const rows = await this.listAssignments(orgId); // already newest-first

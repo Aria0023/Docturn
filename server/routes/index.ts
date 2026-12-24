@@ -22,6 +22,7 @@ import { registerReportsRoutes } from "./reports.js";
 import { registerReportingRoutes } from "./reporting.js";
 import { registerCodeRoutes } from "./codes.js";
 import { registerAdtRoutes } from "./adt.js";
+import { registerResultsRoutes } from "./results.js";
 import { registerHandoffRoutes } from "./handoffs.js";
 import { registerDemoGateRoutes } from "../demo-gate.js";
 import { registerMfaRoutes } from "./mfa.js";
@@ -84,6 +85,7 @@ export function registerRoutes(app: Express) {
   registerReportingRoutes(app);
   registerCodeRoutes(app);
   registerAdtRoutes(app);
+  registerResultsRoutes(app);
   registerHandoffRoutes(app);
   registerDemoGateRoutes(app);
   registerOrgRoutes(app);

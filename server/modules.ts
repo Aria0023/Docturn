@@ -187,6 +187,10 @@ export const GATE_TABLE: readonly GateRule[] = [
   { path: /^\/api\/codes(\/|$)/, module: "codes.protocols" },
   { path: /^\/api\/handoffs(\/|$)/, module: "shift.handoffNotes" },
   { path: /^\/api\/ehr\/adt(\/|$)/, module: "ehr.adtFeed" },
+  // Critical-results alert routing (server/routes/results.ts). The sweep
+  // (services/critical-results.ts) checks the same switch per org itself, since
+  // this table cannot reach a background timer.
+  { path: /^\/api\/results\/critical(\/|$)/, module: "results.critical" },
   // ops.retention is also enforced in two places this table cannot express:
   // the hourly sweep (services/retention.ts) skips the org, and PATCH
   // /api/settings/org refuses a NEW messageRetentionDays window (after that
