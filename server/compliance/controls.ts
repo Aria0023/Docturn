@@ -289,6 +289,19 @@ export const CONTROLS: ControlDef[] = [
       "Add explicit last-login tracking to the users table for a first-class signal, and deactivate accounts on termination as part of access-review.",
   },
   {
+    id: "device-remote-wipe",
+    title: "Lost / stolen device can be remotely signed out and wiped",
+    description:
+      "Device & media controls for a lost or stolen phone. An administrator (a director within their hospital; the operator through the people.support capability) can remotely sign out EVERY session of a named person AND delete every push/device token, so no further alert or cached-content wake reaches the device and re-authentication (two-step where the org requires it) is forced on next sign-in. A person can also see and end their own devices. This capability is baseline — not behind an enterprise module. The check reports the live, revocable inventory it measures for this organization (registered push devices); the mechanism is the same durable session revocation that deactivation uses. A database read failure is reported as unknown, never as a pass.",
+    category: "Access control",
+    hipaa: ["45 CFR §164.310(d)(1)", "45 CFR §164.308(a)(3)(ii)(C)"],
+    soc2: ["CC6.1"],
+    kind: "auto",
+    severity: "medium",
+    remediation:
+      "No configuration needed — the capability is built in. Use People → a person → Sign out / wipe this user's devices for a lost phone; people manage their own at Settings → My devices.",
+  },
+  {
     id: "attachment-storage",
     title: "Attachment storage suitable for ePHI",
     description:

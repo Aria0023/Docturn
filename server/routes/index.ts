@@ -44,6 +44,7 @@ import { registerThemeRoutes } from "./themes.js";
 import { registerScimRoutes } from "../scim/users.js";
 import { registerScimTokenRoutes } from "./scim-tokens.js";
 import { registerSessionPolicyRoutes } from "./session-policy.js";
+import { registerDeviceRoutes } from "./devices.js";
 import { registerSettingsRoutes } from "./settings.js";
 import { registerShiftRoutes } from "./shift.js";
 import { registerSmsRoutes } from "./sms.js";
@@ -90,6 +91,7 @@ export function registerRoutes(app: Express) {
   registerConsultServiceRoutes(app);
   registerSettingsRoutes(app);
   registerSessionPolicyRoutes(app);
+  registerDeviceRoutes(app);
   registerScimTokenRoutes(app);
   registerSsoRoutes(app);
   // SCIM 2.0 at /scim/v2 (E2.2): outside /api, authenticated by a per-org

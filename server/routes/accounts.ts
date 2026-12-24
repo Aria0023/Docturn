@@ -289,6 +289,40 @@ export function registerAccountRoutes(app: Express) {
     res.json({ ok: true, id: target.id, sessionsEnded: ended });
   });
 
+  /**
+   * Remote device wipe / lock for a LOST or STOLEN phone (enterprise-IT table
+   * stakes; the same baseline TigerConnect / PerfectServe offer). Two things at
+   * once, so nothing more reaches the device:
+   *   • REUSE the sign-out-everywhere path (not a fork) with reason
+   *     "remote_wipe" — every session of the person is revoked durably
+   *     (users.sessions_revoked_at) and its live sockets close now, forcing
+   *     re-authentication (and two-step where the org requires it) on the next
+   *     sign-in on any device;
+   *   • DELETE every push/device token of the person — no further content-free
+   *     alert, and no cached-content wake, reaches the lost device.
+   * Baseline (NOT behind the enterprise.sessionPolicy module): losing a phone
+   * is not an upsell. Who may act on whom is `reachableTarget` (a director only
+   * within their hospital; the operator through the operatorGate people.support
+   * capability). High-risk, ids-only audit.
+   */
+  app.post("/api/accounts/:id/devices/wipe", requireAuth, requireRole(...MANAGE_ROLES), async (req, res) => {
+    const me = currentUser(req);
+    const target = await reachableTarget(req, res);
+    if (!target) return;
+    const sessionsEnded = await signOutEverywhere(target, { reason: "remote_wipe" });
+    const pushDevicesRemoved = await storage().deleteUserDeviceTokens(target.id);
+    await appendAudit({
+      organizationId: target.organizationId,
+      userId: me.id,
+      action: "account.devices_wiped",
+      resourceType: "user",
+      resourceId: target.id,
+      details: { username: target.username, role: target.role, sessionsEnded, pushDevicesRemoved },
+      riskLevel: "high",
+    });
+    res.json({ ok: true, id: target.id, sessionsEnded, pushDevicesRemoved });
+  });
+
   // Administrative password reset: mints a one-time credential, forces a
   // change on first use, and hands it back ONCE in this response. Nothing is
   // emailed or logged; the administrator relays it out-of-band. Every live

@@ -525,6 +525,58 @@ function QuickResponses() {
   );
 }
 
+/**
+ * Settings → My devices. The person's own live sessions and registered alert
+ * (push) devices, from the server, with self-service sign-out of one device or
+ * of every OTHER device. A lost phone a person cannot reach themselves is an
+ * administrator's remote wipe (People view); this is the half they run
+ * themselves. No precise location is shown — we do not record it; a session is
+ * labelled by platform/browser and when it was last active.
+ */
+function MyDevicesCard() {
+  const st = useStore();
+  const a = useActions();
+  const d = st.myDevices || null;
+  const [busy, setBusy] = React.useState("");
+  React.useEffect(() => { if (a.loadMyDevices) a.loadMyDevices(); }, []);
+  const fmt = (v) => { try { return v ? new Date(v).toLocaleString() : "—"; } catch (e) { return "—"; } };
+  const deviceIcon = (p) => (p === "iPhone" || p === "iPad" || p === "Android" ? "smartphone" : "monitor");
+  const signOutOne = (sidHash, current) => {
+    if (busy) return;
+    if (current && !window.confirm("Sign out THIS device? You'll need to sign in again here.")) return;
+    setBusy(sidHash);
+    Promise.resolve(a.signOutDevice && a.signOutDevice(sidHash)).finally(() => setBusy(""));
+  };
+  const signOutAll = () => {
+    if (busy) return;
+    if (!window.confirm("Sign out of every other device? This device stays signed in; anything else signed in as you ends now.")) return;
+    setBusy("all");
+    Promise.resolve(a.signOutOtherDevices && a.signOutOtherDevices()).finally(() => setBusy(""));
+  };
+  return (
+    <SettingsGroup title="My devices">
+      {!d && <SettingsRow icon="loader" title="Reading your devices from the server…" rowProps={{ "data-my-devices": "loading" }} />}
+      {d && (d.sessions || []).map((s) => (
+        <SettingsRow key={s.sidHash} icon={deviceIcon(s.platform)} wrapSub
+          rowProps={{ "data-device-session": s.current ? "current" : "other" }}
+          title={s.label + (s.current ? " · this device" : "")}
+          sub={"Last active " + fmt(s.lastSeenAt)}
+          right={<ShiftBtn data-device-signout={s.current ? "current" : "other"} disabled={busy === s.sidHash} onClick={() => signOutOne(s.sidHash, s.current)}>{busy === s.sidHash ? "…" : "Sign out"}</ShiftBtn>} />
+      ))}
+      {d && (d.pushDevices || []).map((p) => (
+        <SettingsRow key={"push-" + p.id} icon="bell" wrapSub rowProps={{ "data-device-push": p.id }}
+          title={"Alerts · " + p.platform}
+          sub={"Registered " + fmt(p.createdAt) + (p.lastFailureAt ? " · last alert didn't get through" : "")} />
+      ))}
+      {d && (d.sessions || []).length > 1 && (
+        <SettingsRow icon="log-out" title="Sign out all other devices" wrapSub rowProps={{ "data-device-signout-all": "" }}
+          sub="Ends every other session; this device stays signed in."
+          right={<ShiftBtn data-device-signout-all-btn disabled={busy === "all"} onClick={signOutAll}>{busy === "all" ? "Signing out…" : "Sign out"}</ShiftBtn>} />
+      )}
+    </SettingsGroup>
+  );
+}
+
 function AccountSettings({ onLock }) {
   const st = useStore();
   const a = useActions();
@@ -747,6 +799,10 @@ function AccountSettings({ onLock }) {
             right={<ShiftBtn data-soe-action disabled={soeBusy} onClick={signOutEverywhere}>{soeBusy ? "Signing out…" : "Sign out"}</ShiftBtn>} />
         )}
       </SettingsGroup>
+      {/* My devices — the person's own sessions + alert devices, with
+          self-service sign-out. Baseline for everyone; the lost-phone wipe a
+          person can't run themselves is the administrator's (People view). */}
+      <MyDevicesCard />
       {/* Session policy — the organization's, a director's to set. Every
           control sends ONE request and shows the server's answer. */}
       {policyOn && isDirector && role === "director" && <SessionPolicyCard policy={sessionPolicy} saving={!!st.sessionPolicySaving} />}

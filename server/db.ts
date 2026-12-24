@@ -1021,6 +1021,9 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS user_sessions_sid_uniq ON user_sessions(sid_hash);
 CREATE INDEX IF NOT EXISTS user_sessions_user_idx ON user_sessions(user_id);
+-- The browser/app a session was opened from, for the "My devices" label. Kept
+-- server-side only; never returned raw to a client (a coarse label is derived).
+ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS user_agent TEXT;
 
 -- Per-org session policy (NULL = platform default).
 CREATE TABLE IF NOT EXISTS org_session_policy (

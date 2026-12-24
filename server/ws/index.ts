@@ -69,11 +69,28 @@ const REVOCATION_CLOSE_REASON: Record<string, string> = {
   session_evicted: "session_evicted",
   session_expired: "session_expired",
   sign_out_everywhere: "signed_out_everywhere",
+  // A lost/stolen device wiped by an administrator — distinct from the person's
+  // own "sign out everywhere" so the sign-in screen can say it was remote.
+  remote_wipe: "remote_wipe",
   organization_suspended: "organization_suspended",
   // The account was deactivated / removed — not a password change (finding 97).
   account_deactivated: "account_removed",
   // This one browser session signed out (another tab of it is told so).
   signed_out: "signed_out",
+};
+
+/**
+ * The close reason per SessionEndReason (session-policy decision at the socket
+ * upgrade / re-check). The web client turns each into its own sentence on the
+ * sign-in screen (webapp/api-bridge.js SIGNED_OUT_BECAUSE).
+ */
+const SESSION_END_CLOSE: Record<SessionEndReason, string> = {
+  idle_timeout: "session_expired",
+  absolute_timeout: "session_expired",
+  max_concurrent: "session_evicted",
+  sign_out_everywhere: "signed_out_everywhere",
+  signed_out: "signed_out",
+  remote_wipe: "remote_wipe",
 };
 
 /** RFC 6455 "Service Restart": the server is going away; reconnect later. */
@@ -238,7 +255,7 @@ export class WsHub implements WsFanout {
     // E2 session policy: refused WITH its reason, so the client can say
     // "you were signed out because you signed in somewhere else".
     if ("ended" in session) {
-      ws.close(1008, session.ended === "max_concurrent" ? "session_evicted" : "session_expired");
+      ws.close(1008, SESSION_END_CLOSE[session.ended] ?? "session_expired");
       return;
     }
     // The socket may have closed while the session was being read: adding it
@@ -533,11 +550,13 @@ export class WsHub implements WsFanout {
           // E2 session policy: a session the HTTP gate would end (evicted by
           // the org's maximum-concurrent rule, or past its absolute maximum)
           // gets no socket either — and is told which it was.
+          const ua = (req as { headers?: Record<string, unknown> }).headers?.["user-agent"];
           const decision = await applySessionPolicy({
             user,
             sid: r.sessionID ?? null,
             issuedAt: principal?.iat ?? null,
             borrowed: imp.state === "ok",
+            userAgent: typeof ua === "string" ? ua.slice(0, 512) : null,
             ...(recheck ? { touch: false } : {}),
           });
           if (decision.endedBecause) return resolve({ ended: decision.endedBecause });
@@ -672,7 +691,7 @@ export class WsHub implements WsFanout {
         if (!this.meta.has(ws) || ws.readyState !== WebSocket.OPEN) continue;
         if (now === "locked") ws.close(APP_LOCK_CLOSE_CODE, "session_locked");
         else if (!now) ws.close(1008, "unauthorized");
-        else if ("ended" in now) ws.close(1008, now.ended === "max_concurrent" ? "session_evicted" : "session_expired");
+        else if ("ended" in now) ws.close(1008, SESSION_END_CLOSE[now.ended] ?? "session_expired");
         else if (now.userId !== m.userId) ws.close(1008, "unauthorized");
       } catch {
         /* could not check (a database blip): the socket stays, checked again next time */

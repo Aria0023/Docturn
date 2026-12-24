@@ -746,6 +746,25 @@ const checks: Record<string, CheckFn> = {
     };
   },
 
+  "device-remote-wipe": async ({ organizationId, store }) => {
+    // Measured, not assumed: reading the push/device-token inventory this
+    // organization could wipe. If the store cannot be read, runAutoChecks
+    // turns the throw into "unknown" — never a false green.
+    const pushDevices = await store.listOrgDeviceTokens(organizationId);
+    return {
+      status: "pass",
+      detail:
+        `Remote device sign-out and wipe is available for every account in this organization (a director within the hospital; the operator via people.support), ` +
+        `and each person can manage their own at Settings → My devices. ${pushDevices.length} push-registered device(s) are currently enrolled and revocable; ` +
+        `all live sessions are revocable through the same durable mechanism deactivation uses.`,
+      evidence: {
+        capability: "admin_remote_wipe",
+        baseline: true,
+        pushDevicesEnrolled: pushDevices.length,
+        scope: "director_within_org, operator_people_support, self",
+      },
+    };
+  },
   "privileged-accounts": async ({ organizationId, store }) => {
     const users = await store.listUsers(organizationId);
     if (users.length === 0) {

@@ -333,6 +333,15 @@ function PeopleManager({ domainRoles }) {
                           <PeopleAction title={"Sign " + u.name + " out of every device"} icon="log-out" label="Sign out everywhere"
                             onClick={() => { if (window.confirm("Sign " + u.name + " out of every device? Their sessions end now. Their account still works — they can sign in again.")) a.signOutUserEverywhere(u.id, u.name); }} />
                         )}
+                        {/* Lost / stolen device (baseline — not behind the session
+                            policy module): end every session AND remove every push/
+                            device token, so no further alert or cached content
+                            reaches the device. The account still works; they sign
+                            in again (and re-do two-step where required). */}
+                        {!u.disabled && a.wipeUserDevices && (
+                          <PeopleAction title={"Remote-wipe " + u.name + "'s devices (lost or stolen phone)"} icon="trash-2" label="Wipe devices" tone="danger"
+                            onClick={() => { if (window.confirm("Remote-wipe " + u.name + "'s devices?\n\nEvery session ends now and every alert/push device is removed, so nothing more reaches a lost or stolen phone. Their account still works — they must sign in again (and set up two-step if your hospital requires it).")) a.wipeUserDevices(u.id, u.name); }} />
+                        )}
                         {u.disabled
                           ? <PeopleAction title={"Restore access for " + u.name} icon="user-check" label="Restore access" tone="good" onClick={() => a.reactivateUser(u.id)} />
                           : <PeopleAction title={"Remove access for " + u.name} icon="user-x" label="Remove access" tone="danger"

@@ -55,7 +55,7 @@ const RULES: readonly Rule[] = [
   { methods: READ, path: /^\/api\/dev\/(users|people)(\/|$)/, cap: "people.read" },
   { methods: READ, path: /^\/api\/accounts$/, cap: "people.read" },
   { methods: WRITE, path: /^\/api\/dev\/users(\/|$)/, cap: "people.write" },
-  { methods: WRITE, path: /^\/api\/accounts\/[^/]+\/(reset-password|reset-mfa|sessions\/revoke-all)$/, cap: "people.support" },
+  { methods: WRITE, path: /^\/api\/accounts\/[^/]+\/(reset-password|reset-mfa|sessions\/revoke-all|devices\/wipe)$/, cap: "people.support" },
   { methods: WRITE, path: /^\/api\/accounts(\/|$)/, cap: "people.write" },
   { methods: ["POST"], path: /^\/api\/dev\/(impersonate|manage-org)$/, cap: "viewAs" },
   // ── billing (the console's and the hospital-facing routes alike) ──
