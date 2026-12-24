@@ -304,7 +304,7 @@ const ROLE_META = {
   er_doctor:   { title: "Patient intake", subtitle: "Admit a patient and route to a hospitalist" },
   er_director: { title: "ER operations", subtitle: "Intake throughput, ER staffing and routing performance" },
   director:    { title: "Hospital overview", subtitle: "Hospitalist providers, rotation and reassignment" },
-  staff:       { title: "Admissions tracker", subtitle: "Who has been asked to take each patient, and who has accepted" },
+  staff:       { title: "Home", subtitle: "Your messages, STATs and broadcasts to acknowledge, who's on call, and the admissions you're tracking" },
   developer:   { title: "Home", subtitle: "Your hospitals, people and money at a glance" },
 };
 
@@ -329,10 +329,11 @@ const NAV = {
     { id: "account",   label: "Settings", icon: "settings" },
   ],
   staff: [
-    { id: "dashboard", label: "Admissions", icon: "clipboard-check" },
+    { id: "dashboard", label: "Home", icon: "clipboard-check" },
     { id: "codes",     label: "Codes", icon: "siren" },
     { id: "reports",   label: "Reports", icon: "table-2" },
     { id: "oncall",    label: "On call", icon: "phone-call" },
+    { id: "broadcasts", label: "Broadcasts", icon: "megaphone" },
     { id: "messages",  label: "Messages",  icon: "message-square", badge: 2 },
     { id: "directory", label: "Directory", icon: "contact" },
     { id: "compliance", label: "My audit trail", icon: "shield-check" },
@@ -1004,7 +1005,7 @@ function App() {
   else if (nav === "settings" && role === "developer") screen = <OrgConfig scope={st.selectedOrg} org={(st.orgs || []).find((o) => o.code === st.selectedOrg)} />;
   else if (nav === "settings") screen = <OrgSettings />;
   else if (role === "hospitalist") screen = <HospitalistDashboard pending={st.pending} myAdmissions={st.myAdmissions} myProvider={st.myProvider} onAccept={a.accept} onDecline={a.decline} onMessagePatient={a.openPatientThread} providers={st.providers} meName={st.me && st.me.name} rotationMode={st.settings && st.settings.rotationMode} onOpenHistory={() => a.setNav("history")} onConsult={a.requestConsult} onConsultRespond={a.respondConsult} consultServices={consultServiceNames} />;
-  else if (role === "staff") screen = <StaffDashboard board={st.board} boardLoaded={st.boardLoaded} boardError={st.boardError} onMessage={message} myUserId={st.me && st.me.id} />;
+  else if (role === "staff") screen = <StaffDashboard board={st.board} boardLoaded={st.boardLoaded} boardError={st.boardError} onMessage={message} myUserId={st.me && st.me.id} conversations={st.conversations} broadcasts={st.broadcasts} onNav={a.setNav} />;
   else if (role === "er_doctor") screen = <CustomizableDashboard role="er_doctor" widgets={[
     { id: "mymetrics", label: "My metrics", icon: "activity", node: <ErMyMetricsPanel sent={st.sent} meName={st.me && st.me.name} report={st.erReport} reportError={st.erReportError} /> },
     { id: "intake", label: "Patient intake & routing", icon: "clipboard-plus", node: <IntakeRoutingPanel providers={sortedProviders} onSend={a.sendAssignment} consultConfig={consultConfig} midlevels={midlevels} services={consultServiceNames} hiddenServices={st.consultHidden} onToggleService={a.toggleConsultHidden} /> },

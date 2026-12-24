@@ -1594,6 +1594,60 @@ export function registerMessagingRoutes(app: Express) {
     res.status(201).json(convo);
   });
 
+  // Add a care-team member to an existing patient thread (PACKAGE 1 — nurses).
+  // The patient thread is auto-membered with the CLINICAL care team (attending,
+  // routing ER physician, accepted consultants). This is the explicit, audited
+  // way to add someone the auto-rule does not cover — a charge nurse or floor
+  // nurse caring for the patient — so they RECEIVE and can ACK the thread's
+  // STATs and become a legitimate member of the patient's care team
+  // (oncall.patientCareTeam reads the thread's participants). It never offers an
+  // admission to accept: that is the care-team admission UNIT (careteam.ts), a
+  // separate mechanism a nurse is never part of.
+  //
+  // ACCESS: only a CURRENT participant of the thread (who already holds its PHI)
+  // or an oversight role may add; a non-participant non-oversight caller gets
+  // the same 404 as a missing thread (no existence oracle). The added account
+  // must be active and in this org, and is never the platform operator. Adding
+  // is a PHI grant, so every addition is audited exactly like the join above.
+  app.post("/api/messaging/patient-thread/:id/members", requireAuth, async (req, res) => {
+    const me = currentUser(req);
+    const id = parseId(req.params.id);
+    const parsed = groupMemberSchema.safeParse(req.body);
+    if (id == null) return res.status(404).json({ error: "not_found" });
+    if (!parsed.success) return res.status(400).json({ error: "validation_error" });
+    const convo = await storage().getConversation(me.organizationId, id);
+    // Patient threads only (a plain group uses the group-member routes above).
+    if (!convo || convo.patientId == null) return res.status(404).json({ error: "not_found" });
+    const onThread = convo.participantIds.includes(me.id);
+    const oversight = PATIENT_THREAD_OVERSIGHT_ROLES.has(me.role);
+    if (!onThread && !oversight) return res.status(404).json({ error: "not_found" });
+    const u = await storage().getUser(me.organizationId, parsed.data.userId);
+    if (!u) return res.status(400).json({ error: "participant_not_in_org" });
+    if (u.disabledAt) return res.status(409).json({ error: "user_deactivated", userId: u.id });
+    // The platform operator never joins a tenant's patient thread.
+    if (u.role === "developer") return res.status(403).json({ error: "forbidden" });
+    if (convo.participantIds.includes(u.id)) {
+      return res.status(200).json({ conversationId: id, participantIds: convo.participantIds });
+    }
+    if (convo.participantIds.length >= GROUP_MEMBERS_MAX) return res.status(400).json({ error: "too_many_members" });
+    await storage().addConversationParticipant(me.organizationId, id, u.id);
+    const fresh = await storage().getConversation(me.organizationId, id);
+    await appendAudit({
+      organizationId: me.organizationId,
+      userId: me.id,
+      action: "message.patient_thread_joined",
+      resourceType: "conversation",
+      resourceId: id,
+      details: { patientId: convo.patientId, conversationId: id, addedUserId: u.id },
+      riskLevel: "medium",
+    });
+    notificationDeps().ws.sendToUsers(fresh?.participantIds ?? [], {
+      type: "CONVERSATION_MEMBERS_CHANGED",
+      conversationId: id,
+    });
+    res.status(201).json({ conversationId: id, participantIds: fresh?.participantIds ?? [] });
+  });
+
   app.get(
     "/api/messaging/conversations/:id/messages",
     requireAuth,
