@@ -1,0 +1,17 @@
+GSAP 3.13.0 (gsap.min.js, ScrollTrigger.min.js)
+https://gsap.com
+
+Copyright 2025, GreenSock. All rights reserved.
+Subject to the terms at https://gsap.com/standard-license or for Club GSAP
+members, the agreement issued with that membership.
+Author: Jack Doyle, jack@greensock.com
+
+The npm package (gsap@3.13.0) ships no licence file of its own. Its
+package.json states the licence as:
+
+  Standard 'no charge' license: https://gsap.com/standard-license. Club GSAP
+  members get more: https://gsap.com/licensing/. Why GreenSock doesn't employ
+  an MIT license: https://gsap.com/why-license/
+
+The full terms are the ones published at https://gsap.com/standard-license.
+They are not reproduced here; read them at that address.

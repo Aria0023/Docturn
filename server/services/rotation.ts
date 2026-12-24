@@ -10,6 +10,13 @@ export interface SelectOptions {
    * provider. Falls back to including them if they're the only option.
    */
   excludeHospitalistId?: number;
+  /**
+   * Everyone already asked about THIS request (declined or timed out). They
+   * are all skipped while anybody else is eligible, so a patient does not
+   * bounce between the same two providers; once the pool is exhausted the
+   * request goes round again (still skipping `excludeHospitalistId` first).
+   */
+  excludeHospitalistIds?: number[];
 }
 
 /**
@@ -18,9 +25,18 @@ export interface SelectOptions {
  * from another tenant because every read is org-scoped through `storage`.
  *
  * Algorithm (see 05_WORKFLOWS.md §2):
- *   eligible = working providers in org whose shift_type ∈ org.roundRobinShiftTypes,
- *              specialty matches if required, and census < cap.
- *   if none → cap relief: raise every working provider's cap by 1, recompute.
+ *   pool     = working, in-rotation providers in org whose shift_type ∈
+ *              org.roundRobinShiftTypes (the ROUTABLE pool — nothing below
+ *              ever looks outside it).
+ *   eligible = pool members whose census + requests waiting on them < cap,
+ *              specialty matching if required,
+ *              minus the excluded (just-declined / just-expired) provider.
+ *   if none and a specialty was asked → drop the specialty preference.
+ *   if none and someone was excluded → re-offer them (a single-provider org
+ *              must still route) — WITHOUT touching anybody's cap.
+ *   if still none → nobody (null). A cap is the director's decision and is
+ *              NEVER raised here: the caller keeps the patient waiting and
+ *              alerts the directors (services/assignments.ts).
  *   sort by (census ASC, rotationOrder ASC); pick[0]; advance rotation_index.
  *
  * `sequential` mode cycles by rotation_index instead of census.
@@ -33,78 +49,191 @@ export async function selectNext(
   const org = await storage.getOrganization(orgId);
   if (!org) return null;
 
-  let eligible = await computeEligible(storage, org, opts, true);
-
-  // Specialty is a PREFERENCE, not a hard gate: hospitalists are generalists, so
-  // if no provider of the requested specialty is free, fall back to the full
-  // working pool rather than failing to route. (A dedicated-specialty group can
-  // still be honored when such providers exist and have capacity.)
-  const general = { ...opts, specialty: undefined };
-  if (eligible.length === 0 && opts.specialty) {
-    eligible = await computeEligible(storage, org, general, true);
-  }
-
-  if (eligible.length === 0) {
-    // Cap relief: let the queue drain by raising every working provider's cap.
-    const working = await storage.listWorkingHospitalists(orgId);
-    for (const h of working) {
-      await storage.updateHospitalist(orgId, h.id, {
-        patientCap: h.patientCap + 1,
-      });
-    }
-    eligible = await computeEligible(storage, org, general, true);
-  }
-
-  // Last resort: if excluding the previous provider left nobody, re-offer to
-  // them (a single-provider org must still route).
-  if (eligible.length === 0 && opts.excludeHospitalistId) {
-    eligible = await computeEligible(storage, org, general, false);
-  }
-
+  const pool = await routablePool(storage, org);
+  // Requests already WAITING on a provider count toward their cap, exactly
+  // like accepted patients: a burst cannot pile more on one doctor than the
+  // director allowed before anyone has answered.
+  const pending = await storage.pendingCountsByHospitalist(orgId);
+  const eligible = eligibleFor(pool, opts, pending);
   if (eligible.length === 0) return null;
 
-  let pick: Hospitalist;
+  // "Lowest census" counts the requests already WAITING on each provider, so
+  // a burst of admissions spreads out instead of all landing on one person
+  // before anyone has accepted. The preview below uses the same rule.
+  const pick = rankEligible(eligible, org, pending)[0]!;
+
+  // Advance the cursor so rotation stays fair over time.
+  await storage.advanceRotationIndex(orgId);
+
+  return pick;
+}
+
+/** What the next round-robin pick looks like, computed without side effects. */
+export interface RotationPreview {
+  mode: Organization["rotationMode"];
+  /** org.roundRobinShiftTypes — the only shifts rotation ever draws from. */
+  shiftTypes: string[];
+  /**
+   * True when hospitalists ARE on a round-robin shift but every one of them is
+   * at their cap: the next round-robin admission waits and the directors are
+   * alerted. (False with next: null = nobody is on a round-robin shift.)
+   */
+  allAtCap: boolean;
+  /** Who the next round-robin patient goes to; null → the create answers no_provider. */
+  next: Hospitalist | null;
+  /** The eligible set in pick order (next first). Never contains an off-shift or at-cap provider. */
+  order: Hospitalist[];
+}
+
+/**
+ * Read-only preview of the next round-robin pick, WITHOUT any side effects
+ * (no cursor advance, no writes). Built from the very planner
+ * selectNext uses (`eligibleFor` + `rankEligible`), so the preview and the
+ * live pick cannot disagree: same routable pool (working AND shift ∈
+ * org.roundRobinShiftTypes), same census < cap test, same specialty
+ * preference when one is given, same ordering (and the same modulus in
+ * sequential mode). Nobody routable, or everybody at cap → next: null,
+ * exactly like selectNext.
+ *
+ * Org-scoped through `storage`, so it can never surface a provider from another
+ * tenant.
+ */
+export async function previewRotation(
+  storage: IStorage,
+  orgId: number,
+  opts: Pick<SelectOptions, "specialty"> = {},
+): Promise<RotationPreview | null> {
+  const org = await storage.getOrganization(orgId);
+  if (!org) return null;
+  const pool = await routablePool(storage, org);
+  const pending = await storage.pendingCountsByHospitalist(orgId);
+  const order = rankEligible(eligibleFor(pool, { specialty: opts.specialty }, pending), org, pending);
+  return {
+    mode: org.rotationMode,
+    shiftTypes: routableShiftTypes(org),
+    allAtCap: pool.length > 0 && order.length === 0,
+    next: order[0] ?? null,
+    order,
+  };
+}
+
+/**
+ * Who is "up next" with no patient context — the on-call board's "Next up"
+ * row and the messaging "Next hospitalist" target. See previewRotation.
+ */
+export async function previewNext(
+  storage: IStorage,
+  orgId: number,
+): Promise<Hospitalist | null> {
+  return (await previewRotation(storage, orgId))?.next ?? null;
+}
+
+/** The shift types rotation draws from for this org. */
+export function routableShiftTypes(org: Pick<Organization, "roundRobinShiftTypes">): string[] {
+  return org.roundRobinShiftTypes ?? ["day", "night"];
+}
+
+/** Calendar day (UTC) for the active-time-off lookup. */
+function rotationDayStr(d = new Date()): string {
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * The routable pool: working providers whose shift is in the org's round-robin
+ * set and whom the director has not taken off rotation (inRotation). Shared by
+ * selection and preview so the two can never drift. A provider on APPROVED
+ * time-off whose window contains today is out of rotation while it lasts
+ * (schedule self-service), exactly as if they were off shift.
+ */
+async function routablePool(storage: IStorage, org: Organization): Promise<Hospitalist[]> {
+  const working = await storage.listWorkingHospitalists(org.id);
+  const allowed = routableShiftTypes(org);
+  const off = await storage.activeTimeOffUserIds(org.id, rotationDayStr());
+  // A consultant is never in the admission rotation, whatever else is set.
+  return working.filter(
+    (h) => allowed.includes(h.shiftType) && h.inRotation !== false && !h.consultantOnly && !off.has(h.userId),
+  );
+}
+
+/**
+ * The routable pool for an org, resolved from its id — the schedule
+ * self-service coverage check reuses it to decide whether approving a
+ * time-off would leave a round-robin shift with nobody.
+ */
+export async function routableProviders(storage: IStorage, orgId: number): Promise<Hospitalist[]> {
+  const org = await storage.getOrganization(orgId);
+  if (!org) return [];
+  return routablePool(storage, org);
+}
+
+/** Requests waiting on each provider: hospitalistId → count. */
+type PendingCounts = Map<number, number>;
+
+/** Eligibility within an already-routable pool: exclusion, specialty, census + waiting < cap. */
+function eligibleFrom(
+  pool: Hospitalist[],
+  opts: SelectOptions,
+  applyExclude: boolean,
+  pending: PendingCounts = new Map(),
+): Hospitalist[] {
+  return pool.filter((h) => {
+    if (applyExclude && opts.excludeHospitalistId === h.id) return false;
+    if (applyExclude && opts.excludeHospitalistIds && opts.excludeHospitalistIds.includes(h.id)) return false;
+    if (opts.specialty && h.specialty && opts.specialty !== h.specialty) {
+      // specialty is a soft filter: only exclude when both are set and differ
+      return false;
+    }
+    if (h.currentPatientCount + (pending.get(h.id) ?? 0) >= h.patientCap) return false;
+    return true;
+  });
+}
+
+/**
+ * Eligibility, in selectNext's order of fallbacks:
+ *   1. census < cap, specialty preference, minus the excluded provider;
+ *   2. no candidate and a specialty was asked → drop the specialty preference;
+ *   3. still none and someone was excluded → re-offer them (a single-provider
+ *      org must still route).
+ */
+function eligibleFor(pool: Hospitalist[], opts: SelectOptions, pending: PendingCounts = new Map()): Hospitalist[] {
+  let eligible = eligibleFrom(pool, opts, true, pending);
+  // Specialty is a PREFERENCE, not a hard gate: hospitalists are generalists, so
+  // if no provider of the requested specialty is free, fall back to the full
+  // routable pool rather than failing to route.
+  const general = { ...opts, specialty: undefined };
+  if (eligible.length === 0 && opts.specialty) {
+    eligible = eligibleFrom(pool, general, true, pending);
+  }
+  // When the only reason nobody is eligible is that we excluded the previous
+  // provider, offer the patient to them again.
+  // Everybody has been asked once: go round again, still skipping whoever
+  // was asked LAST when there is anyone else.
+  if (eligible.length === 0 && opts.excludeHospitalistIds && opts.excludeHospitalistIds.length) {
+    eligible = eligibleFrom(pool, { ...general, excludeHospitalistIds: undefined }, true, pending);
+  }
+  if (eligible.length === 0 && (opts.excludeHospitalistId || (opts.excludeHospitalistIds && opts.excludeHospitalistIds.length))) {
+    eligible = eligibleFrom(pool, general, false, pending);
+  }
+  return eligible;
+}
+
+/** The ordering rule, identical for the live pick and the preview (pick = [0]). */
+function rankEligible(eligible: Hospitalist[], org: Organization, pending: Map<number, number> = new Map()): Hospitalist[] {
+  // Load = accepted census + requests still waiting on this provider.
+  const load = (h: Hospitalist) => h.currentPatientCount + (pending.get(h.id) ?? 0);
   if (org.rotationMode === "sequential") {
     // Cycle deterministically through the eligible set by the persisted cursor.
     const ordered = [...eligible].sort(
       (a, b) => a.rotationOrder - b.rotationOrder || a.id - b.id,
     );
-    const idx = org.rotationIndex % ordered.length;
-    pick = ordered[idx]!;
-  } else {
-    const ordered = [...eligible].sort(
-      (a, b) =>
-        a.currentPatientCount - b.currentPatientCount ||
-        a.rotationOrder - b.rotationOrder ||
-        a.id - b.id,
-    );
-    pick = ordered[0]!;
+    if (ordered.length === 0) return ordered;
+    const start = org.rotationIndex % ordered.length;
+    return [...ordered.slice(start), ...ordered.slice(0, start)];
   }
-
-  // Advance the cursor so rotation stays fair over time.
-  await storage.updateOrganization(orgId, {
-    rotationIndex: org.rotationIndex + 1,
-  });
-
-  return pick;
-}
-
-async function computeEligible(
-  storage: IStorage,
-  org: Organization,
-  opts: SelectOptions,
-  applyExclude: boolean,
-): Promise<Hospitalist[]> {
-  const working = await storage.listWorkingHospitalists(org.id);
-  const allowedShifts = org.roundRobinShiftTypes ?? ["day", "night"];
-  return working.filter((h) => {
-    if (applyExclude && opts.excludeHospitalistId === h.id) return false;
-    if (!allowedShifts.includes(h.shiftType)) return false;
-    if (opts.specialty && h.specialty && opts.specialty !== h.specialty) {
-      // specialty is a soft filter: only exclude when both are set and differ
-      return false;
-    }
-    if (h.currentPatientCount >= h.patientCap) return false;
-    return true;
-  });
+  return [...eligible].sort(
+    (a, b) =>
+      load(a) - load(b) ||
+      a.rotationOrder - b.rotationOrder ||
+      a.id - b.id,
+  );
 }
