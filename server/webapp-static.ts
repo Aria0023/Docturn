@@ -540,7 +540,9 @@ export function mountWebapp(app: Express, dir: string, opts: WebappOptions = {})
      by anyone, so they are not served: 404, exactly like a file that is not
      there. Without a build (local development) they ARE the app. */
   if (manifest) {
-    const SOURCE_ONLY = /^\/(?:[^/]+\.jsx|store\.js|api-bridge(?:-features)?\.js)$/i;
+    // Also not served: the build's own inventory (every source file's name)
+    // and the in-browser compiler, which a built app never loads.
+    const SOURCE_ONLY = /^\/(?:[^/]+\.jsx|store\.js|api-bridge(?:-features)?\.js|dist\/build-manifest\.json|assets\/vendor\/babel\.min\.js)$/i;
     app.use((req: Request, res: Response, next: NextFunction) => {
       if ((req.method === "GET" || req.method === "HEAD") && SOURCE_ONLY.test(req.path.replace(/\/+$/, ""))) {
         res.setHeader("Cache-Control", "no-store");
