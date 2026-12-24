@@ -207,6 +207,21 @@ for (const role of ["developer", "director", "er_director", "er_doctor", "hospit
   for (const navId of NAV[role]) { DT.actions.setNav(navId); await flush(); await clickEveryButton(role, navId); }
 }
 
+// PACKAGE 1 — the nurse / unit-staff clinical home. The dashboard is a real
+// clinical home (messages, STATs to ack, broadcasts to ack, who's on call)
+// above the admissions tracker; Broadcasts is a recipient view with no composer.
+await demoLogin("staff", "ISPN"); await flush(); await flush();
+DT.actions.setNav("dashboard"); await flush(); await flush();
+{
+  const home = window.document.querySelector("[data-nurse-home]");
+  const tiles = [...window.document.querySelectorAll("[data-nurse-home-tile]")].map((b) => b.getAttribute("data-nurse-home-tile"));
+  rec("nurse home: clinical-work strip renders", !!home && ["messages", "stat", "broadcasts", "oncall"].every((k) => tiles.includes(k)), "tiles=" + tiles.join(","));
+  rec("nurse home: admissions tracker is still there", !!window.document.querySelector("[data-staff-tile], [data-staff-loading], [data-staff-error]"));
+  DT.actions.setNav("broadcasts"); await flush(); await flush();
+  const hasComposer = [...window.document.querySelectorAll("button")].some((b) => /Send broadcast/.test(b.textContent || ""));
+  rec("nurse Broadcasts is a recipient view with no composer", DT.getState().ui.nav === "broadcasts" && !hasComposer);
+}
+
 // developer org CRUD
 await demoLogin("developer", "ISPN"); await flush();
 DT.actions.addTenant({ name: "Harness Test Hospital", code: "HARN", city: "Testville", state: "CA", timezone: "America/Los_Angeles" });

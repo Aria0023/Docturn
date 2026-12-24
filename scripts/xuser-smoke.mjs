@@ -225,6 +225,42 @@ rec("ER physician cannot move an ACCEPTED patient to another hospitalist", erMov
 const forbidden = await chen.f("/api/assignments", { method: "POST", body: JSON.stringify({ patientId: p.id, mode: "manual", hospitalistId: chenProv.id }) });
 rec("RBAC: hospitalist blocked from ER-only action", forbidden.status === 403, "status=" + forbidden.status);
 
+// PACKAGE 1 — a nurse is a real cross-user patient-thread + STAT audience. Chen
+// (the accepted attending on patient p) adds the charge nurse to that patient's
+// care-team thread; a STAT there reaches the nurse's own socket live, and the
+// nurse's acknowledgement travels back to the sender — exactly like a clinician.
+// (Requires the demo charge-nurse account, present in synthetic-data mode.)
+{
+  const nurse = jar();
+  const nli = await login(nurse, "nurse");
+  if (nli.status !== 200) {
+    rec("nurse (charge nurse) signs in", false, "login status=" + nli.status + " — run with SYNTHETIC_DATA=true");
+  } else {
+    const nurseU = (await nurse.f("/api/user")).json;
+    rec("nurse (role staff) signs in", nurseU.role === "staff", "role=" + nurseU.role);
+    const nurseWs = openWs(nurse.cookie);
+    await nurseWs.ready; await wait(300);
+    const thread = (await chen.f("/api/messaging/patient-thread", { method: "POST", body: JSON.stringify({ patientId: p.id }) })).json;
+    const added = await chen.f("/api/messaging/patient-thread/" + thread.id + "/members", { method: "POST", body: JSON.stringify({ userId: nurseU.id }) });
+    rec("a clinician adds the nurse to the patient's care-team thread", added.status === 201 && (added.json.participantIds || []).includes(nurseU.id), "status=" + added.status);
+    const nb = nurseWs.got.length;
+    const pstat = await chen.f("/api/messaging/send", { method: "POST", body: JSON.stringify({ conversationId: thread.id, content: "STAT: please see the patient", priority: "stat" }) });
+    await wait(500);
+    rec("the nurse receives the patient-thread STAT live (MESSAGE_RECEIVED, priority stat)",
+      nurseWs.got.slice(nb).some((e) => e.type === "MESSAGE_RECEIVED" && e.message && e.message.priority === "stat"));
+    const cb = chenWs.got.length;
+    const nack = await nurse.f("/api/messaging/messages/ack", { method: "POST", body: JSON.stringify({ messageIds: [pstat.json.id] }) });
+    rec("the nurse acknowledges the STAT (204)", nack.status === 204, "status=" + nack.status);
+    await wait(400);
+    rec("the sender is notified of the nurse's ack live (MESSAGE_ACK)",
+      chenWs.got.slice(cb).some((e) => e.type === "MESSAGE_ACK" && e.messageId === pstat.json.id && e.userId === nurseU.id));
+    // Forbidden side: the nurse is never offered an admission to accept.
+    const nurseAccept = await nurse.f("/api/assignments/" + a.id + "/accept", { method: "PATCH", body: JSON.stringify({}) });
+    rec("RBAC: the nurse cannot accept an admission", nurseAccept.status === 403, "status=" + nurseAccept.status);
+    nurseWs.sock.close();
+  }
+}
+
 erWs.sock.close(); chenWs.sock.close();
 console.log("\n" + pass + " passed, " + fail + " failed, " + (pass + fail) + " total\n");
 process.exit(fail ? 1 : 0);

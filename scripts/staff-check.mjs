@@ -23,8 +23,10 @@ const N = await open("nurse", { width: 1366, height: 900 }, false);
 rec("signs in as staff", await N.p.evaluate(() => window.DT.getState().session.role) === "staff");
 await N.p.waitForSelector("[data-staff-tile]", { timeout: 20000 });
 const navText = await N.p.locator("nav, aside").first().innerText().catch(() => "");
-rec("menu has what staff use", ["Admissions", "Codes", "Reports", "On call", "Messages", "Directory"].every((x) => navText.includes(x)), navText.replace(/\n/g, " | ").slice(0, 160));
-rec("menu has nothing staff cannot use", !/Patient board|Approvals|Broadcasts|Consult services|Roles|Admissions log/.test(navText));
+rec("menu has what staff use", ["Home", "Codes", "Reports", "On call", "Broadcasts", "Messages", "Directory"].every((x) => navText.includes(x)), navText.replace(/\n/g, " | ").slice(0, 160));
+rec("menu has nothing staff cannot use", !/Patient board|Approvals|Consult services|Roles|Admissions log/.test(navText));
+// The nurse's clinical-home strip: their own pending work, above the tracker.
+rec("the nurse home shows the clinical-work strip", await N.p.locator("[data-nurse-home]").count() === 1 && await N.p.locator("[data-nurse-home-tile='stat']").count() === 1);
 rec("the tracker shows the request that is waiting, and on whom", /Sent to Dr\. Nolan Avery/.test(await N.p.locator('[data-staff-open="pending"]').first().innerText()));
 const open0 = Number(await N.p.textContent('[data-staff-tile="open"]')), acc0 = Number(await N.p.textContent('[data-staff-tile="accepted"]'));
 rec("tiles count the board", open0 === await N.p.locator("[data-staff-open]").count() && acc0 === await N.p.locator("[data-staff-accepted]").count(), open0 + " open, " + acc0 + " accepted");
@@ -41,11 +43,15 @@ if (OUT) await N.p.screenshot({ path: OUT + "/tracker-accepted.png" });
 await H.c.close();
 
 // Every other screen in the staff menu opens without an error.
-for (const nav of ["codes", "reports", "oncall", "messages", "directory", "compliance", "appearance", "account"]) {
+for (const nav of ["codes", "reports", "oncall", "broadcasts", "messages", "directory", "compliance", "appearance", "account"]) {
   await N.p.evaluate((n) => window.DT.actions.setNav(n), nav); await sleep(1200);
   const crashed = await N.p.locator("text=/Something went wrong/i").count();
   rec("staff can open " + nav, !crashed && await N.p.evaluate(() => window.DT.getState().ui.nav) === nav);
 }
+// Broadcasts is a RECIPIENT view for a nurse: they can acknowledge, but there
+// is no composer (no Send control the server would refuse).
+await N.p.evaluate(() => window.DT.actions.setNav("broadcasts")); await sleep(800);
+rec("the nurse's Broadcasts screen has no composer", await N.p.locator('button:has-text("Send broadcast")').count() === 0);
 await N.p.evaluate(() => window.DT.actions.setNav("reports")); await N.p.waitForSelector("[data-report-table], [data-report-state]", { timeout: 20000 });
 rec("staff can run the built-in reports", await N.p.locator("[data-report-tab^='builtin:']").count() === 4);
 await N.p.evaluate(() => window.DT.actions.setNav("codes")); await N.p.waitForSelector("[data-code-idle], [data-code-card]", { timeout: 20000 });

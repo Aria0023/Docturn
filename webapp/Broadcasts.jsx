@@ -53,8 +53,12 @@ function Broadcasts({ onSend, broadcasts = [] }) {
 
   return (
     <PageWrap>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18, alignItems: "start" }}>
-        {/* Composer */}
+      {/* Only the roles the server lets send a broadcast get the composer — a
+          nurse / unit-staff recipient sees the acknowledge list alone, never a
+          Send button the server would refuse (no cosmetic control). */}
+      <div style={{ display: "grid", gridTemplateColumns: isDirector ? "1fr 1fr" : "1fr", gap: 18, alignItems: "start" }}>
+        {isDirector && (
+        /* Composer */
         <div>
           <SectionTitle>Compose broadcast</SectionTitle>
           <Card style={{ padding: 18 }}>
@@ -114,6 +118,7 @@ function Broadcasts({ onSend, broadcasts = [] }) {
             </div>
           </Card>
         </div>
+        )}
 
         {/* Recent + ack tracking */}
         <div>

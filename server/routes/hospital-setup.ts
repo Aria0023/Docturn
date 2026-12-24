@@ -85,6 +85,10 @@ export function registerHospitalSetupRoutes(app: Express) {
     const active = users.filter((u) => !u.disabledAt && CLINICAL_ROLES.has(u.role));
     const hospitalists = active.filter((u) => u.role === "hospitalist");
     const erDoctors = active.filter((u) => u.role === "er_doctor");
+    // Nurses and other non-physician staff are first-class clinical users, so
+    // the roster count names them too (they never gate set-up "done": a new
+    // hospital is running once it has a hospitalist and an ER physician).
+    const staff = active.filter((u) => u.role === "staff");
     const shiftHours = shifts.filter((s) => s.start && s.end).length;
     const capsSet = capEdits > 0 || profiles.some((p) => p.patientCap !== DEFAULT_CAP);
     const covered = services.filter((s) => s.live.state === "covered").length;
@@ -95,7 +99,7 @@ export function registerHospitalSetupRoutes(app: Express) {
       {
         id: "people",
         label: "Add your people",
-        detail: `${hospitalists.length} hospitalist${hospitalists.length === 1 ? "" : "s"} and ${erDoctors.length} ER physician${erDoctors.length === 1 ? "" : "s"} so far.`,
+        detail: `${hospitalists.length} hospitalist${hospitalists.length === 1 ? "" : "s"}, ${erDoctors.length} ER physician${erDoctors.length === 1 ? "" : "s"} and ${staff.length} nurse/staff so far.`,
         done: hospitalists.length > 0 && erDoctors.length > 0,
         nav: "people",
       },

@@ -1,8 +1,17 @@
-/* DocTurn web-app UI kit — Admissions tracker (the staff home screen).
-   For a charge nurse: every patient on the board, who was asked to take them,
-   and whether that hospitalist has accepted. Rows are the server's patient
-   board (GET /api/patient-board) — the same rows physicians see — and this
-   screen changes nothing on them. It can message the person being waited on. */
+/* DocTurn web-app UI kit — the nurse / unit-staff home screen (PACKAGE 1).
+   A real clinical home for a charge or floor nurse: a strip of their own
+   pending clinical work — unread secure messages, STATs they still owe an
+   acknowledgement, emergency broadcasts to acknowledge, and a jump to who's on
+   call — above the admissions tracker they already had. Every tile is a link
+   into a REAL screen the nurse can open (Messages, Broadcasts, On call); none
+   invents a control the server does not back. Counts come from the live store
+   (st.conversations / st.broadcasts), the same data the message list and the
+   broadcast banner use, so they can never claim more than the server does.
+
+   The admissions tracker below is unchanged: every patient on the board, who
+   was asked to take them, and whether that hospitalist has accepted. Rows are
+   the server's patient board (GET /api/patient-board) — the same rows
+   physicians see — and this screen changes nothing on them. */
 
 function sdAgo(ms, now) {
   if (!ms) return "";
@@ -41,7 +50,50 @@ function StaffBed({ r }) {
   );
 }
 
-function StaffDashboard({ board, boardLoaded, boardError, onMessage, myUserId }) {
+/* One tile of the nurse's clinical-home strip: a real button into a screen the
+   nurse can open. `tone` lifts it when there is something waiting. */
+function NurseHomeTile({ k, label, value, sub, tone, navId, onNav }) {
+  const pending = tone === "attention";
+  return (
+    <button type="button" data-nurse-home-tile={k} onClick={() => onNav && onNav(navId)}
+      style={{ flex: 1, minWidth: 150, textAlign: "left", cursor: onNav ? "pointer" : "default", padding: "14px 18px",
+        borderRadius: "var(--radius-lg)", border: "1px solid " + (pending ? "var(--status-rejected-fg)" : "var(--border)"),
+        background: pending ? "var(--status-rejected-bg)" : "var(--card)", color: pending ? "var(--status-rejected-fg)" : "var(--foreground)",
+        fontFamily: "inherit" }}>
+      <div style={{ fontSize: 12, fontWeight: 600, opacity: pending ? 1 : 0.7 }}>{label}</div>
+      <div data-nurse-home-value={k} style={{ fontSize: 26, fontWeight: 800, marginTop: 2 }}>{value}</div>
+      {sub && <div style={{ fontSize: 12, marginTop: 2, opacity: 0.8 }}>{sub}</div>}
+    </button>
+  );
+}
+
+/* The nurse's pending clinical work, from the live store (never a local guess):
+   unread secure messages, STATs they still owe an acknowledgement, and
+   emergency broadcasts addressed to them that still need acknowledging. */
+function NurseHomeStrip({ conversations, broadcasts, onNav }) {
+  const convos = conversations || [];
+  const unread = convos.reduce((n, c) => n + (c.unread || 0), 0);
+  const unreadThreads = convos.filter((c) => (c.unread || 0) > 0).length;
+  const statAwaiting = convos.reduce((n, c) => n + (c.statAwaiting || 0), 0);
+  const bcastToAck = (broadcasts || []).filter((b) => b.recipient && b.ackReq && !b.ackedByMe).length;
+  return (
+    <div data-nurse-home style={{ display: "flex", gap: 12, marginBottom: 18, flexWrap: "wrap" }}>
+      <NurseHomeTile k="messages" label="Unread messages" value={unread}
+        sub={unread ? "in " + unreadThreads + " thread" + (unreadThreads === 1 ? "" : "s") : "you're caught up"}
+        tone={unread ? "attention" : null} navId="messages" onNav={onNav} />
+      <NurseHomeTile k="stat" label="STATs awaiting your acknowledgement" value={statAwaiting}
+        sub={statAwaiting ? "open the thread and acknowledge" : "none waiting"}
+        tone={statAwaiting ? "attention" : null} navId="messages" onNav={onNav} />
+      <NurseHomeTile k="broadcasts" label="Broadcasts to acknowledge" value={bcastToAck}
+        sub={bcastToAck ? "acknowledge from the banner or Broadcasts" : "none waiting"}
+        tone={bcastToAck ? "attention" : null} navId="broadcasts" onNav={onNav} />
+      <NurseHomeTile k="oncall" label="Who's on call" value={<Icon name="phone-call" size={22} />}
+        sub="see the on-call board" tone={null} navId="oncall" onNav={onNav} />
+    </div>
+  );
+}
+
+function StaffDashboard({ board, boardLoaded, boardError, onMessage, myUserId, conversations, broadcasts, onNav }) {
   const [now, setNow] = React.useState(() => (window.DT && window.DT.now ? window.DT.now() : Date.now())); // server time (finding 142)
   React.useEffect(() => { const t = setInterval(() => setNow(window.DT && window.DT.now ? window.DT.now() : Date.now()), 30000); return () => clearInterval(t); }, []);
   const rows = (board || []).filter((r) => r.status !== "discharged");
@@ -75,11 +127,14 @@ function StaffDashboard({ board, boardLoaded, boardError, onMessage, myUserId })
   );
   const rowStyle = { display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "12px 18px", borderBottom: "1px solid var(--border)" };
 
-  if (boardError && !boardLoaded) return <PageWrap><Card style={{ padding: 36, textAlign: "center", fontSize: 13 }}><div data-staff-error role="alert">Admissions could not be loaded from the server.</div></Card></PageWrap>;
-  if (!boardLoaded) return <PageWrap><Card style={{ padding: 36, textAlign: "center", fontSize: 13, color: "var(--muted-foreground)" }}><div data-staff-loading>Loading admissions…</div></Card></PageWrap>;
+  const homeStrip = <NurseHomeStrip conversations={conversations} broadcasts={broadcasts} onNav={onNav} />;
+  if (boardError && !boardLoaded) return <PageWrap>{homeStrip}<SectionTitle>Admissions</SectionTitle><Card style={{ padding: 36, textAlign: "center", fontSize: 13 }}><div data-staff-error role="alert">Admissions could not be loaded from the server.</div></Card></PageWrap>;
+  if (!boardLoaded) return <PageWrap>{homeStrip}<SectionTitle>Admissions</SectionTitle><Card style={{ padding: 36, textAlign: "center", fontSize: 13, color: "var(--muted-foreground)" }}><div data-staff-loading>Loading admissions…</div></Card></PageWrap>;
   return (
     <PageWrap>
+      {homeStrip}
       {boardError && <div data-staff-stale role="alert" style={{ padding: "10px 14px", marginBottom: 14, borderRadius: "var(--radius-md)", background: "var(--status-rejected-bg)", color: "var(--status-rejected-fg)", fontSize: 13, fontWeight: 600 }}>The latest update did not load. What you see may be out of date.</div>}
+      <SectionTitle>Admissions</SectionTitle>
       <div style={{ display: "flex", gap: 12, marginBottom: 18, flexWrap: "wrap" }}>
         {tile("open", "Not accepted yet", open.length, open.length ? "longest " + (longest == null ? "—" : longest + " min") : "nothing waiting")}
         {tile("accepted", "Accepted", accepted.length, "still on the board")}
