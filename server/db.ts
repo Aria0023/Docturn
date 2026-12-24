@@ -1465,6 +1465,41 @@ CREATE TABLE IF NOT EXISTS rate_limit_hits (
   count INTEGER NOT NULL DEFAULT 0
 );
 
+-- Schedule self-service: shift/on-call swaps and time-off requests. User ids
+-- have no FK on purpose. Mirrors shared/schema.ts.
+CREATE TABLE IF NOT EXISTS schedule_swaps (
+  id SERIAL PRIMARY KEY,
+  organization_id INTEGER NOT NULL REFERENCES organizations(id),
+  slot_id TEXT NOT NULL,
+  slot_label TEXT NOT NULL DEFAULT '',
+  slot_service TEXT NOT NULL DEFAULT '',
+  from_user_id INTEGER NOT NULL,
+  to_user_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'pending',
+  note TEXT NOT NULL DEFAULT '',
+  responded_by_user_id INTEGER,
+  responded_at TIMESTAMP,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS schedule_swaps_org_idx ON schedule_swaps(organization_id, status);
+CREATE INDEX IF NOT EXISTS schedule_swaps_to_idx ON schedule_swaps(organization_id, to_user_id);
+
+CREATE TABLE IF NOT EXISTS time_off_requests (
+  id SERIAL PRIMARY KEY,
+  organization_id INTEGER NOT NULL REFERENCES organizations(id),
+  user_id INTEGER NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  reviewed_by_user_id INTEGER,
+  reviewed_at TIMESTAMP,
+  review_note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS time_off_org_idx ON time_off_requests(organization_id, status);
+CREATE INDEX IF NOT EXISTS time_off_user_idx ON time_off_requests(organization_id, user_id);
+
 -- Indexes for the hot read paths (inbox, board, sweeps, audit screens).
 CREATE INDEX IF NOT EXISTS conversations_participants_gin ON conversations USING GIN (participant_ids jsonb_path_ops);
 CREATE INDEX IF NOT EXISTS conversations_org_idx ON conversations(organization_id);

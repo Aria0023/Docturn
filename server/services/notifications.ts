@@ -146,6 +146,20 @@ export function broadcastShiftsChange(orgId: number) {
   }
 }
 
+/**
+ * A clinician-driven schedule change landed for ONE org (a swap moved an
+ * on-call slot's holder, or a time-off request changed state): every signed-in
+ * session re-reads the on-call board and the Swaps & time off view. Content-free
+ * (no PHI, no ids): the client re-fetches what it may read.
+ */
+export function broadcastScheduleChange(orgId: number) {
+  try {
+    deps.ws.broadcast(orgId, { type: "SCHEDULE_UPDATED" });
+  } catch (err) {
+    console.error("[notify] schedule broadcast failed", err);
+  }
+}
+
 /** In-memory acknowledgement state, keyed by assignment id. */
 const acked = new Set<number>();
 export function acknowledgeAssignment(assignmentId: number) {

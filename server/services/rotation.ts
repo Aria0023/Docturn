@@ -133,16 +133,37 @@ export function routableShiftTypes(org: Pick<Organization, "roundRobinShiftTypes
   return org.roundRobinShiftTypes ?? ["day", "night"];
 }
 
+/** Calendar day (UTC) for the active-time-off lookup. */
+function rotationDayStr(d = new Date()): string {
+  return d.toISOString().slice(0, 10);
+}
+
 /**
  * The routable pool: working providers whose shift is in the org's round-robin
  * set and whom the director has not taken off rotation (inRotation). Shared by
- * selection and preview so the two can never drift.
+ * selection and preview so the two can never drift. A provider on APPROVED
+ * time-off whose window contains today is out of rotation while it lasts
+ * (schedule self-service), exactly as if they were off shift.
  */
 async function routablePool(storage: IStorage, org: Organization): Promise<Hospitalist[]> {
   const working = await storage.listWorkingHospitalists(org.id);
   const allowed = routableShiftTypes(org);
+  const off = await storage.activeTimeOffUserIds(org.id, rotationDayStr());
   // A consultant is never in the admission rotation, whatever else is set.
-  return working.filter((h) => allowed.includes(h.shiftType) && h.inRotation !== false && !h.consultantOnly);
+  return working.filter(
+    (h) => allowed.includes(h.shiftType) && h.inRotation !== false && !h.consultantOnly && !off.has(h.userId),
+  );
+}
+
+/**
+ * The routable pool for an org, resolved from its id — the schedule
+ * self-service coverage check reuses it to decide whether approving a
+ * time-off would leave a round-robin shift with nobody.
+ */
+export async function routableProviders(storage: IStorage, orgId: number): Promise<Hospitalist[]> {
+  const org = await storage.getOrganization(orgId);
+  if (!org) return [];
+  return routablePool(storage, org);
 }
 
 /** Requests waiting on each provider: hospitalistId → count. */
