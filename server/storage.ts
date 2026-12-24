@@ -83,6 +83,12 @@ import {
   codeActivations,
   codeActivationMembers,
   codeActivationSteps,
+  scheduleSwaps,
+  timeOffRequests,
+  type ScheduleSwap,
+  type InsertScheduleSwap,
+  type TimeOffRequest,
+  type InsertTimeOffRequest,
   type PurchaseRequest,
   type InsertPurchaseRequest,
   type OrgContract,
@@ -367,6 +373,8 @@ export interface IStorage {
   ): Promise<Hospitalist | undefined>;
   deleteHospitalist(orgId: number, id: number): Promise<void>;
   bulkSetWorking(orgId: number, working: boolean): Promise<void>;
+  /** User ids whose APPROVED time-off window contains `dateStr` (YYYY-MM-DD). */
+  activeTimeOffUserIds(orgId: number, dateStr: string): Promise<Set<number>>;
 
   // patients
   getPatient(orgId: number, id: number): Promise<Patient | undefined>;
@@ -967,6 +975,105 @@ export class DatabaseStorage implements IStorage {
             )
           : eq(hospitalists.organizationId, orgId),
       );
+  }
+
+  // ── schedule self-service: swaps + time off ────────────────────────────────
+  async createScheduleSwap(row: InsertScheduleSwap): Promise<ScheduleSwap> {
+    const [r] = await this.db.insert(scheduleSwaps).values(row).returning();
+    return r!;
+  }
+  async getScheduleSwap(orgId: number, id: number): Promise<ScheduleSwap | undefined> {
+    const [r] = await this.db
+      .select()
+      .from(scheduleSwaps)
+      .where(and(eq(scheduleSwaps.organizationId, orgId), eq(scheduleSwaps.id, id)));
+    return r;
+  }
+  async listScheduleSwaps(orgId: number): Promise<ScheduleSwap[]> {
+    return this.db
+      .select()
+      .from(scheduleSwaps)
+      .where(eq(scheduleSwaps.organizationId, orgId))
+      .orderBy(desc(scheduleSwaps.createdAt), desc(scheduleSwaps.id));
+  }
+  async updateScheduleSwap(
+    orgId: number,
+    id: number,
+    patch: Partial<ScheduleSwap>,
+  ): Promise<ScheduleSwap | undefined> {
+    const [r] = await this.db
+      .update(scheduleSwaps)
+      .set(patch)
+      .where(and(eq(scheduleSwaps.organizationId, orgId), eq(scheduleSwaps.id, id)))
+      .returning();
+    return r;
+  }
+  /**
+   * Flip a swap pending→next ONLY if it is still pending, in one statement, so
+   * two colleagues claiming the same open offer can never both win.
+   */
+  async claimScheduleSwap(
+    orgId: number,
+    id: number,
+    patch: Partial<ScheduleSwap>,
+  ): Promise<ScheduleSwap | undefined> {
+    const [r] = await this.db
+      .update(scheduleSwaps)
+      .set(patch)
+      .where(
+        and(
+          eq(scheduleSwaps.organizationId, orgId),
+          eq(scheduleSwaps.id, id),
+          eq(scheduleSwaps.status, "pending"),
+        ),
+      )
+      .returning();
+    return r;
+  }
+
+  async createTimeOff(row: InsertTimeOffRequest): Promise<TimeOffRequest> {
+    const [r] = await this.db.insert(timeOffRequests).values(row).returning();
+    return r!;
+  }
+  async getTimeOff(orgId: number, id: number): Promise<TimeOffRequest | undefined> {
+    const [r] = await this.db
+      .select()
+      .from(timeOffRequests)
+      .where(and(eq(timeOffRequests.organizationId, orgId), eq(timeOffRequests.id, id)));
+    return r;
+  }
+  async listTimeOff(orgId: number): Promise<TimeOffRequest[]> {
+    return this.db
+      .select()
+      .from(timeOffRequests)
+      .where(eq(timeOffRequests.organizationId, orgId))
+      .orderBy(desc(timeOffRequests.createdAt), desc(timeOffRequests.id));
+  }
+  async updateTimeOff(
+    orgId: number,
+    id: number,
+    patch: Partial<TimeOffRequest>,
+  ): Promise<TimeOffRequest | undefined> {
+    const [r] = await this.db
+      .update(timeOffRequests)
+      .set(patch)
+      .where(and(eq(timeOffRequests.organizationId, orgId), eq(timeOffRequests.id, id)))
+      .returning();
+    return r;
+  }
+  async activeTimeOffUserIds(orgId: number, dateStr: string): Promise<Set<number>> {
+    const rows = await this.db
+      .select({ userId: timeOffRequests.userId })
+      .from(timeOffRequests)
+      .where(
+        and(
+          eq(timeOffRequests.organizationId, orgId),
+          eq(timeOffRequests.status, "approved"),
+          lte(timeOffRequests.startDate, dateStr),
+          gte(timeOffRequests.endDate, dateStr),
+        ),
+      );
+    return new Set(rows.map((r) => r.userId));
   }
 
   // ── patients ─────────────────────────────────────────────────────────────────

@@ -253,6 +253,7 @@
 <script type="text/babel" src="/Broadcasts.jsx"></script>
 <script type="text/babel" data-lazy src="/ScheduleSync.jsx"></script>
 <script type="text/babel" src="/OnCallBoard.jsx"></script>
+<script type="text/babel" data-lazy src="/SwapsTimeOff.jsx"></script>
 <script type="text/babel" src="/AccountSettings.jsx"></script>
 <script type="text/babel" src="/DirectorSetup.jsx"></script>
 <script type="text/babel" data-lazy src="/DemoAccess.jsx"></script>
@@ -316,6 +317,7 @@ const NAV = {
     { id: "codes",     label: "Codes", icon: "siren" },
     { id: "reports",   label: "Reports", icon: "table-2" },
     { id: "oncall",    label: "On call", icon: "phone-call" },
+    { id: "swaps",     label: "Swaps & time off", icon: "calendar-clock" },
     { id: "messages",  label: "Messages",  icon: "message-square", badge: 2 },
     { id: "directory", label: "Directory", icon: "contact" },
     { id: "compliance", label: "My audit trail", icon: "shield-check" },
@@ -331,6 +333,7 @@ const NAV = {
     { id: "codes",     label: "Codes", icon: "siren" },
     { id: "reports",   label: "Reports", icon: "table-2" },
     { id: "oncall",    label: "On call", icon: "phone-call" },
+    { id: "swaps",     label: "Swaps & time off", icon: "calendar-clock" },
     { id: "messages",  label: "Messages",  icon: "message-square", badge: 2 },
     { id: "directory", label: "Directory", icon: "contact" },
     { id: "compliance", label: "My audit trail", icon: "shield-check" },
@@ -343,6 +346,7 @@ const NAV = {
     { id: "codes",     label: "Codes", icon: "siren" },
     { id: "reports",   label: "Reports", icon: "table-2" },
     { id: "oncall",    label: "On call", icon: "phone-call" },
+    { id: "swaps",     label: "Swaps & time off", icon: "calendar-clock" },
     { id: "messages",  label: "Messages",  icon: "message-square", badge: 2 },
     { id: "directory", label: "Directory", icon: "contact" },
     { id: "compliance", label: "My audit trail", icon: "shield-check" },
@@ -356,6 +360,7 @@ const NAV = {
     { id: "codes",      label: "Codes", icon: "siren" },
     { id: "reports",    label: "Reports", icon: "table-2" },
     { id: "oncall",     label: "On call", icon: "phone-call" },
+    { id: "swaps",      label: "Swaps & time off", icon: "calendar-clock" },
     { id: "broadcasts", label: "Broadcasts", icon: "megaphone" },
     { id: "messages",   label: "Messages",   icon: "message-square", badge: 2 },
     { id: "directory",  label: "Directory",  icon: "contact" },
@@ -374,6 +379,7 @@ const NAV = {
     { id: "codes",      label: "Codes", icon: "siren" },
     { id: "reports",    label: "Reports", icon: "table-2" },
     { id: "oncall",     label: "On call", icon: "phone-call" },
+    { id: "swaps",      label: "Swaps & time off", icon: "calendar-clock" },
     { id: "broadcasts", label: "Broadcasts", icon: "megaphone" },
     { id: "messages",   label: "Messages",   icon: "message-square", badge: 2 },
     { id: "directory",  label: "Directory",  icon: "contact" },
@@ -408,7 +414,7 @@ const NAV = {
 // Nav item → feature module (shared/modules.ts). An item whose module is OFF for
 // the signed-in org is hidden; the server enforces the same switch (404).
 const NAV_MODULE = {
-  consult: "routing.consults", broadcasts: "broadcasts", oncall: "oncall.board",
+  consult: "routing.consults", broadcasts: "broadcasts", oncall: "oncall.board", swaps: "schedule.selfService",
   admissions: "routing.assignments", history: "routing.assignments", reports: "ops.reports", codes: "codes.protocols", handoff: "shift.handoffNotes",
   appearance: "platform.appearance",
 };
@@ -429,6 +435,7 @@ const TOP = {
   codes:      ["Codes", "Call a code, see who has answered, and track each step"],
   "demo-access": ["Demo access", "Who can open the demo, and when they last did"],
   handoff:    ["Hand-off", "What the next physician needs to know about each of your patients"],
+  swaps:      ["Swaps & time off", "Offer an on-call slot to a colleague, and request time off"],
   history:    ["Assignment history", "Everything you've accepted — rolling 3 days"],
   team:       ["My care team", "Link midlevels and partners into your on-call unit"],
   messages:   ["Secure messaging", "Direct, group and emergency broadcast"],
@@ -984,6 +991,7 @@ function App() {
   else if (nav === "permissions" && (role === "developer" || role === "director")) screen = <DevPermissions />;
   else if (nav === "consult") screen = <ConsultServices />;
   else if (nav === "oncall") screen = <OnCallBoard />;
+  else if (nav === "swaps") screen = <SwapsTimeOff />;
   else if (nav === "approvals") screen = <RegistrationApprovals registrations={st.registrations || []} onApprove={a.approveRegistration} onDeny={a.denyRegistration} onRefresh={a.refreshRegistrations} />;
   else if (nav === "people") screen = <PeopleManager domainRoles={dirDomain.roles} />;
   else if (nav === "access") screen = <AccessPeople domainRoles={dirDomain.roles} />;

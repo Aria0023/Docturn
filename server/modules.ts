@@ -180,6 +180,8 @@ export const GATE_TABLE: readonly GateRule[] = [
   { path: /^\/api\/shift(\/|$)/, module: "shift.handoff" },
   { path: /^\/api\/amion(\/|$)/, module: "schedule.amion" },
   { path: /^\/api\/oncall(\/|$)/, module: "oncall.board" },
+  // Shift swaps + time-off self-service (server/routes/schedule-self.ts).
+  { path: /^\/api\/schedule(\/|$)/, module: "schedule.selfService" },
   // Operations
   { path: /^\/api\/metrics(\/|$)/, module: "ops.analytics" },
   { path: /^\/api\/reports(\/|$)/, module: "ops.analytics" },

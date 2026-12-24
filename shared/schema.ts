@@ -2089,6 +2089,128 @@ export type BillingPayment = typeof billingPayments.$inferSelect;
 export type RetainedInvoice = typeof retainedInvoices.$inferSelect;
 export type BillingEvent = typeof billingEvents.$inferSelect;
 
+/* ── Schedule self-service (server/services/schedule-self-service.ts) ───────
+ * Two clinician-driven schedule changes, both audited and PHI-free (ids,
+ * enums, dates, slot NAMES only — never patient data). Mirrored in
+ * server/db.ts SCHEMA_SQL. User ids carry no FK so a swap/time-off history
+ * never blocks deleting an account; the tenant cascade removes the org's rows.
+ *
+ *   SWAP      — a clinician offers an on-call slot they currently hold (a
+ *               director-maintained "manual" slot) to a named colleague, or
+ *               leaves it open for any eligible colleague to claim. The
+ *               colleague accepts or declines; on acceptance the slot's holder
+ *               actually moves. Peer-to-peer (no director approval); the
+ *               director is informed. On an Amion/Epic-synced org the request
+ *               is refused (the external schedule is authoritative) — see the
+ *               service for the full decision.
+ *   TIME OFF  — a clinician asks to be unavailable over a date range; a
+ *               director approves or declines. While an approved window is
+ *               current the person is dropped from admission routing and
+ *               on-call delivery, and shown off on the board.
+ */
+export const SCHEDULE_SWAP_STATUS = ["pending", "accepted", "declined", "cancelled", "expired"] as const;
+export type ScheduleSwapStatus = (typeof SCHEDULE_SWAP_STATUS)[number];
+
+export const scheduleSwaps = pgTable(
+  "schedule_swaps",
+  {
+    id: serial("id").primaryKey(),
+    organizationId: integer("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    /** The director-maintained manual on-call slot being offered. */
+    slotId: text("slot_id").notNull(),
+    /** PHI-free snapshots of the slot for display and history. */
+    slotLabel: text("slot_label").notNull().default(""),
+    slotService: text("slot_service").notNull().default(""),
+    /** The clinician who holds the slot and is offering it. */
+    fromUserId: integer("from_user_id").notNull(),
+    /** The named colleague the offer is for; null for an open offer. */
+    toUserId: integer("to_user_id"),
+    status: text("status", { enum: SCHEDULE_SWAP_STATUS }).notNull().default("pending"),
+    /** Requester's free-text note (read through the API; never in a push / log / audit). */
+    note: text("note").notNull().default(""),
+    /** Who accepted/declined (the claimant for an open offer). */
+    respondedByUserId: integer("responded_by_user_id"),
+    respondedAt: timestamp("responded_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => ({
+    orgIdx: index("schedule_swaps_org_idx").on(t.organizationId, t.status),
+    toIdx: index("schedule_swaps_to_idx").on(t.organizationId, t.toUserId),
+  }),
+);
+export type ScheduleSwap = typeof scheduleSwaps.$inferSelect;
+export type InsertScheduleSwap = typeof scheduleSwaps.$inferInsert;
+
+export const TIME_OFF_STATUS = ["pending", "approved", "declined", "cancelled"] as const;
+export type TimeOffStatus = (typeof TIME_OFF_STATUS)[number];
+
+export const timeOffRequests = pgTable(
+  "time_off_requests",
+  {
+    id: serial("id").primaryKey(),
+    organizationId: integer("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    userId: integer("user_id").notNull(),
+    /** Inclusive calendar days, YYYY-MM-DD (date-only; no time zone stored). */
+    startDate: text("start_date").notNull(),
+    endDate: text("end_date").notNull(),
+    /** Clinician's reason (read through the API; never in a push / log / audit). */
+    reason: text("reason").notNull().default(""),
+    status: text("status", { enum: TIME_OFF_STATUS }).notNull().default("pending"),
+    reviewedByUserId: integer("reviewed_by_user_id"),
+    reviewedAt: timestamp("reviewed_at"),
+    reviewNote: text("review_note").notNull().default(""),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => ({
+    orgIdx: index("time_off_org_idx").on(t.organizationId, t.status),
+    userIdx: index("time_off_user_idx").on(t.organizationId, t.userId),
+  }),
+);
+export type TimeOffRequest = typeof timeOffRequests.$inferSelect;
+export type InsertTimeOffRequest = typeof timeOffRequests.$inferInsert;
+
+/** A calendar day string, YYYY-MM-DD, that is a real date. */
+const calendarDay = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD")
+  .refine((d) => {
+    const t = new Date(d + "T00:00:00.000Z");
+    return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === d;
+  }, "not a calendar day");
+
+export const scheduleSwapInputSchema = z
+  .object({
+    slotId: z.string().trim().min(1).max(200),
+    /** Omit for an open offer any eligible colleague can claim. */
+    toUserId: z.number().int().positive().nullable().optional(),
+    note: z.string().trim().max(500).optional(),
+  })
+  .strict();
+export const scheduleSwapRespondSchema = z
+  .object({ decision: z.enum(["accept", "decline"]) })
+  .strict();
+
+export const timeOffInputSchema = z
+  .object({
+    startDate: calendarDay,
+    endDate: calendarDay,
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict()
+  .refine((v) => v.startDate <= v.endDate, { message: "end_before_start", path: ["endDate"] });
+export const timeOffReviewSchema = z
+  .object({
+    decision: z.enum(["approve", "decline"]),
+    reviewNote: z.string().trim().max(500).optional(),
+    /** Set to proceed past a "leaves nobody covering" warning. */
+    confirm: z.boolean().optional(),
+  })
+  .strict();
+
 /* ── billing request bodies (every billing route safeParses one of these) ──
  * Integer cents only — `z.number().int()` rejects 18.5 outright, so a float
  * price can never reach the database. Module ids are checked against the

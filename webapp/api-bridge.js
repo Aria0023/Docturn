@@ -2102,6 +2102,17 @@
         // re-timed a shift: re-read the server's (content-free frames).
         else if (ev.type === "ADMISSIONS_UPDATED") { var rl = DT.getState().session; if (rl && rl.role === "director") DT.actions.loadAdmissions(); }
         else if (ev.type === "SHIFTS_UPDATED") DT.actions.loadShifts();
+        // A clinician-driven schedule change landed (a swap moved an on-call
+        // slot's holder, or a time-off request changed state): the on-call
+        // board re-reads, and the Swaps & time off view if it is open.
+        else if (ev.type === "SCHEDULE_UPDATED" || ev.type === "SCHEDULE_SELF_UPDATED") {
+          if (DT.actions.loadOnCallBoard && DT.getState().onCallBoard) DT.actions.loadOnCallBoard();
+          var sn = DT.getState();
+          if (sn.ui && sn.ui.nav === "swaps") {
+            if (DT.actions.loadScheduleSelf) DT.actions.loadScheduleSelf();
+            if (sn.session && (sn.session.role === "director" || sn.session.role === "er_director") && DT.actions.loadScheduleApprovals) DT.actions.loadScheduleApprovals();
+          }
+        }
         // Someone asked to join and is waiting for a director (findings 47 / 99).
         else if (ev.type === "REGISTRATION_PENDING") { if (DT.onRegistrationPending) DT.onRegistrationPending(); }
         // ER diversion declared / lifted, or the ER roster changed, in another

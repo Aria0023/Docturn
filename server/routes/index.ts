@@ -46,6 +46,7 @@ import { registerScimTokenRoutes } from "./scim-tokens.js";
 import { registerSessionPolicyRoutes } from "./session-policy.js";
 import { registerSettingsRoutes } from "./settings.js";
 import { registerShiftRoutes } from "./shift.js";
+import { registerScheduleSelfRoutes } from "./schedule-self.js";
 import { registerSmsRoutes } from "./sms.js";
 import { registerSsoRoutes } from "./sso.js";
 import { registerWellKnownRoutes } from "./well-known.js";
@@ -96,6 +97,7 @@ export function registerRoutes(app: Express) {
   // bearer token, with its own body parser for application/scim+json.
   registerScimRoutes(app, (app.locals.scimJson as RequestHandler | undefined) ?? ((_q, _s, n) => n()));
   registerShiftRoutes(app);
+  registerScheduleSelfRoutes(app);
   registerComplianceRoutes(app);
   registerCareTeamRoutes(app);
   registerBoardRoutes(app);

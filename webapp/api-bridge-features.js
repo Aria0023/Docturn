@@ -389,6 +389,104 @@
   };
   // ==== oncall / ehr — END ==================================================
 
+  // ==== schedule self-service: swaps + time off (module schedule.selfService) — BEGIN ==
+  // Everything the server owns: a swap moves the slot holder on acceptance; an
+  // approved time-off drops the person from routing. The reason / note free
+  // text is sent to the server but never kept in the store beyond the view.
+  DT.actions.loadScheduleSelf = function () {
+    return get("/api/schedule/self").then(function (r) {
+      DT.set(function (s) { s.scheduleSelf = r || null; s.scheduleSelfError = null; return s; });
+      return r;
+    }).catch(function (e) {
+      var m = String((e && e.message) || "unavailable");
+      DT.set(function (s) { s.scheduleSelfError = m === "module_disabled" ? "module_disabled" : m; return s; });
+      return null;
+    });
+  };
+  DT.actions.loadScheduleApprovals = function () {
+    return get("/api/schedule/approvals").then(function (r) {
+      DT.set(function (s) { s.scheduleApprovals = r || null; return s; });
+      return r;
+    }).catch(function () { return null; });
+  };
+  DT.actions.requestSwap = function (slotId, toUserId, note) {
+    var body = { slotId: slotId };
+    if (toUserId != null) body.toUserId = Number(toUserId);
+    if (note) body.note = String(note);
+    return api("POST", "/api/schedule/swaps", body).then(function (r) {
+      DT.set(function (s) { s.__toast = { tone: "accepted", title: "Swap offered", msg: toUserId != null ? "Your colleague has been notified." : "Offered to every eligible colleague." }; return s; });
+      return DT.actions.loadScheduleSelf().then(function () { return r; });
+    }).catch(function (e) {
+      var m = String((e && e.message) || "");
+      var why = { source_not_manual: "This org's on-call comes from Amion/Epic — make the change there, or ask a director to switch the board to the manual list.", not_slot_holder: "You can only offer a slot you hold.", target_ineligible: "That colleague can't hold this slot.", target_is_self: "Pick a different colleague.", swap_exists: "You already have an open offer for this slot." }[m] || (m || "Try again.");
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't offer the swap", msg: why }; return s; });
+      throw e;
+    });
+  };
+  DT.actions.respondSwap = function (id, decision) {
+    return api("POST", "/api/schedule/swaps/" + Number(id) + "/respond", { decision: decision }).then(function (r) {
+      DT.set(function (s) { s.__toast = { tone: decision === "accept" ? "accepted" : "neutral", title: decision === "accept" ? "Swap accepted" : "Swap declined", msg: decision === "accept" ? "The slot is yours now." : "The requester has been told." }; return s; });
+      return DT.actions.loadScheduleSelf().then(function () { return r; });
+    }).catch(function (e) {
+      var m = String((e && e.message) || "");
+      var why = { not_pending: "This offer was already answered.", slot_changed: "The slot changed — the offer is no longer valid.", source_not_manual: "The schedule source changed; this swap can't apply.", forbidden: "This offer isn't addressed to you." }[m] || (m || "Try again.");
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't respond", msg: why }; return s; });
+      throw e;
+    });
+  };
+  DT.actions.cancelSwap = function (id) {
+    return api("POST", "/api/schedule/swaps/" + Number(id) + "/cancel", {}).then(function (r) {
+      return DT.actions.loadScheduleSelf().then(function () { return r; });
+    }).catch(function (e) {
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't withdraw", msg: String((e && e.message) || "Try again.") }; return s; });
+      throw e;
+    });
+  };
+  DT.actions.requestTimeOff = function (startDate, endDate, reason) {
+    var body = { startDate: startDate, endDate: endDate };
+    if (reason) body.reason = String(reason);
+    return api("POST", "/api/schedule/time-off", body).then(function (r) {
+      DT.set(function (s) { s.__toast = { tone: "accepted", title: "Time off requested", msg: "A director will review it." }; return s; });
+      return DT.actions.loadScheduleSelf().then(function () { return r; });
+    }).catch(function (e) {
+      var m = String((e && e.message) || "");
+      var why = { overlaps: "You already have a request covering those dates.", validation_error: "Check the dates.", end_before_start: "The end date is before the start date." }[m] || (m || "Try again.");
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't request time off", msg: why }; return s; });
+      throw e;
+    });
+  };
+  DT.actions.cancelTimeOff = function (id) {
+    return api("POST", "/api/schedule/time-off/" + Number(id) + "/cancel", {}).then(function (r) {
+      return DT.actions.loadScheduleSelf().then(function () { return r; });
+    }).catch(function (e) {
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't withdraw", msg: String((e && e.message) || "Try again.") }; return s; });
+      throw e;
+    });
+  };
+  // Director review. Without confirm the server may answer 409 coverage_warning;
+  // the caller re-submits with confirm=true after showing who would be left.
+  DT.actions.reviewTimeOff = function (id, decision, opts) {
+    opts = opts || {};
+    var body = { decision: decision };
+    if (opts.reviewNote) body.reviewNote = String(opts.reviewNote);
+    if (opts.confirm) body.confirm = true;
+    return rawApi("POST", "/api/schedule/time-off/" + Number(id) + "/review", body).then(function (r) {
+      DT.set(function (s) { s.__toast = { tone: decision === "approve" ? "accepted" : "neutral", title: decision === "approve" ? "Time off approved" : "Time off declined", msg: "" }; return s; });
+      return DT.actions.loadScheduleApprovals().then(function () { return { ok: true, result: r }; });
+    }).catch(function (e) {
+      // The server warns (409) when approving would leave a shift/service with
+      // nobody; hand the warning back so the UI can confirm before overriding.
+      if (e && e.status === 409 && e.body && e.body.error === "coverage_warning") {
+        return { ok: false, warning: e.body.warning };
+      }
+      DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't update", msg: String((e && e.message) || "Try again.") }; return s; });
+      throw e;
+    });
+  };
+  // (A SCHEDULE_UPDATED / SCHEDULE_SELF_UPDATED realtime frame re-reads this
+  // view — handled centrally in api-bridge.js's WS switch.)
+  // ==== schedule self-service — END =========================================
+
   // ==== integrations: Settings → Integrations (server-enforced) — BEGIN =====
   // Every card, switch and test result is the server's answer
   // (/api/integrations, server/integrations/registry.ts). Nothing about an

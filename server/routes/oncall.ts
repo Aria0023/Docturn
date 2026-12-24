@@ -103,9 +103,11 @@ export interface BoardRow {
   uncovered?: boolean;
   /** Consult services: the service's phone line, when the catalog has one. */
   phone?: string | null;
-  /** Set when the holder is on DND and designated a covering provider. */
+  /** Set when the holder is on DND / time-off and designated a covering provider. */
   covering: { userId: number; name: string } | null;
   dnd: boolean;
+  /** The holder is on approved time-off right now (schedule self-service). */
+  onTimeOff: boolean;
   shift: ShiftType | null;
   hours: string;
   source: ScheduleSourceId | "consults" | "rotation";
@@ -138,12 +140,15 @@ export async function buildOnCallBoard(
   const users = await db.listUsers(orgId);
   const byId = new Map(users.map((u) => [u.id, u]));
   const byName = new Map(users.map((u) => [u.displayName.trim().toLowerCase(), u]));
+  // Holders on approved time-off right now are shown off and routed to a cover,
+  // exactly like DND (schedule self-service).
+  const onTimeOff = await db.activeTimeOffUserIds(orgId, new Date().toISOString().slice(0, 10));
 
   const rows: BoardRow[] = [];
   const seen = new Set<string>();
 
   async function push(
-    base: Omit<BoardRow, "covering" | "dnd" | "messageable" | "messageUserId">,
+    base: Omit<BoardRow, "covering" | "dnd" | "onTimeOff" | "messageable" | "messageUserId">,
   ) {
     // A holder must be a real in-org user to be addressable; a named-but-
     // unmatched holder still shows (the schedule says so) but isn't messageable.
@@ -157,9 +162,13 @@ export async function buildOnCallBoard(
 
     let covering: BoardRow["covering"] = null;
     let dnd = false;
+    let timeOff = false;
     let messageUserId: number | null = holderUserId;
-    if (holderUserId != null && (await isDnd(db, holderUserId))) {
-      dnd = true;
+    const awayForTimeOff = holderUserId != null && onTimeOff.has(holderUserId);
+    const onDnd = holderUserId != null && (await isDnd(db, holderUserId));
+    if (holderUserId != null && (awayForTimeOff || onDnd)) {
+      dnd = onDnd;
+      timeOff = awayForTimeOff;
       const coveringId = await resolveCovering(db, orgId, holderUserId);
       const cu = coveringId != null ? byId.get(coveringId) : undefined;
       covering = cu ? { userId: cu.id, name: cu.displayName } : null;
@@ -172,6 +181,7 @@ export async function buildOnCallBoard(
       holderName: base.holderName ?? (holderUserId != null ? byId.get(holderUserId)!.displayName : null),
       covering,
       dnd,
+      onTimeOff: timeOff,
       messageable,
       messageUserId: messageable ? messageUserId : null,
     });

@@ -146,7 +146,10 @@ export async function onCallPinsFor(storage: Storage, orgId: number, user: User)
 
 export async function deliveryFor(storage: Storage, orgId: number, userId: number, requesterId: number | null): Promise<{ userId: number; coverForUserId: number | null }> {
   const prof = await storage.getHospitalistByUser(orgId, userId);
-  const away = (prof && !prof.working) || (await isDnd(storage, userId));
+  // A provider on approved time-off (window contains today) is away for on-call
+  // delivery too, so a consult routes to their cover (schedule self-service).
+  const onTimeOff = (await storage.activeTimeOffUserIds(orgId, new Date().toISOString().slice(0, 10))).has(userId);
+  const away = (prof && !prof.working) || onTimeOff || (await isDnd(storage, userId));
   if (away) {
     const cover = await resolveCovering(storage, orgId, userId);
     if (cover != null && cover !== requesterId) return { userId: cover, coverForUserId: userId };
