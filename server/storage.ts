@@ -4012,6 +4012,18 @@ export class DatabaseStorage implements IStorage {
       .from(deviceTokens)
       .where(eq(deviceTokens.userId, userId));
   }
+  /**
+   * Remove EVERY push/device token of one user — the "wipe" half of a remote
+   * device wipe: no further content-free alert, and no cached-content wake,
+   * reaches a lost phone once this returns. Returns how many were removed.
+   */
+  async deleteUserDeviceTokens(userId: number): Promise<number> {
+    const rows = await this.db
+      .delete(deviceTokens)
+      .where(eq(deviceTokens.userId, userId))
+      .returning({ id: deviceTokens.id });
+    return rows.length;
+  }
   async appendSmsHistory(row: {
     organizationId: number | null;
     userId: number | null;
@@ -5176,14 +5188,28 @@ export class DatabaseStorage implements IStorage {
    * the window has passed the session's cookie has expired in the store too,
    * so counting it would evict a session that is actually in use.
    */
-  async upsertUserSession(row: { organizationId: number; userId: number; sidHash: string }) {
+  async upsertUserSession(row: { organizationId: number; userId: number; sidHash: string; userAgent?: string | null }) {
     const now = new Date();
+    const ua = row.userAgent ?? null;
     const [saved] = await this.db
       .insert(userSessions)
-      .values({ ...row, issuedAt: now, lastSeenAt: now })
-      .onConflictDoUpdate({ target: [userSessions.sidHash], set: { lastSeenAt: now } })
+      .values({ organizationId: row.organizationId, userId: row.userId, sidHash: row.sidHash, userAgent: ua, issuedAt: now, lastSeenAt: now })
+      // Keep the first-seen User-Agent; only refresh it when the row never had
+      // one (a session first seen before this column existed, now re-seen).
+      .onConflictDoUpdate({
+        target: [userSessions.sidHash],
+        set: ua ? { lastSeenAt: now, userAgent: sql`COALESCE(${userSessions.userAgent}, ${ua})` } : { lastSeenAt: now },
+      })
       .returning();
     return saved!;
+  }
+  /** A person's live (not-revoked) sessions, most-recently-seen first — the "My devices" list. */
+  async listUserSessionsForDisplay(userId: number) {
+    return this.db
+      .select()
+      .from(userSessions)
+      .where(and(eq(userSessions.userId, userId), isNull(userSessions.revokedAt)))
+      .orderBy(desc(userSessions.lastSeenAt), desc(userSessions.id));
   }
   async getUserSession(sidHash: string) {
     const [row] = await this.db.select().from(userSessions).where(eq(userSessions.sidHash, sidHash));

@@ -952,6 +952,8 @@ export type SessionRevocation =
         | "session_expired"
         /** E2: this person's "sign out everywhere". */
         | "sign_out_everywhere"
+        /** An administrator remote-wiped this person's devices (lost/stolen phone). */
+        | "remote_wipe"
         /** The operator suspended this person's organization. */
         | "organization_suspended"
         /** This ONE session signed out (always with onlySidHash). */
@@ -1061,7 +1063,7 @@ export function revokeOneSession(opts: {
   sidHash?: string;
   /** The session asking for it keeps its own connections. */
   exceptSessionId?: string;
-  reason: "session_evicted" | "session_expired" | "sign_out_everywhere";
+  reason: "session_evicted" | "session_expired" | "sign_out_everywhere" | "remote_wipe" | "signed_out";
 }): void {
   revokeSessions({
     userId: opts.userId,

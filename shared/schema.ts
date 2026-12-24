@@ -1402,6 +1402,16 @@ export const userSessions = pgTable(
       .references(() => users.id),
     /** SHA-256 of the express-session id — never the id itself. */
     sidHash: text("sid_hash").notNull(),
+    /**
+     * The browser/app the session was opened from, as a raw User-Agent. Kept
+     * server-side ONLY so "My devices" can show a sensible label (platform +
+     * browser); it is never returned raw to a client — a coarse label is
+     * derived from it at read time (server/routes/devices.ts). Not PHI; a
+     * read-only operator never receives it (server/operator-gate.ts redacts
+     * useragent). Nullable: rows written before this column, or by a transport
+     * that sends no User-Agent, carry none.
+     */
+    userAgent: text("user_agent"),
     /** When this session was first seen: the absolute-lifetime clock. */
     issuedAt: timestamp("issued_at").notNull().defaultNow(),
     /** Touched at most once a minute; a row older than the idle window is dead. */

@@ -60,7 +60,15 @@ export interface EffectivePolicy {
 }
 
 /** Why a session was ended — the reason the client is given, verbatim. */
-export type SessionEndReason = "idle_timeout" | "absolute_timeout" | "max_concurrent" | "sign_out_everywhere";
+export type SessionEndReason =
+  | "idle_timeout"
+  | "absolute_timeout"
+  | "max_concurrent"
+  | "sign_out_everywhere"
+  /** ONE device signed out from "My devices" (its registry row was revoked). */
+  | "signed_out"
+  /** An administrator remote-wiped this person's devices (lost/stolen phone). */
+  | "remote_wipe";
 
 export const PLATFORM_DEFAULT_POLICY: EffectivePolicy = {
   idleMinutes: SESSION_POLICY.maxAgeMs / 60_000,
@@ -131,6 +139,13 @@ export interface PolicyDecision {
 /**
  * Apply the policy to one live session. Shared by the HTTP gate and the
  * WebSocket upgrade, so a session the gate ends cannot open a socket either.
+ *
+ * The session REGISTRY (user_sessions) and per-session revocation are ALWAYS
+ * live, independent of the enterprise.sessionPolicy module: "My devices" and
+ * remote device sign-out/wipe (server/routes/devices.ts, accounts.ts) are
+ * baseline security, not an enterprise upsell. Only the three ENFORCEMENT
+ * knobs (idle window beyond the platform default, absolute lifetime, maximum
+ * concurrent) are gated by the module.
  */
 export async function applySessionPolicy(args: {
   user: Pick<User, "id" | "organizationId">;
@@ -140,6 +155,8 @@ export async function applySessionPolicy(args: {
   issuedAt: number | null;
   /** A borrowed (impersonated / managed-org) session: counted for nobody. */
   borrowed: boolean;
+  /** The browser/app User-Agent, recorded on the row for the "My devices" label. */
+  userAgent?: string | null;
   /**
    * false = look only: the session's "last seen" is NOT refreshed and no row
    * is created. The realtime hub's periodic re-check of an open socket uses
@@ -147,22 +164,29 @@ export async function applySessionPolicy(args: {
    */
   touch?: boolean;
 }): Promise<PolicyDecision> {
-  const fallback: PolicyDecision = { idleMs: SESSION_POLICY.maxAgeMs };
-  if (!(await isModuleEnabled(args.user.organizationId, SESSION_POLICY_MODULE))) return fallback;
-  const policy = await effectiveSessionPolicy(args.user.organizationId);
-  const idleMs = policy.idleMinutes * 60_000;
+  const policyOn = await isModuleEnabled(args.user.organizationId, SESSION_POLICY_MODULE);
+  const idleMs = policyOn
+    ? (await effectiveSessionPolicy(args.user.organizationId)).idleMinutes * 60_000
+    : SESSION_POLICY.maxAgeMs;
   // A borrowed session belongs to the operator, not to the person whose
   // account it is signed in as: it must never evict that person's own
-  // session, and the operator's portal is not "their" device.
+  // session, and the operator's portal is not "their" device — so it is never
+  // registered and cannot be remote-wiped as if it were the person's phone.
   if (!args.sid || args.borrowed) return { idleMs };
 
   const hash = sidHashOf(args.sid);
   let row = await storage().getUserSession(hash);
+  // A revoked registry row ends the session on EVERY instance, HTTP and
+  // socket, whether the enforcement module is on or off: this is how a single
+  // "sign out this device" and a remote wipe reach a session whose user row,
+  // password and durable epoch are otherwise still valid.
   if (row?.revokedAt) {
     const reasons: Record<string, SessionEndReason> = {
       max_concurrent: "max_concurrent",
       absolute_timeout: "absolute_timeout",
       sign_out_everywhere: "sign_out_everywhere",
+      signed_out: "signed_out",
+      remote_wipe: "remote_wipe",
     };
     return { idleMs, endedBecause: reasons[row.revokedReason ?? ""] ?? "absolute_timeout" };
   }
@@ -172,6 +196,7 @@ export async function applySessionPolicy(args: {
       organizationId: args.user.organizationId,
       userId: args.user.id,
       sidHash: hash,
+      userAgent: args.userAgent ?? null,
     });
     // Opportunistic cleanup of rows no live cookie can belong to (one DELETE
     // on the rare first-request path, never on the hot path).
@@ -181,6 +206,10 @@ export async function applySessionPolicy(args: {
     // row can be at most a minute stale and still orders evictions correctly.
     await storage().touchUserSession(hash);
   }
+
+  // Enforcement (absolute lifetime, maximum concurrent) is the module's half.
+  if (!policyOn) return { idleMs };
+  const policy = await effectiveSessionPolicy(args.user.organizationId);
 
   const startedAt = row.issuedAt?.getTime() ?? args.issuedAt ?? Date.now();
   if (policy.absoluteHours != null && Date.now() - startedAt > policy.absoluteHours * 3600_000) {
@@ -298,6 +327,7 @@ export function sessionPolicyGate(): RequestHandler {
         sid: req.sessionID ?? null,
         issuedAt: principal.iat ?? null,
         borrowed: typeof req.session?.impersonatorId === "number",
+        userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].slice(0, 512) : null,
       });
       // The idle window is the SESSION STORE's expiry: rolling re-issues the
       // cookie with this maxAge on every request.

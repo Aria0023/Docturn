@@ -53,19 +53,29 @@ const POLICY_ROLES = ["director", "developer"] as const;
  */
 async function signOutEverywhere(
   target: Pick<User, "id" | "organizationId">,
-  opts: { keepSessionId?: string },
+  opts: {
+    keepSessionId?: string;
+    /**
+     * The revocation reason recorded on the registry rows and sent to the live
+     * sockets. Defaults to "sign_out_everywhere"; a remote device wipe
+     * (server/routes/accounts.ts) REUSES this same durable+live path with
+     * "remote_wipe" so the lost device's sign-in screen can say it was remote.
+     */
+    reason?: "sign_out_everywhere" | "remote_wipe";
+  },
 ): Promise<number> {
   const at = new Date();
+  const reason = opts.reason ?? "sign_out_everywhere";
   const keepHash = opts.keepSessionId ? sidHashOf(opts.keepSessionId) : undefined;
   // The DURABLE epoch first: if anything fails after this, the sessions are
   // still over. Marking the registry rows is only bookkeeping for the
-  // maximum-concurrent count.
+  // maximum-concurrent count AND so the "My devices" list drops them.
   await storage().setUserSessionsRevokedAt(target.id, at);
-  const ended = await storage().revokeUserSessions(target.id, "sign_out_everywhere", keepHash);
+  const ended = await storage().revokeUserSessions(target.id, reason, keepHash);
   revokeOneSession({
     userId: target.id,
     ...(opts.keepSessionId ? { exceptSessionId: opts.keepSessionId } : {}),
-    reason: "sign_out_everywhere",
+    reason,
   });
   return ended;
 }

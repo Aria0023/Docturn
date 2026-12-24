@@ -378,6 +378,9 @@
     session_expired: "You were signed out because your session reached the maximum length your organization allows. Sign in again.",
     sign_out_everywhere: "You were signed out everywhere. Sign in again.",
     signed_out_everywhere: "You were signed out everywhere. Sign in again.",
+    // A director or the operator remote-wiped this device (a lost/stolen phone):
+    // every session ended and cached content and alerts are cleared here.
+    remote_wipe: "This device was signed out remotely by your organization. Any cached content on it has been cleared. Sign in again to continue.",
     // This browser signed out in another tab (server closes the session's sockets).
     signed_out: "You signed out in another tab. Sign in again to continue.",
     // The account was deactivated — never "your password was changed" (finding 97).
@@ -401,6 +404,16 @@
       s.loginError = SIGNED_OUT_BECAUSE[why] || "Your session expired — please sign in again.";
       return s;
     });
+    // A remote wipe (lost/stolen device): besides the store's own purge of its
+    // persisted snapshot (origLogout, below), scrub this device's local traces
+    // — drop its push subscription (the server already deleted the token) and
+    // clear the app-icon badge. PHI never touches localStorage or the SW cache
+    // (store.js / sw.js), so there is nothing PHI-bearing left to remove; this
+    // just makes the lost device inert.
+    if (why === "remote_wipe") {
+      try { if (typeof unsubscribePushForLogout === "function") unsubscribePushForLogout(); } catch (e) {}
+      try { if (navigator && navigator.clearAppBadge) navigator.clearAppBadge().catch(function () {}); } catch (e) {}
+    }
     if (origLogout) origLogout();
     setTimeout(function () { sessionExpiring = false; }, 2000);
   }
@@ -3349,6 +3362,59 @@
         var msg = /weak/.test(m) ? "Use at least 8 characters." : /wrong/.test(m) ? "Current password is incorrect." : "Couldn't update password.";
         DT.set(function (s) { s.__toast = { tone: "rejected", title: "Password not changed", msg: msg }; return s; });
         return { ok: false, error: msg };
+      });
+  };
+  // ── My devices + remote wipe ────────────────────────────────────────────────
+  // The person's own sessions + push devices (Settings → My devices), the
+  // self-service sign-outs, and the administrator's remote wipe of a lost or
+  // stolen device (People view). The server enforces all of it; these just
+  // drive the UI and re-read the truth.
+  DT.actions.loadMyDevices = function () {
+    DT.set(function (s) { s.myDevicesLoading = true; return s; });
+    return get("/api/account/devices").then(function (d) {
+      DT.set(function (s) { s.myDevices = d; s.myDevicesLoading = false; return s; });
+      return d;
+    }).catch(function () {
+      DT.set(function (s) { s.myDevicesLoading = false; return s; });
+    });
+  };
+  DT.actions.signOutDevice = function (sidHash) {
+    return api("POST", "/api/account/devices/revoke", { sidHash: sidHash })
+      .then(function () {
+        DT.set(function (s) { s.__toast = { tone: "accepted", title: "Device signed out", msg: "That device will be asked to sign in again." }; return s; });
+        return DT.actions.loadMyDevices();
+      })
+      .catch(function () {
+        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't sign that device out", msg: "Try again." }; return s; });
+      });
+  };
+  DT.actions.signOutOtherDevices = function () {
+    return api("POST", "/api/account/devices/revoke-all", {})
+      .then(function (r) {
+        var n = (r && r.sessionsEnded) || 0;
+        DT.set(function (s) { s.__toast = { tone: "accepted", title: "Signed out everywhere else", msg: n ? (n + " other session(s) ended.") : "No other sessions were signed in." }; return s; });
+        return DT.actions.loadMyDevices();
+      })
+      .catch(function () {
+        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Couldn't sign your other devices out", msg: "Try again." }; return s; });
+      });
+  };
+  // Administrator (director for their hospital; operator via people.support):
+  // revoke every session of the person AND delete their push/device tokens.
+  DT.actions.wipeUserDevices = function (userId, name) {
+    return api("POST", "/api/accounts/" + Number(userId) + "/devices/wipe", {})
+      .then(function (r) {
+        var ended = (r && r.sessionsEnded) || 0;
+        var pushed = (r && r.pushDevicesRemoved) || 0;
+        DT.set(function (s) { s.__toast = { tone: "accepted", title: "Devices wiped" + (name ? " — " + name : ""), msg: ended + " session(s) ended and " + pushed + " push device(s) removed. They must sign in again." }; return s; });
+        return { ok: true };
+      })
+      .catch(function (e) {
+        var msg = e && e.body && e.body.error === "operator_forbidden" ? (e.body.message || "Your role can't do this.")
+          : e && e.status === 404 ? "That person isn't in your hospital."
+          : "Couldn't wipe that person's devices.";
+        DT.set(function (s) { s.__toast = { tone: "rejected", title: "Not wiped", msg: msg }; return s; });
+        return { ok: false };
       });
   };
   DT.actions.decline = function (id) {
